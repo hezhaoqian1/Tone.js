@@ -373,11 +373,12 @@ export class TickSource<
 	 * @return The time of the tick
 	 */
 	getTimeOfTick(tick: Ticks, before = this.now()): Seconds {
-		const offset = this._tickOffset.get(before) as TickSourceOffsetEvent;
-		const event = this._state.get(before) as StateTimelineEvent;
-		const startTime = Math.max(offset.time, event.time);
+		const offset = this._tickOffset.get(before);
+		const event = this._state.get(before);
+		const startTime = Math.max(offset?.time ?? 0, event?.time ?? 0);
+		const ticksAtStart = this.getTicksAtTime(startTime);
 		const absoluteTicks =
-			this.frequency.getTicksAtTime(startTime) + tick - offset.ticks;
+			this.frequency.getTicksAtTime(startTime) + tick - ticksAtStart;
 		return this.frequency.getTimeOfTick(absoluteTicks);
 	}
 

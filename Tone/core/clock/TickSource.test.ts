@@ -234,6 +234,36 @@ describe("TickSource", () => {
 			source.dispose();
 		});
 
+		it("computes exact getTimeOfTick after pause and resume without pause-duration drift", () => {
+			const source = new TickSource(2);
+			source.start(0).pause(1).start(2);
+			// [0, 1): ticks 0..2; paused [1, 2) at 2 ticks; resumes at t=2 with 2 ticks
+			expect(source.getTimeOfTick(1, 0.25)).to.be.closeTo(0.5, 1e-6);
+			expect(source.getTimeOfTick(2, 2.25)).to.be.closeTo(2.0, 1e-6);
+			expect(source.getTimeOfTick(3, 2.25)).to.be.closeTo(2.5, 1e-6);
+			expect(source.getTimeOfTick(4, 2.25)).to.be.closeTo(3.0, 1e-6);
+
+			// Multiple pauses accumulate correctly
+			source.pause(3).start(4);
+			// At t=4, accumulated ticks = 2 + 2 = 4; tick 6 lands at t=5
+			expect(source.getTimeOfTick(6, 4.25)).to.be.closeTo(5.0, 1e-6);
+			source.dispose();
+		});
+
+		it("computes exact getTimeOfTick after pause and resume during a frequency ramp", () => {
+			const source = new TickSource(2);
+			source.frequency.setValueAtTime(2, 0);
+			source.frequency.linearRampToValueAtTime(4, 4);
+			source.start(0).pause(1).start(2);
+			// [0, 1]: freq ramps 2 -> 2.5 Hz => ticksAt(1) = 0.5*(2+2.5)*1 = 2.25
+			// Resumes at t=2 where freq=3 Hz; over [2, 4] freq ramps 3 -> 4 Hz (+7 ticks => 9.25 at t=4)
+			expect(source.getTimeOfTick(2.25, 2.5)).to.be.closeTo(2.0, 1e-6);
+			expect(source.getTimeOfTick(9.25, 2.5)).to.be.closeTo(4.0, 1e-6);
+			// Mid-ramp at t=3: freq(3)=3.5 Hz, ticks = 2.25 + 0.5*(3+3.5)*1 = 5.5
+			expect(source.getTimeOfTick(5.5, 2.5)).to.be.closeTo(3.0, 1e-6);
+			source.dispose();
+		});
+
 		it("can cancel scheduled events", () => {
 			const source = new TickSource(1);
 			source.start(0).stop(3);

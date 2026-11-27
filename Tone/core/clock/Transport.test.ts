@@ -150,6 +150,55 @@ describe("Transport", () => {
 				};
 			}, 0.1);
 		});
+
+		it("computes accurate nextSubdivision and @-quantized Time after pause and resume", async () => {
+			let checkedPre = false;
+			let checkedPost = false;
+			let checkedPost2 = false;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.start(0).pause(1).start(2);
+				return (time) => {
+					if (!checkedPre && time >= 0.25) {
+						checkedPre = true;
+						expect(transport.nextSubdivision("4n")).to.be.closeTo(
+							0.5,
+							1e-4
+						);
+						expect(Time("@4n").toSeconds()).to.be.closeTo(
+							0.5,
+							1e-4
+						);
+					}
+					if (!checkedPost && time >= 2.25) {
+						checkedPost = true;
+						expect(transport.nextSubdivision("4n")).to.be.closeTo(
+							2.5,
+							1e-4
+						);
+						expect(Time("@4n").toSeconds()).to.be.closeTo(
+							2.5,
+							1e-4
+						);
+					}
+					if (!checkedPost2 && time >= 2.6) {
+						checkedPost2 = true;
+						expect(transport.nextSubdivision("4n")).to.be.closeTo(
+							3.0,
+							1e-4
+						);
+						expect(Time("@4n").toSeconds()).to.be.closeTo(
+							3.0,
+							1e-4
+						);
+					}
+				};
+			}, 3.0);
+			expect(checkedPre).to.equal(true);
+			expect(checkedPost).to.equal(true);
+			expect(checkedPost2).to.equal(true);
+		});
 	});
 
 	context("PPQ", () => {
