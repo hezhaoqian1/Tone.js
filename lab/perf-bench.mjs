@@ -12,6 +12,7 @@ const BENCH_IDS = [
 	"polysynth_32_voices",
 	"polysynth_64_voices",
 	"ticksource_hot_path_120bpm",
+	"ticksource_query_50k",
 	"timeline_dense_automation_2000",
 	"interval_timeline_ops_1000",
 	"realtime_clock_polyphony_jitter",
@@ -362,6 +363,42 @@ async function runBenchmarksInChrome(selectedIds, rounds, roundsExplicit) {
 								});
 							},
 
+							async ticksource_query_50k() {
+								const segments = 20;
+								const queryPairs = 25000;
+								return await withOffline(60.0, 8000, (ctx) => {
+									ctx.transport.bpm.value = 120;
+									for (let s = 0; s < segments; s++) {
+										ctx.transport.start(s * 2.0);
+										ctx.transport.pause(s * 2.0 + 1.5);
+									}
+									ctx.transport.start(segments * 2.0);
+
+									let checksum = 0;
+									const tTicks0 = performance.now();
+									for (let i = 0; i < queryPairs; i++) {
+										const t = (i / queryPairs) * 50.0;
+										checksum += ctx.transport.getTicksAtTime(t);
+									}
+									const ticksMs = performance.now() - tTicks0;
+
+									const tSec0 = performance.now();
+									for (let i = 0; i < queryPairs; i++) {
+										const t = (i / queryPairs) * 50.0;
+										checksum += ctx.transport.getSecondsAtTime(t);
+									}
+									const secondsMs = performance.now() - tSec0;
+
+									if (checksum <= 0) {
+										throw new Error("TickSource query checksum unexpectedly zero");
+									}
+									return {
+										totalMs: ticksMs + secondsMs,
+										phases: { ticksMs, secondsMs, queries: queryPairs * 2 },
+									};
+								});
+							},
+
 							async timeline_dense_automation_2000() {
 								const eventCount = 2000;
 								const lookupCount = 10000;
@@ -701,6 +738,8 @@ function formatDetail(bench) {
 			return `sched=${formatMs(p.scheduleMs)}ms, render=${formatMs(p.renderMs)}ms, rtRatio=${p.rtRatio.toFixed(3)}x`;
 		case "ticksource_hot_path_120bpm":
 			return `render=${formatMs(p.renderMs)}ms, queries=${Math.round(p.queryCount)}, repeats=${Math.round(p.repeatFires)}`;
+		case "ticksource_query_50k":
+			return `25kTicks=${formatMs(p.ticksMs)}ms, 25kSec=${formatMs(p.secondsMs)}ms, queries=${Math.round(p.queries)}`;
 		case "timeline_dense_automation_2000":
 			return `insert=${formatMs(p.insertMs)}ms, 10kLookup=${formatMs(p.lookupMs)}ms, cancel=${formatMs(p.cancelMs)}ms`;
 		case "interval_timeline_ops_1000":
