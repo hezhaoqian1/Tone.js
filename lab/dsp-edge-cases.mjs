@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { withBrowserPage } from "./browser.mjs";
 
 const SCENARIO_IDS = [
+	"neg_control_sine_gain",
 	"pitchshift_negative_octave",
 	"worklet_mono_to_stereo_crash",
 	"onepole_high_freq_stability",
@@ -100,8 +101,9 @@ async function runScenariosInChrome(scenarioFilter) {
 					);
 					Tone.setContext(offline);
 					let buffer = null;
+					let meta = null;
 					try {
-						const meta = await setupFn(offline);
+						meta = await setupFn(offline);
 						buffer = await offline.render(false);
 						const raw = buffer.get();
 						const channelArrays = [];
@@ -114,6 +116,13 @@ async function runScenariosInChrome(scenarioFilter) {
 							meta,
 						};
 					} finally {
+						if (meta && Array.isArray(meta.disposables)) {
+							for (const node of meta.disposables) {
+								if (node && !node.disposed) {
+									node.dispose();
+								}
+							}
+						}
 						if (buffer) {
 							buffer.dispose();
 						}
@@ -305,6 +314,42 @@ async function runScenariosInChrome(scenarioFilter) {
 				}
 
 				const scenarios = {
+					// 0. Negative Control: plain 440 Hz sine through Gain(0.5) verifying RMS, peak, mean, and spectral helpers
+					async neg_control_sine_gain() {
+						const sampleRate = 44100;
+						const duration = 0.5;
+						const res = await renderOffline(1, duration, sampleRate, () => {
+							const gain = new Tone.Gain(0.5).toDestination();
+							const osc = new Tone.Oscillator(440, "sine").connect(gain);
+							osc.start(0).stop(duration);
+							return { disposables: [osc, gain] };
+						});
+
+						const ch0 = res.channelArrays[0];
+						// [0.05..0.45] is 0.40s = exact 176 full cycles of 440 Hz
+						const stats = sliceRmsAndPeak(ch0, sampleRate, 0.05, 0.45);
+						const mean = sliceMean(ch0, sampleRate, 0.05, 0.45);
+						const spec = analyzeSpectrum(ch0, sampleRate, 0.05, 20);
+
+						const expectedRms = 0.5 / Math.SQRT2;
+						const rmsErr = Math.abs(stats.rms - expectedRms);
+						const peakErr = Math.abs(stats.peak - 0.5);
+						const freqErr = Math.abs(spec.peakHz - 440);
+						const passed =
+							stats.nonFinite === 0 &&
+							rmsErr < 1e-3 &&
+							peakErr < 1e-3 &&
+							Math.abs(mean) < 1e-3 &&
+							freqErr < 0.5 &&
+							spec.outBandRatio < 1e-4;
+						return {
+							probe: "neg-ctrl",
+							metric: `rms=${stats.rms.toFixed(4)} f=${spec.peakHz.toFixed(1)}`,
+							passed,
+							detail: `440Hz sine*0.5: rms=${stats.rms.toFixed(5)}(exp ${expectedRms.toFixed(5)}), pk=${stats.peak.toFixed(4)}(exp 0.5), mean=${mean.toExponential(1)}, f=${spec.peakHz.toFixed(2)}Hz, outBand=${spec.outBandRatio.toExponential(1)}, nan=${stats.nonFinite}`,
+						};
+					},
+
 					// 1. PitchShift negative intervals & forward time direction (probes H-13)
 					async pitchshift_negative_octave() {
 						const sampleRate = 44100;
@@ -854,7 +899,7 @@ async function main() {
 
 	const header = [
 		padRight("Scenario", 42),
-		padRight("Probe", 6),
+		padRight("Probe", 8),
 		padLeft("Metric", 20),
 		padRight("Status", 6),
 		"Detail",
@@ -878,7 +923,7 @@ async function main() {
 		console.log(
 			[
 				padRight(s.id, 42),
-				padRight(s.probe, 6),
+				padRight(s.probe, 8),
 				padLeft(s.metric, 20),
 				padRight(s.passed ? "PASS" : "FAIL", 6),
 				s.detail,
