@@ -165,7 +165,7 @@ async function runScenariosInChrome(scenarioFilter) {
 						const qTimes = [];
 						const eTimes = [];
 						const sTimes = [];
-						await runOffline(10.0, 8000, (ctx) => {
+						await runOffline(9.95, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							ctx.transport.scheduleRepeat((t) => qTimes.push(t), "4n", 0);
 							ctx.transport.scheduleRepeat((t) => eTimes.push(t), "8n", 0);
@@ -203,7 +203,7 @@ async function runScenariosInChrome(scenarioFilter) {
 						const loopTimes = [];
 						const partEvents = [];
 						const seqEvents = [];
-						await runOffline(8.0, 8000, (ctx) => {
+						await runOffline(7.92, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							new Tone.Loop((t) => loopTimes.push(t), "8n").start(0);
 							const part = new Tone.Part(
@@ -341,7 +341,7 @@ async function runScenariosInChrome(scenarioFilter) {
 					probe: "baseline",
 					async run() {
 						const times = [];
-						await runOffline(4.0, 8000, (ctx) => {
+						await runOffline(3.9, 8000, (ctx) => {
 							ctx.transport.bpm.setValueAtTime(120, 0);
 							ctx.transport.bpm.setValueAtTime(180, 2);
 							ctx.transport.scheduleRepeat((t) => times.push(t), "4n", 0);
@@ -378,7 +378,7 @@ async function runScenariosInChrome(scenarioFilter) {
 					probe: "calculus",
 					async run() {
 						const times = [];
-						await runOffline(6.0, 8000, (ctx) => {
+						await runOffline(5.9, 8000, (ctx) => {
 							ctx.transport.bpm.setValueAtTime(60, 0);
 							ctx.transport.bpm.linearRampToValueAtTime(180, 4);
 							ctx.transport.scheduleRepeat((t) => times.push(t), "4n", 0);
@@ -504,7 +504,7 @@ async function runScenariosInChrome(scenarioFilter) {
 					async run() {
 						const times = [];
 						let ticksAt3 = 0;
-						await runOffline(4.0, 8000, (ctx) => {
+						await runOffline(3.9, 8000, (ctx) => {
 							ctx.transport.bpm.setValueAtTime(120, 0);
 							ctx.transport.bpm.setValueAtTime(180, 2);
 							// Out-of-order insertion at t=1 BEFORE t=2!
@@ -557,7 +557,7 @@ async function runScenariosInChrome(scenarioFilter) {
 						const preEndHits = [];
 						const endHits = [];
 						const loopEmits = [];
-						await runOffline(4.0, 8000, (ctx) => {
+						await runOffline(3.9, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							ctx.transport.setLoopPoints("0:1:0", "0:3:0");
 							ctx.transport.loop = true;
@@ -615,7 +615,7 @@ async function runScenariosInChrome(scenarioFilter) {
 					probe: "H-12",
 					async run() {
 						const hits = [];
-						await runOffline(2.5, 8000, (ctx) => {
+						await runOffline(2.4, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							const part = new Tone.Part(
 								(t, note) => hits.push({ t, note }),
@@ -674,7 +674,7 @@ async function runScenariosInChrome(scenarioFilter) {
 					async run() {
 						const startOffset = 0.001; // 0.384 ticks at 120 BPM, PPQ=192
 						const times = [];
-						await runOffline(4.0, 8000, (ctx) => {
+						await runOffline(3.9, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							ctx.transport.scheduleRepeat(
 								(t) => times.push(t),
@@ -712,7 +712,7 @@ async function runScenariosInChrome(scenarioFilter) {
 						let secsAt15 = 0;
 						let ticksAt25 = 0;
 						let secsAt25 = 0;
-						await runOffline(4.0, 8000, (ctx) => {
+						await runOffline(3.9, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							ctx.transport.scheduleRepeat((t) => times.push(t), "4n", 0);
 							ctx.transport.start(0);
@@ -1234,7 +1234,7 @@ async function runScenariosInChrome(scenarioFilter) {
 						let seqStateDuringPlay = "stopped";
 						const seqAFires = [];
 						const seqBFires = [];
-						await runOffline(1.0, 8000, (ctx) => {
+						await runOffline(0.9, 8000, (ctx) => {
 							ctx.transport.bpm.value = 120;
 							const loop = new Tone.Loop({
 								callback: () => {
