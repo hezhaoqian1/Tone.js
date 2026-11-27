@@ -48,7 +48,7 @@ export class IntervalTimeline extends Tone {
 		);
 
 		event.time = event.time.valueOf();
-		let node: IntervalNode | null = new IntervalNode(
+		const node = new IntervalNode(
 			event.time,
 			event.time + event.duration,
 			event
@@ -60,12 +60,7 @@ export class IntervalTimeline extends Tone {
 		}
 		this._length++;
 		// Restructure tree to be balanced
-		while (node !== null) {
-			node.updateHeight();
-			node.updateMax();
-			this._rebalance(node);
-			node = node.parent;
-		}
+		this._rebalanceUp(node);
 		return this;
 	}
 
@@ -74,15 +69,11 @@ export class IntervalTimeline extends Tone {
 	 * @param  event  The event to remove from the timeline
 	 */
 	remove(event: IntervalTimelineEvent): this {
-		if (this._root !== null) {
-			const results: IntervalNode[] = [];
-			this._root.search(event.time, results);
-			for (const node of results) {
-				if (node.event === event) {
-					this._removeNode(node);
-					this._length--;
-					break;
-				}
+		if (this._root !== null && isDefined(event) && isDefined(event.time)) {
+			const node = this._root.find(event.time.valueOf(), event);
+			if (node !== null) {
+				this._removeNode(node);
+				this._length--;
 			}
 		}
 		return this;
@@ -129,7 +120,7 @@ export class IntervalTimeline extends Tone {
 			} else {
 				node.parent.right = replacement;
 			}
-			this._rebalance(node.parent);
+			this._rebalanceUp(node.parent);
 		} else {
 			this._setRoot(replacement);
 		}
@@ -192,9 +183,7 @@ export class IntervalTimeline extends Tone {
 			} else {
 				this._setRoot(replacement);
 			}
-			if (temp) {
-				this._rebalance(temp);
-			}
+			this._rebalanceUp(temp);
 		}
 		node.dispose();
 	}
@@ -208,10 +197,11 @@ export class IntervalTimeline extends Tone {
 
 		// Make node.right the new root of this sub tree (instead of node)
 		const pivotNode = node.right;
-		if (pivotNode) {
-			node.right = pivotNode.left;
-			pivotNode.left = node;
+		if (!pivotNode) {
+			return;
 		}
+		node.right = pivotNode.left;
+		pivotNode.left = node;
 
 		if (parent !== null) {
 			if (isLeftChild) {
@@ -233,10 +223,11 @@ export class IntervalTimeline extends Tone {
 
 		// Make node.left the new root of this sub tree (instead of node)
 		const pivotNode = node.left;
-		if (pivotNode) {
-			node.left = pivotNode.right;
-			pivotNode.right = node;
+		if (!pivotNode) {
+			return;
 		}
+		node.left = pivotNode.right;
+		pivotNode.right = node;
 
 		if (parent !== null) {
 			if (isLeftChild) {
@@ -250,6 +241,20 @@ export class IntervalTimeline extends Tone {
 	}
 
 	/**
+	 * Walk from the given node up to the root, updating heights and max
+	 * values and rebalancing any unbalanced ancestors along the way.
+	 */
+	private _rebalanceUp(node: IntervalNode | null): void {
+		let current = node;
+		while (current !== null) {
+			current.updateHeight();
+			current.updateMax();
+			this._rebalance(current);
+			current = current.parent;
+		}
+	}
+
+	/**
 	 * Balance the BST
 	 */
 	private _rebalance(node: IntervalNode): void {
@@ -257,15 +262,13 @@ export class IntervalTimeline extends Tone {
 		if (balance > 1 && node.left) {
 			if (node.left.getBalance() < 0) {
 				this._rotateLeft(node.left);
-			} else {
-				this._rotateRight(node);
 			}
+			this._rotateRight(node);
 		} else if (balance < -1 && node.right) {
 			if (node.right.getBalance() > 0) {
 				this._rotateRight(node.right);
-			} else {
-				this._rotateLeft(node);
 			}
+			this._rotateLeft(node);
 		}
 	}
 
@@ -352,9 +355,12 @@ export class IntervalTimeline extends Tone {
 	dispose(): this {
 		super.dispose();
 		if (this._root !== null) {
-			this._root.traverse((node) => node.dispose());
+			const allNodes: IntervalNode[] = [];
+			this._root.traverse((node) => allNodes.push(node));
+			allNodes.forEach((node) => node.dispose());
 		}
 		this._root = null;
+		this._length = 0;
 		return this;
 	}
 }
@@ -416,6 +422,28 @@ class IntervalNode {
 		} else {
 			this.right.insert(node);
 		}
+	}
+
+	/**
+	 * Find the node holding the exact event reference by its start time.
+	 * Handles all durations including 0-duration intervals.
+	 * @param  time   The event's start time
+	 * @param  event  The event object to match by reference
+	 */
+	find(time: number, event: IntervalTimelineEvent): IntervalNode | null {
+		if (this.event === event) {
+			return this;
+		}
+		if (this.left !== null && time <= this.low) {
+			const found = this.left.find(time, event);
+			if (found !== null) {
+				return found;
+			}
+		}
+		if (this.right !== null && time >= this.low) {
+			return this.right.find(time, event);
+		}
+		return null;
 	}
 
 	/**

@@ -451,4 +451,298 @@ describe("IntervalTimeline", () => {
 			sched.dispose();
 		});
 	});
+
+	context("AVL invariants and edge cases", () => {
+		interface IntervalNodeView {
+			event: IntervalTimelineEvent | null;
+			low: number;
+			high: number;
+			max: number;
+			height: number;
+			left: IntervalNodeView | null;
+			right: IntervalNodeView | null;
+			parent: IntervalNodeView | null;
+			getBalance(): number;
+		}
+
+		function getRoot(
+			timeline: IntervalTimeline
+		): IntervalNodeView | null {
+			return (
+				timeline as unknown as {
+					_root: IntervalNodeView | null;
+				}
+			)._root;
+		}
+
+		function assertValidTree(timeline: IntervalTimeline): void {
+			const root = getRoot(timeline);
+			if (root === null) {
+				expect(timeline.length).to.equal(0);
+				return;
+			}
+			expect(root.parent).to.equal(null);
+
+			let count = 0;
+			const visit = (
+				node: IntervalNodeView,
+				minLow: number,
+				maxLow: number
+			): { height: number; maxHigh: number } => {
+				count++;
+				expect(node.low).to.be.at.least(minLow);
+				expect(node.low).to.be.at.most(maxLow);
+
+				let leftHeight = -1;
+				let leftMax = -Infinity;
+				if (node.left !== null) {
+					expect(node.left.parent).to.equal(node);
+					const leftInfo = visit(node.left, minLow, node.low);
+					leftHeight = leftInfo.height;
+					leftMax = leftInfo.maxHigh;
+				}
+
+				let rightHeight = -1;
+				let rightMax = -Infinity;
+				if (node.right !== null) {
+					expect(node.right.parent).to.equal(node);
+					const rightInfo = visit(node.right, node.low, maxLow);
+					rightHeight = rightInfo.height;
+					rightMax = rightInfo.maxHigh;
+				}
+
+				const expectedHeight = Math.max(leftHeight, rightHeight) + 1;
+				const expectedMax = Math.max(node.high, leftMax, rightMax);
+				const expectedBalance = leftHeight - rightHeight;
+
+				expect(node.height).to.equal(expectedHeight);
+				expect(node.max).to.equal(expectedMax);
+				expect(node.getBalance()).to.equal(expectedBalance);
+				expect(Math.abs(expectedBalance)).to.be.at.most(1);
+
+				return { height: expectedHeight, maxHigh: expectedMax };
+			};
+
+			visit(root, -Infinity, Infinity);
+			expect(count).to.equal(timeline.length);
+		}
+
+		function assertMatchesReference(
+			timeline: IntervalTimeline,
+			reference: IntervalTimelineEvent[],
+			queryPoints: number[]
+		): void {
+			expect(timeline.length).to.equal(reference.length);
+
+			const allActual = new Set<IntervalTimelineEvent>();
+			timeline.forEach((ev) => allActual.add(ev));
+			expect(allActual.size).to.equal(reference.length);
+			for (const ev of reference) {
+				expect(allActual.has(ev)).to.equal(true);
+			}
+
+			for (const point of queryPoints) {
+				const expectedAtTime = reference.filter(
+					(ev) => ev.time <= point && ev.time + ev.duration > point
+				);
+				const actualAtTime = new Set<IntervalTimelineEvent>();
+				timeline.forEachAtTime(point, (ev) => actualAtTime.add(ev));
+				expect(actualAtTime.size).to.equal(expectedAtTime.length);
+				for (const ev of expectedAtTime) {
+					expect(actualAtTime.has(ev)).to.equal(true);
+				}
+
+				const actualGet = timeline.get(point);
+				if (expectedAtTime.length === 0) {
+					expect(actualGet).to.equal(null);
+				} else {
+					const maxLow = expectedAtTime.reduce(
+						(acc, ev) => Math.max(acc, ev.time),
+						-Infinity
+					);
+					expect(actualGet).to.not.equal(null);
+					expect(actualGet?.time).to.equal(maxLow);
+					expect(expectedAtTime.includes(actualGet!)).to.equal(true);
+				}
+
+				const expectedFrom = reference.filter((ev) => ev.time >= point);
+				const actualFrom = new Set<IntervalTimelineEvent>();
+				timeline.forEachFrom(point, (ev) => actualFrom.add(ev));
+				expect(actualFrom.size).to.equal(expectedFrom.length);
+				for (const ev of expectedFrom) {
+					expect(actualFrom.has(ev)).to.equal(true);
+				}
+			}
+		}
+
+		it("can remove and cancel 0-duration events including duplicates at the same time", () => {
+			const sched = new IntervalTimeline();
+			const zeroA = { time: 2, duration: 0, label: "zeroA" };
+			const zeroB = { time: 2, duration: 0, label: "zeroB" };
+			const zeroC = { time: 5, duration: 0, label: "zeroC" };
+			const positive = { time: 2, duration: 4, label: "pos" };
+
+			sched.add(zeroA);
+			sched.add(zeroB);
+			sched.add(positive);
+			sched.add(zeroC);
+			assertValidTree(sched);
+
+			// Half-open [low, high) semantics still exclude 0-duration events from get/forEachAtTime
+			expect(sched.get(2)).to.equal(positive);
+			const atTwo: IntervalTimelineEvent[] = [];
+			sched.forEachAtTime(2, (ev) => atTwo.push(ev));
+			expect(atTwo).to.deep.equal([positive]);
+
+			// Removing individual 0-duration events decrements length and removes exact references
+			sched.remove(zeroA);
+			expect(sched.length).to.equal(3);
+			assertValidTree(sched);
+
+			sched.remove(zeroB);
+			expect(sched.length).to.equal(2);
+			assertValidTree(sched);
+
+			// Removing an already-removed 0-duration event is a no-op
+			sched.remove(zeroA);
+			expect(sched.length).to.equal(2);
+			assertValidTree(sched);
+
+			// Cancelling removes remaining 0-duration events at or after the cutoff
+			sched.cancel(5);
+			expect(sched.length).to.equal(1);
+			assertValidTree(sched);
+
+			sched.cancel(0);
+			expect(sched.length).to.equal(0);
+			assertValidTree(sched);
+			sched.dispose();
+		});
+
+		it("maintains AVL balance and max invariants on LR and RL double rotations", () => {
+			// Classic LR case at root (30 -> 10 -> 20) plus deeper LR/RL subtrees
+			const lrTimeline = new IntervalTimeline();
+			const lrTimes = [30, 10, 20, 5, 8, 25, 22, 15, 18, 12, 14];
+			lrTimes.forEach((time, idx) => {
+				lrTimeline.add({ time, duration: (idx + 1) * 3 });
+				assertValidTree(lrTimeline);
+			});
+
+			// Classic RL case at root (10 -> 30 -> 20) plus deeper RL/LR subtrees
+			const rlTimeline = new IntervalTimeline();
+			const rlTimes = [10, 30, 20, 35, 32, 15, 18, 25, 22, 28, 26];
+			rlTimes.forEach((time, idx) => {
+				rlTimeline.add({ time, duration: (idx + 1) * 4 });
+				assertValidTree(rlTimeline);
+			});
+
+			lrTimeline.dispose();
+			rlTimeline.dispose();
+		});
+
+		it("updates ancestor heights, max bounds, and balance across deletions and matches brute-force queries", () => {
+			const sched = new IntervalTimeline();
+			const reference: IntervalTimelineEvent[] = [];
+
+			// Deterministic LCG for reproducible stress testing
+			let seed = 1337;
+			const nextRand = (): number => {
+				seed = (seed * 1664525 + 1013904223) >>> 0;
+				return seed / 0x100000000;
+			};
+
+			// Insert varied intervals: duplicates, 0-duration, long spans, and Infinity
+			for (let i = 0; i < 160; i++) {
+				const time = Math.floor(nextRand() * 40);
+				let duration: number;
+				if (i % 15 === 0) {
+					duration = 0;
+				} else if (i % 23 === 0) {
+					duration = Infinity;
+				} else if (i % 11 === 0) {
+					duration = 100 + Math.floor(nextRand() * 50);
+				} else {
+					duration = 1 + Math.floor(nextRand() * 12);
+				}
+				const ev: IntervalTimelineEvent = { time, duration, id: i };
+				sched.add(ev);
+				reference.push(ev);
+				assertValidTree(sched);
+			}
+
+			const queryPoints = [
+				-5, 0, 1, 5, 10, 15, 20, 25, 30, 39, 40, 50, 120, 200,
+			];
+			assertMatchesReference(sched, reference, queryPoints);
+
+			// Delete events holding the largest max endpoints first, then root nodes,
+			// then remaining events in pseudo-random order to hit all 2-child & rebalance paths.
+			const deleteEvent = (target: IntervalTimelineEvent): void => {
+				sched.remove(target);
+				const idx = reference.indexOf(target);
+				expect(idx).to.not.equal(-1);
+				reference.splice(idx, 1);
+				assertValidTree(sched);
+			};
+
+			// 1. Delete all Infinity and very-long-duration max holders
+			const maxHolders = reference
+				.filter((ev) => ev.time + ev.duration >= 100)
+				.slice();
+			for (const ev of maxHolders) {
+				deleteEvent(ev);
+			}
+			assertMatchesReference(sched, reference, queryPoints);
+
+			// 2. Repeatedly delete the current root node (exercises 2-child root replacement)
+			for (let i = 0; i < 25 && reference.length > 0; i++) {
+				const rootEvent = getRoot(sched)?.event;
+				expect(rootEvent).to.not.equal(null);
+				deleteEvent(rootEvent!);
+				if (i % 5 === 0) {
+					assertMatchesReference(sched, reference, queryPoints);
+				}
+			}
+
+			// 3. Delete all remaining events in shuffled order
+			while (reference.length > 0) {
+				const pick = Math.floor(nextRand() * reference.length);
+				deleteEvent(reference[pick]);
+				if (reference.length % 20 === 0) {
+					assertMatchesReference(sched, reference, queryPoints);
+				}
+			}
+
+			assertMatchesReference(sched, reference, queryPoints);
+			expect(sched.length).to.equal(0);
+			sched.dispose();
+		});
+
+		it("disposes every node in the tree and resets length", () => {
+			const sched = new IntervalTimeline();
+			for (let i = 0; i < 15; i++) {
+				sched.add({ time: i, duration: 2 });
+			}
+			const nodes: IntervalNodeView[] = [];
+			const collect = (node: IntervalNodeView | null): void => {
+				if (node !== null) {
+					nodes.push(node);
+					collect(node.left);
+					collect(node.right);
+				}
+			};
+			collect(getRoot(sched));
+			expect(nodes.length).to.equal(15);
+
+			sched.dispose();
+			expect(sched.length).to.equal(0);
+			expect(getRoot(sched)).to.equal(null);
+			for (const node of nodes) {
+				expect(node.event).to.equal(null);
+				expect(node.left).to.equal(null);
+				expect(node.right).to.equal(null);
+				expect(node.parent).to.equal(null);
+			}
+		});
+	});
 });
