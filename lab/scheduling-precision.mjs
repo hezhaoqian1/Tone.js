@@ -1090,6 +1090,234 @@ async function runScenariosInChrome(scenarioFilter) {
 						};
 					},
 				},
+
+				// =========================================================
+				// 6. Stop/Subtick/Memo/Event-Contract Hardening Probes
+				// =========================================================
+				{
+					id: "stop_no_phantom_tick0",
+					category: "pause_seek",
+					probe: "H-25b",
+					async run() {
+						const fires = [];
+						await runOffline(3.0, 8000, (ctx) => {
+							ctx.transport.bpm.value = 120;
+							ctx.transport.schedule((t) => fires.push(t), 0);
+							ctx.transport.start(0).stop(2.0);
+						});
+						const expected = [0.0];
+						const res = summarizeEventErrors(fires, expected, 0.05);
+						let extraErrMs = 0;
+						let driftMs = res.driftMs;
+						if (fires.length > 1) {
+							extraErrMs = Math.abs(fires[fires.length - 1] - 0) * 1000;
+							driftMs = fires[fires.length - 1] * 1000;
+						} else if (fires.length === 0) {
+							extraErrMs = 2000;
+							driftMs = -2000;
+						}
+						const maxErrMs = Math.max(res.maxErrMs, extraErrMs);
+						const firedStr = fires.map((t) => `${t.toFixed(3)}s`).join(", ");
+						return {
+							events: fires.length,
+							maxErrMs,
+							meanErrMs: fires.length > 1 ? maxErrMs / fires.length : res.meanErrMs,
+							driftMs,
+							passed: res.passed,
+							detail: `fired=${fires.length}/1 [${firedStr}]${fires.length > 1 ? " (phantom tick-0 on stop)" : ""}`,
+						};
+					},
+				},
+				{
+					id: "repeat_subtick_interval",
+					category: "loop",
+					probe: "H-04b",
+					async run() {
+						const stepSec = 0.25 / 384; // exact 0.25 ticks at 120 BPM (PPQ=192)
+						const fires = [];
+						await runOffline(0.1, 8000, (ctx) => {
+							ctx.transport.bpm.value = 120;
+							ctx.transport.scheduleRepeat(
+								(t) => fires.push(t),
+								stepSec,
+								0,
+								"2i"
+							);
+							ctx.transport.start(0);
+						});
+						const expected = Array.from({ length: 8 }, (_, k) => k * stepSec);
+						const res = summarizeEventErrors(fires, expected, 0.05);
+						const missedSpanMs =
+							fires.length < expected.length
+								? (expected[expected.length - 1] -
+										(fires.length > 0 ? fires[fires.length - 1] : 0)) *
+									1000
+								: 0;
+						const maxErrMs = Math.max(res.maxErrMs, missedSpanMs);
+						const driftMs =
+							fires.length < expected.length ? -missedSpanMs : res.driftMs;
+						return {
+							events: fires.length,
+							maxErrMs,
+							meanErrMs: res.meanErrMs,
+							driftMs,
+							passed: res.passed,
+							detail: `0.25i x 2i @ 120 BPM: fired=${fires.length}/${expected.length}${fires.length < expected.length ? ` (dropped ${expected.length - fires.length})` : ""}`,
+						};
+					},
+				},
+				{
+					id: "ticksource_memo_bpm_and_stop",
+					category: "pause_seek",
+					probe: "TickMemo",
+					async run() {
+						let beforeBpm = 0;
+						let afterBpm = 0;
+						await runOffline(0.1, 8000, (ctx) => {
+							ctx.transport.bpm.setValueAtTime(120, 0);
+							ctx.transport.start(0).pause(2);
+							beforeBpm = ctx.transport.getTicksAtTime(3);
+							ctx.transport.bpm.setValueAtTime(240, 0);
+							afterBpm = ctx.transport.getTicksAtTime(3);
+						});
+
+						let at15 = 0;
+						let at25 = 0;
+						let secsAt25 = 0;
+						let at35 = 0;
+						await runOffline(0.1, 8000, (ctx) => {
+							ctx.transport.bpm.setValueAtTime(120, 0);
+							ctx.transport.start(0).pause(1).stop(2).start(3);
+							at15 = ctx.transport.getTicksAtTime(1.5);
+							at25 = ctx.transport.getTicksAtTime(2.5);
+							secsAt25 = ctx.transport.getSecondsAtTime(2.5);
+							at35 = ctx.transport.getTicksAtTime(3.5);
+						});
+
+						const signedErrsMs = [
+							((beforeBpm - 768) / 384) * 1000,
+							((afterBpm - 1536) / 768) * 1000,
+							((at15 - 384) / 384) * 1000,
+							(at25 / 384) * 1000,
+							secsAt25 * 1000,
+							((at35 - 192) / 384) * 1000,
+						];
+						let maxErrMs = 0;
+						let sumErrMs = 0;
+						let worstSigned = 0;
+						for (const e of signedErrsMs) {
+							const a = Math.abs(e);
+							sumErrMs += a;
+							if (a > maxErrMs) {
+								maxErrMs = a;
+								worstSigned = e;
+							}
+						}
+						const passed = maxErrMs <= 0.05;
+						return {
+							events: signedErrsMs.length,
+							maxErrMs,
+							meanErrMs: sumErrMs / signedErrsMs.length,
+							driftMs: worstSigned,
+							passed,
+							detail: `bpm240@3s=${afterBpm.toFixed(0)}i(exp 1536i), postStop@2.5s=${at25.toFixed(0)}i(exp 0i), resume@3.5s=${at35.toFixed(0)}i(exp 192i)`,
+						};
+					},
+				},
+				{
+					id: "sequence_loop_source_sync_contract",
+					category: "pause_seek",
+					probe: "H-12c/H-37",
+					async run() {
+						let loopMuteInitial = false;
+						let loopFires = 0;
+						let seqStateDuringPlay = "stopped";
+						const seqAFires = [];
+						const seqBFires = [];
+						await runOffline(1.0, 8000, (ctx) => {
+							ctx.transport.bpm.value = 120;
+							const loop = new Tone.Loop({
+								callback: () => {
+									loopFires++;
+								},
+								interval: "4n",
+								mute: true,
+							}).start(0);
+							loopMuteInitial = loop.mute;
+
+							const seqA = new Tone.Sequence(
+								(t, v) => seqAFires.push({ t, v }),
+								["C4", "E4"],
+								"4n"
+							).start(0);
+							const seqB = new Tone.Sequence(
+								(t, v) => seqBFires.push({ t, v }),
+								["G4", "B4"],
+								"4n"
+							).start(0);
+							seqB.cancel(0);
+
+							let sampled = false;
+							ctx.on("tick", () => {
+								if (!sampled && ctx.now() >= 0.25) {
+									sampled = true;
+									seqStateDuringPlay = seqA.state;
+								}
+							});
+							ctx.transport.start(0);
+						});
+
+						const sampleRate = 8000;
+						const { buffer } = await runOffline(
+							1.4,
+							sampleRate,
+							(ctx) => {
+								ctx.transport.bpm.value = 120;
+								const osc = new Tone.Oscillator(440, "sine").toDestination();
+								osc.sync().start(0).stop(1.0).stop(0.5).start(0.75);
+								ctx.transport.start(0);
+							},
+							true
+						);
+
+						function sliceRms(samples, startSec, endSec) {
+							const s = Math.max(0, Math.floor(startSec * sampleRate));
+							const e = Math.min(samples.length, Math.floor(endSec * sampleRate));
+							let sumSq = 0;
+							for (let i = s; i < e; i++) {
+								sumSq += samples[i] * samples[i];
+							}
+							return Math.sqrt(sumSq / Math.max(1, e - s));
+						}
+
+						let gapRms = 0;
+						let preRms = 0;
+						let postRms = 0;
+						try {
+							const ch = buffer.get().getChannelData(0);
+							gapRms = sliceRms(ch, 0.55, 0.7);
+							preRms = sliceRms(ch, 0.8, 0.95);
+							postRms = sliceRms(ch, 1.05, 1.3);
+						} finally {
+							buffer.dispose();
+						}
+
+						const loopOk = loopMuteInitial === true && loopFires === 0;
+						const seqStateOk =
+							seqStateDuringPlay === "started" && seqAFires.length >= 2;
+						const seqCancelOk = seqBFires.length === 0;
+						const syncOk = gapRms < 1e-3 && preRms > 0.2 && postRms > 0.2;
+						const passed = loopOk && seqStateOk && seqCancelOk && syncOk;
+						return {
+							events: 4,
+							maxErrMs: passed ? 0 : null,
+							meanErrMs: passed ? 0 : null,
+							driftMs: passed ? 0 : null,
+							passed,
+							detail: `loopMute=${loopMuteInitial}(fires=${loopFires}), seqState=${seqStateDuringPlay}, seqCancelFires=${seqBFires.length}, syncPostRms=${postRms.toFixed(3)}(pre=${preRms.toFixed(3)}, gap=${gapRms.toFixed(4)})`,
+						};
+					},
+				},
 			];
 
 			const selected = filterId
@@ -1129,7 +1357,7 @@ async function main() {
 	const totalWallMs = performance.now() - t0;
 
 	const header = [
-		padRight("Scenario", 32),
+		padRight("Scenario", 34),
 		padRight("Probe", 10),
 		padLeft("Events", 6),
 		padLeft("MaxErr(ms)", 11),
@@ -1155,7 +1383,7 @@ async function main() {
 		}
 		console.log(
 			[
-				padRight(s.id, 32),
+				padRight(s.id, 34),
 				padRight(s.probe, 10),
 				padLeft(s.events, 6),
 				padLeft(formatMs(s.maxErrMs), 11),
