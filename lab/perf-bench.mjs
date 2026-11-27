@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { withBrowserPage } from "./browser.mjs";
 
 const DEFAULT_ROUNDS = 7;
+const DEFAULT_REALTIME_ROUNDS = 5;
 
 const BENCH_IDS = [
 	"transport_schedule_dispatch_5000",
@@ -13,11 +14,13 @@ const BENCH_IDS = [
 	"ticksource_hot_path_120bpm",
 	"timeline_dense_automation_2000",
 	"interval_timeline_ops_1000",
+	"realtime_clock_polyphony_jitter",
 ];
 
 function parseArgs(argv) {
 	const args = {
 		rounds: DEFAULT_ROUNDS,
+		roundsExplicit: false,
 		benchFilter: null,
 		jsonPath: null,
 	};
@@ -32,6 +35,7 @@ function parseArgs(argv) {
 				);
 			}
 			args.rounds = parsed;
+			args.roundsExplicit = true;
 		} else if (token === "--bench") {
 			const next = argv[++i];
 			if (!next) {
@@ -96,7 +100,7 @@ function formatMs(val) {
 /**
  * Execute selected performance benchmarks inside headless Chrome (1 warmup + N rounds).
  */
-async function runBenchmarksInChrome(selectedIds, rounds) {
+async function runBenchmarksInChrome(selectedIds, rounds, roundsExplicit) {
 	return await withBrowserPage({}, async ({ page }) => {
 		const cdpClient = await page.createCDPSession();
 		try {
@@ -109,8 +113,13 @@ async function runBenchmarksInChrome(selectedIds, rounds) {
 			const benchResults = [];
 
 			for (const benchId of selectedIds) {
+				const benchRounds = roundsExplicit
+					? rounds
+					: benchId === "realtime_clock_polyphony_jitter"
+						? DEFAULT_REALTIME_ROUNDS
+						: rounds;
 				const samples = [];
-				for (let r = 0; r <= rounds; r++) {
+				for (let r = 0; r <= benchRounds; r++) {
 					const isWarmup = r === 0;
 					await cdpClient.send("HeapProfiler.collectGarbage");
 					const sample = await page.evaluate(async (id) => {
@@ -444,6 +453,200 @@ async function runBenchmarksInChrome(selectedIds, rounds) {
 									};
 								});
 							},
+
+							async realtime_clock_polyphony_jitter() {
+								const runDurationSec = 1.5;
+								const partEventCount = 1000;
+								const prev = Tone.getContext();
+								const ctx = new Tone.Context({
+									clockSource: "worker",
+									lookAhead: 0.05,
+									updateInterval: 0.025,
+								});
+								Tone.setContext(ctx);
+
+								let poly = null;
+								let part = null;
+								let repeatId = -1;
+								let onTick = null;
+
+								try {
+									await ctx.resume();
+									const readyDeadline = performance.now() + 500;
+									while (
+										(ctx.rawContext.state !== "running" ||
+											ctx.rawContext.currentTime === 0) &&
+										performance.now() < readyDeadline
+									) {
+										await new Promise((rDone) => setTimeout(rDone, 10));
+									}
+
+									ctx.transport.bpm.value = 120;
+
+									poly = new Tone.PolySynth({
+										maxPolyphony: 32,
+										voice: Tone.Synth,
+										options: {
+											envelope: {
+												attack: 0.005,
+												decay: 0.08,
+												sustain: 0.3,
+												release: 0.15,
+											},
+										},
+									}).toDestination();
+
+									const chords = [
+										["C3", "E3", "G3", "B3", "D4", "F#4", "A4", "C5"],
+										["D3", "F3", "A3", "C4", "E4", "G4", "B4", "D5"],
+										["E3", "G3", "B3", "D4", "F#4", "A4", "C5", "E5"],
+										["F3", "A3", "C4", "E4", "G4", "B4", "D5", "F5"],
+									];
+
+									let chordIdx = 0;
+									let chordFires = 0;
+									let partFires = 0;
+									let lateCallbacks = 0;
+									let minHeadroomMs = Infinity;
+									let currentBatchMs = 0;
+									let batchEvents = 0;
+									const batchDurations = [];
+
+									repeatId = ctx.transport.scheduleRepeat(
+										(time) => {
+											const cbStart = performance.now();
+											const headroomMs =
+												(time - ctx.rawContext.currentTime) * 1000;
+											if (headroomMs < minHeadroomMs) {
+												minHeadroomMs = headroomMs;
+											}
+											if (headroomMs < 0) {
+												lateCallbacks++;
+											}
+											poly.triggerAttackRelease(
+												chords[chordIdx % chords.length],
+												0.35,
+												time,
+												0.12
+											);
+											chordIdx++;
+											chordFires++;
+											currentBatchMs += performance.now() - cbStart;
+											batchEvents++;
+										},
+										"16n",
+										0
+									);
+
+									const partEvents = new Array(partEventCount);
+									for (let i = 0; i < partEventCount; i++) {
+										partEvents[i] = [(i * runDurationSec) / partEventCount, i];
+									}
+									part = new Tone.Part((time) => {
+										const cbStart = performance.now();
+										const headroomMs =
+											(time - ctx.rawContext.currentTime) * 1000;
+										if (headroomMs < minHeadroomMs) {
+											minHeadroomMs = headroomMs;
+										}
+										if (headroomMs < 0) {
+											lateCallbacks++;
+										}
+										partFires++;
+										currentBatchMs += performance.now() - cbStart;
+										batchEvents++;
+									}, partEvents);
+									part.start(0);
+
+									onTick = () => {
+										if (batchEvents > 0) {
+											batchDurations.push(currentBatchMs);
+											currentBatchMs = 0;
+											batchEvents = 0;
+										}
+									};
+									ctx.on("tick", onTick);
+
+									const startTime = ctx.now() + 0.02;
+									const endAudioTime = startTime + runDurationSec;
+									const wallStart = performance.now();
+									ctx.transport.start(startTime);
+
+									await new Promise((resolveDone) => {
+										const poll = setInterval(() => {
+											if (
+												ctx.rawContext.currentTime >= endAudioTime ||
+												performance.now() - wallStart >
+													(runDurationSec + 2.0) * 1000
+											) {
+												clearInterval(poll);
+												resolveDone();
+											}
+										}, 20);
+									});
+
+									if (batchEvents > 0) {
+										batchDurations.push(currentBatchMs);
+										currentBatchMs = 0;
+										batchEvents = 0;
+									}
+
+									const firedEvents = chordFires + partFires;
+									if (chordFires < 6 || partFires < 500 || batchDurations.length === 0) {
+										throw new Error(
+											`Realtime workload under-executed: chords=${chordFires}, part=${partFires}, batches=${batchDurations.length}`
+										);
+									}
+
+									const sortedBatches = [...batchDurations].sort(
+										(a, b) => a - b
+									);
+									const n = sortedBatches.length;
+									const p95Idx = Math.min(
+										n - 1,
+										Math.max(0, Math.ceil(0.95 * n) - 1)
+									);
+									const p95CallbackMs = sortedBatches[p95Idx];
+									const maxCallbackMs = sortedBatches[n - 1];
+									let totalCpuMs = 0;
+									for (let i = 0; i < n; i++) {
+										totalCpuMs += sortedBatches[i];
+									}
+
+									return {
+										totalMs: maxCallbackMs,
+										phases: {
+											maxCallbackMs,
+											p95CallbackMs,
+											totalCpuMs,
+											minHeadroomMs: Number.isFinite(minHeadroomMs)
+												? minHeadroomMs
+												: 0,
+											lateCallbacks,
+											firedEvents,
+										},
+									};
+								} finally {
+									if (onTick) {
+										ctx.off("tick", onTick);
+									}
+									if (repeatId !== -1) {
+										ctx.transport.clear(repeatId);
+									}
+									ctx.transport.stop();
+									ctx.transport.cancel(0);
+									if (part) {
+										part.dispose();
+									}
+									if (poly) {
+										poly.releaseAll();
+										poly.dispose();
+									}
+									await ctx.close();
+									ctx.dispose();
+									Tone.setContext(prev);
+								}
+							},
 						};
 
 						const fn = benches[id];
@@ -468,7 +671,7 @@ async function runBenchmarksInChrome(selectedIds, rounds) {
 				}
 				benchResults.push({
 					id: benchId,
-					rounds,
+					rounds: benchRounds,
 					...stats,
 					phaseMedians,
 					rawTotalsMs: samples.map((s) => Number(s.totalMs.toFixed(3))),
@@ -502,6 +705,8 @@ function formatDetail(bench) {
 			return `insert=${formatMs(p.insertMs)}ms, 10kLookup=${formatMs(p.lookupMs)}ms, cancel=${formatMs(p.cancelMs)}ms`;
 		case "interval_timeline_ops_1000":
 			return `insert=${formatMs(p.insertMs)}ms, 2kQuery=${formatMs(p.queryMs)}ms, clear=${formatMs(p.clearMs)}ms`;
+		case "realtime_clock_polyphony_jitter":
+			return `p95Cb=${formatMs(p.p95CallbackMs)}ms, cpu=${formatMs(p.totalCpuMs)}ms, minHeadroom=${formatMs(p.minHeadroomMs)}ms, late=${Math.round(p.lateCallbacks)}, ev=${Math.round(p.firedEvents)}`;
 		default:
 			return "";
 	}
@@ -517,7 +722,11 @@ async function main() {
 	}
 
 	const t0 = performance.now();
-	const report = await runBenchmarksInChrome(selectedIds, args.rounds);
+	const report = await runBenchmarksInChrome(
+		selectedIds,
+		args.rounds,
+		args.roundsExplicit
+	);
 	const totalWallMs = performance.now() - t0;
 
 	const header = [
