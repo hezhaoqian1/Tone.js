@@ -254,26 +254,26 @@ export class Timeline<GenericEvent extends TimelineEvent> extends Tone {
 	private _indexOf(event: GenericEvent): number {
 		// Use _search since internally implemented with binary search.
 		const index = this._search(event.time);
-		if (index === -1) {
-			return -1;
-		}
-		// There may be multiple events with the same time, so find the exact event
-		// Search forward and backward for events with the same time
-		for (let i = index; i < this._timeline.length; i++) {
-			if (this._timeline[i] === event) {
-				return i;
-			} else if (this._timeline[i].time !== event.time) {
-				break;
+		if (index !== -1) {
+			// There may be multiple events within EPSILON of the same time, so find
+			// the exact event by scanning forward and backward across the cluster.
+			for (let i = index; i < this._timeline.length; i++) {
+				if (this._timeline[i] === event) {
+					return i;
+				} else if (!EQ(this._timeline[i].time, event.time)) {
+					break;
+				}
+			}
+			for (let j = index - 1; j >= 0; j--) {
+				if (this._timeline[j] === event) {
+					return j;
+				} else if (!EQ(this._timeline[j].time, event.time)) {
+					break;
+				}
 			}
 		}
-		for (let j = index - 1; j >= 0; j--) {
-			if (this._timeline[j] === event) {
-				return j;
-			} else if (this._timeline[j].time !== event.time) {
-				break;
-			}
-		}
-		return -1;
+		// Fallback for chained sub-EPSILON insertions where events span > EPSILON
+		return this._timeline.indexOf(event);
 	}
 
 	/**
@@ -426,7 +426,7 @@ export class Timeline<GenericEvent extends TimelineEvent> extends Tone {
 		// iterate over the items in reverse so that removing an item doesn't break things
 		let lowerBound = this._search(time);
 		// work backwards until the event time is less than time
-		while (lowerBound >= 0 && this._timeline[lowerBound].time >= time) {
+		while (lowerBound >= 0 && GTE(this._timeline[lowerBound].time, time)) {
 			lowerBound--;
 		}
 		this._iterate(callback, lowerBound + 1);

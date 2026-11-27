@@ -8,7 +8,7 @@ const EPSILON = 1e-6;
  * Test if A is greater than B
  */
 export function GT(a: number, b: number): boolean {
-	return a > b + EPSILON;
+	return a - b > EPSILON;
 }
 
 /**
@@ -22,14 +22,14 @@ export function GTE(a: number, b: number): boolean {
  * Test if A is less than B
  */
 export function LT(a: number, b: number): boolean {
-	return a + EPSILON < b;
+	return a - b < -EPSILON;
 }
 
 /**
- * Test if A is less than B
+ * Test if A is equal to B
  */
 export function EQ(a: number, b: number): boolean {
-	return Math.abs(a - b) < EPSILON;
+	return a === b || Math.abs(a - b) <= EPSILON;
 }
 
 /**

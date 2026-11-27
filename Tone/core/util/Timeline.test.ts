@@ -1,5 +1,6 @@
 import { expect } from "chai";
 
+import { EQ, GT, GTE, LT } from "./Math.js";
 import { Timeline } from "./Timeline.js";
 
 interface StateTimelineEvent {
@@ -658,6 +659,151 @@ describe("Timeline", () => {
 			const ids: string[] = [];
 			sched.forEachBetween(0, 0.2, (event) => ids.push(event.id));
 			expect(ids).to.deep.equal(["a"]);
+			sched.dispose();
+		});
+	});
+
+	context("Epsilon boundaries and clustered events", () => {
+		it("maintains strict trichotomy and symmetry across exact epsilon and IEEE-754 boundaries", () => {
+			const pairs: Array<[number, number]> = [
+				[0, 1e-6],
+				[1e-6, 0],
+				[1, 1 + 1e-6],
+				[2, 2 + 1e-6],
+				[2 + 1e-6, 2],
+				[100, 100 + 1e-6],
+				[-2, -2 - 1e-6],
+				[Infinity, 10],
+				[10, Infinity],
+				[Infinity, Infinity],
+				[-Infinity, -Infinity],
+				[Infinity, -Infinity],
+				[-Infinity, Infinity],
+			];
+			for (const [a, b] of pairs) {
+				const lt = LT(a, b);
+				const eq = EQ(a, b);
+				const gt = GT(a, b);
+				// Exactly one of LT, EQ, GT must hold
+				expect(Number(lt) + Number(eq) + Number(gt)).to.equal(1);
+				// Symmetry
+				expect(gt).to.equal(LT(b, a));
+				expect(eq).to.equal(EQ(b, a));
+				expect(GTE(a, b)).to.equal(!lt);
+			}
+			expect(EQ(Infinity, Infinity)).to.equal(true);
+			expect(EQ(-Infinity, -Infinity)).to.equal(true);
+			expect(EQ(NaN, NaN)).to.equal(false);
+			expect(LT(NaN, 0)).to.equal(false);
+			expect(GT(NaN, 0)).to.equal(false);
+			expect(GTE(NaN, 0)).to.equal(false);
+		});
+
+		it("handles get and add at exact epsilon and 1-ULP boundaries without dropping or reordering events", () => {
+			const sched = new Timeline<{ time: number; id: string }>();
+			const e0 = { time: 0, id: "zero" };
+			const e1 = { time: 1, id: "one" };
+			sched.add(e0);
+			sched.add(e1);
+			expect(sched.get(1e-6)).to.equal(e0);
+
+			const eEps = { time: 1e-6, id: "eps" };
+			sched.add(eEps);
+			const times: number[] = [];
+			sched.forEach((event) => times.push(event.time));
+			expect(times).to.deep.equal([0, 1e-6, 1]);
+
+			const e2 = { time: 2, id: "two" };
+			const e3 = { time: 3, id: "three" };
+			sched.add(e2);
+			sched.add(e3);
+			expect(sched.get(2 + 1e-6)).to.equal(e2);
+			const e2Eps = { time: 2 + 1e-6, id: "two-eps" };
+			sched.add(e2Eps);
+			const allIds: string[] = [];
+			sched.forEach((event) => allIds.push(event.id));
+			expect(allIds).to.deep.equal([
+				"zero",
+				"eps",
+				"one",
+				"two",
+				"two-eps",
+				"three",
+			]);
+			sched.dispose();
+		});
+
+		it("removes and finds previousEvent for clustered events within epsilon", () => {
+			const sched = new Timeline<{ time: number; id: string }>();
+			const e0 = { time: 1.0, id: "e0" };
+			const e1 = { time: 1.0 + 4e-7, id: "e1" };
+			const e2 = { time: 1.0 + 8e-7, id: "e2" };
+			sched.add(e0);
+			sched.add(e1);
+			sched.add(e2);
+
+			expect(sched.previousEvent(e2)).to.equal(e1);
+			expect(sched.previousEvent(e1)).to.equal(e0);
+			expect(sched.previousEvent(e0)).to.equal(null);
+
+			sched.remove(e0);
+			expect(sched.length).to.equal(2);
+			expect(sched.previousEvent(e1)).to.equal(null);
+			expect(sched.previousEvent(e2)).to.equal(e1);
+
+			sched.remove(e1);
+			expect(sched.length).to.equal(1);
+			sched.remove(e2);
+			expect(sched.length).to.equal(0);
+			sched.dispose();
+		});
+
+		it("removes events from chained reverse-order epsilon clusters spanning more than epsilon", () => {
+			const sched = new Timeline<{ time: number; id: string }>();
+			const e0 = { time: 1.0 + 3.0e-6, id: "e0" };
+			const e1 = { time: 1.0 + 2.2e-6, id: "e1" };
+			const e2 = { time: 1.0 + 1.5e-6, id: "e2" };
+			const e3 = { time: 1.0 + 0.8e-6, id: "e3" };
+			const e4 = { time: 1.0, id: "e4" };
+			sched.add(e0);
+			sched.add(e1);
+			sched.add(e2);
+			sched.add(e3);
+			sched.add(e4);
+			// Add trailing events so binary search for e4's time can miss the chain
+			for (let t = 2; t <= 6; t++) {
+				sched.add({ time: t, id: `t${t}` });
+			}
+			expect(sched.length).to.equal(10);
+
+			sched.remove(e4);
+			expect(sched.length).to.equal(9);
+			sched.remove(e0);
+			expect(sched.length).to.equal(8);
+			sched.remove(e2);
+			expect(sched.length).to.equal(7);
+			sched.remove(e1);
+			expect(sched.length).to.equal(6);
+			sched.remove(e3);
+			expect(sched.length).to.equal(5);
+			sched.dispose();
+		});
+
+		it("matches cancel and forEachBetween in forEachFrom within epsilon", () => {
+			const sched = new Timeline<{ time: number; id: string }>();
+			sched.add({ time: 0.5, id: "before" });
+			sched.add({ time: 1.0, id: "at" });
+			sched.add({ time: 1.0 - 5e-7, id: "near" });
+			sched.add({ time: 2.0, id: "after" });
+
+			const fromIds: string[] = [];
+			sched.forEachFrom(1.0 + 1e-12, (event) => fromIds.push(event.id));
+			expect(fromIds).to.deep.equal(["at", "near", "after"]);
+
+			sched.cancel(1.0 + 1e-12);
+			const remaining: string[] = [];
+			sched.forEach((event) => remaining.push(event.id));
+			expect(remaining).to.deep.equal(["before"]);
 			sched.dispose();
 		});
 	});
