@@ -74,6 +74,11 @@ export class TickSource<
 		new Timeline<TickSourceSecondsAtTimeEvent>();
 
 	/**
+	 * Last observed version of `this.frequency` used to invalidate cached memos.
+	 */
+	private _frequencyVersion = -1;
+
+	/**
 	 * @param frequency The initial frequency that the signal ticks at
 	 */
 	constructor(frequency?: number);
@@ -147,6 +152,8 @@ export class TickSource<
 			if (event && event.time > 0) {
 				this._tickOffset.cancel(event.time);
 				this._state.cancel(event.time);
+				this._ticksAtTime.cancel(event.time);
+				this._secondsAtTime.cancel(event.time);
 			}
 		}
 		this._state.cancel(computedTime);
@@ -185,40 +192,81 @@ export class TickSource<
 	}
 
 	/**
+	 * Clear cached tick/second memos whenever the underlying frequency schedule changes.
+	 */
+	private _invalidateMemosIfFrequencyChanged(): void {
+		const version = this.frequency.version;
+		if (version !== this._frequencyVersion) {
+			this._frequencyVersion = version;
+			this._ticksAtTime.cancel(0);
+			this._secondsAtTime.cancel(0);
+		}
+	}
+
+	/**
+	 * Find the latest "stopped" state event with exact timestamp <= computedTime.
+	 */
+	private _getLastStopAtOrBefore(computedTime: Seconds): StateTimelineEvent {
+		let ev: StateTimelineEvent | null | undefined =
+			this._state.getLastState("stopped", computedTime);
+		while (ev && ev.time > computedTime) {
+			ev = this._state.previousEvent(ev);
+			while (ev && ev.state !== "stopped") {
+				ev = this._state.previousEvent(ev);
+			}
+		}
+		return ev ?? { state: "stopped", time: 0 };
+	}
+
+	/**
+	 * Find the latest tick offset event with exact timestamp <= computedTime.
+	 */
+	private _getOffsetAtOrBefore(
+		computedTime: Seconds
+	): TickSourceOffsetEvent | null {
+		let ev = this._tickOffset.get(computedTime);
+		while (ev && ev.time > computedTime) {
+			ev = this._tickOffset.previousEvent(ev);
+		}
+		return ev;
+	}
+
+	/**
 	 * Get the elapsed ticks at the given time
 	 * @param  time  When to get the tick value
 	 * @return The number of ticks
 	 */
 	getTicksAtTime(time?: Time): Ticks {
 		const computedTime = this.toSeconds(time);
-		const stopEvent = this._state.getLastState(
-			"stopped",
-			computedTime
-		) as StateTimelineEvent;
+		this._invalidateMemosIfFrequencyChanged();
+		const stopEvent = this._getLastStopAtOrBefore(computedTime);
 
-		// get previously memoized ticks if available
-		const memoizedEvent = this._ticksAtTime.get(computedTime);
-
-		// this event allows forEachBetween to iterate until the current time
-		const tmpEvent: StateTimelineEvent = {
-			state: "paused",
-			time: computedTime,
-		};
-		this._state.add(tmpEvent);
+		// get previously memoized ticks if available and not superseded by a later stop
+		let rawMemo = this._ticksAtTime.get(computedTime);
+		while (rawMemo && rawMemo.time > computedTime) {
+			rawMemo = this._ticksAtTime.previousEvent(rawMemo);
+		}
+		const memoizedEvent =
+			rawMemo && rawMemo.time >= stopEvent.time ? rawMemo : null;
 
 		// keep track of the previous offset event
-		let lastState = memoizedEvent ? memoizedEvent : stopEvent;
+		let lastState: StateTimelineEvent = memoizedEvent
+			? memoizedEvent
+			: stopEvent;
 		let elapsedTicks = memoizedEvent ? memoizedEvent.ticks : 0;
 		let eventToMemoize: TickSourceTicksAtTimeEvent | null = null;
 
-		// iterate through all the events since the last stop
+		// iterate through all the events since the last stop or memo without mutating _state
 		this._state.forEachBetween(
 			lastState.time,
-			computedTime + this.sampleTime,
+			computedTime + 1e-5,
 			(e) => {
+				if (e.time < lastState.time || e.time > computedTime) {
+					return;
+				}
 				let periodStartTime = lastState.time;
 				// if there is an offset event in this period use that
-				const offsetEvent = this._tickOffset.get(e.time);
+				const offsetEvent = this._getOffsetAtOrBefore(e.time);
 				if (offsetEvent && offsetEvent.time >= lastState.time) {
 					elapsedTicks = offsetEvent.ticks;
 					periodStartTime = offsetEvent.time;
@@ -227,21 +275,28 @@ export class TickSource<
 					elapsedTicks +=
 						this.frequency.getTicksAtTime(e.time) -
 						this.frequency.getTicksAtTime(periodStartTime);
-					// do not memoize the temporary event
-					if (e.time !== tmpEvent.time) {
-						eventToMemoize = {
-							state: e.state,
-							time: e.time,
-							ticks: elapsedTicks,
-						};
-					}
+					eventToMemoize = {
+						state: e.state,
+						time: e.time,
+						ticks: elapsedTicks,
+					};
 				}
 				lastState = e;
 			}
 		);
 
-		// remove the temporary event
-		this._state.remove(tmpEvent);
+		// handle the final interval [lastState.time, computedTime]
+		let periodStartTime = lastState.time;
+		const offsetEvent = this._getOffsetAtOrBefore(computedTime);
+		if (offsetEvent && offsetEvent.time >= lastState.time) {
+			elapsedTicks = offsetEvent.ticks;
+			periodStartTime = offsetEvent.time;
+		}
+		if (lastState.state === "started") {
+			elapsedTicks +=
+				this.frequency.getTicksAtTime(computedTime) -
+				this.frequency.getTicksAtTime(periodStartTime);
+		}
 
 		// memoize the ticks at the most recent event with state other than "started"
 		if (eventToMemoize) {
@@ -282,52 +337,62 @@ export class TickSource<
 	 * @return  The number of elapsed seconds
 	 */
 	getSecondsAtTime(time: Time): Seconds {
-		time = this.toSeconds(time);
-		const stopEvent = this._state.getLastState(
-			"stopped",
-			time
-		) as StateTimelineEvent;
-		// this event allows forEachBetween to iterate until the current time
-		const tmpEvent: StateTimelineEvent = { state: "paused", time };
-		this._state.add(tmpEvent);
+		const computedTime = this.toSeconds(time);
+		this._invalidateMemosIfFrequencyChanged();
+		const stopEvent = this._getLastStopAtOrBefore(computedTime);
 
-		// get previously memoized seconds if available
-		const memoizedEvent = this._secondsAtTime.get(time);
+		// get previously memoized seconds if available and not superseded by a later stop
+		let rawMemo = this._secondsAtTime.get(computedTime);
+		while (rawMemo && rawMemo.time > computedTime) {
+			rawMemo = this._secondsAtTime.previousEvent(rawMemo);
+		}
+		const memoizedEvent =
+			rawMemo && rawMemo.time >= stopEvent.time ? rawMemo : null;
 
 		// keep track of the previous offset event
-		let lastState = memoizedEvent ? memoizedEvent : stopEvent;
+		let lastState: StateTimelineEvent = memoizedEvent
+			? memoizedEvent
+			: stopEvent;
 		let elapsedSeconds = memoizedEvent ? memoizedEvent.seconds : 0;
 		let eventToMemoize: TickSourceSecondsAtTimeEvent | null = null;
 
-		// iterate through all the events since the last stop
+		// iterate through all the events since the last stop or memo without mutating _state
 		this._state.forEachBetween(
 			lastState.time,
-			time + this.sampleTime,
+			computedTime + 1e-5,
 			(e) => {
+				if (e.time < lastState.time || e.time > computedTime) {
+					return;
+				}
 				let periodStartTime = lastState.time;
 				// if there is an offset event in this period use that
-				const offsetEvent = this._tickOffset.get(e.time);
+				const offsetEvent = this._getOffsetAtOrBefore(e.time);
 				if (offsetEvent && offsetEvent.time >= lastState.time) {
 					elapsedSeconds = offsetEvent.seconds;
 					periodStartTime = offsetEvent.time;
 				}
 				if (lastState.state === "started" && e.state !== "started") {
 					elapsedSeconds += e.time - periodStartTime;
-					// do not memoize the temporary event
-					if (e.time !== tmpEvent.time) {
-						eventToMemoize = {
-							state: e.state,
-							time: e.time,
-							seconds: elapsedSeconds,
-						};
-					}
+					eventToMemoize = {
+						state: e.state,
+						time: e.time,
+						seconds: elapsedSeconds,
+					};
 				}
 				lastState = e;
 			}
 		);
 
-		// remove the temporary event
-		this._state.remove(tmpEvent);
+		// handle the final interval [lastState.time, computedTime]
+		let periodStartTime = lastState.time;
+		const offsetEvent = this._getOffsetAtOrBefore(computedTime);
+		if (offsetEvent && offsetEvent.time >= lastState.time) {
+			elapsedSeconds = offsetEvent.seconds;
+			periodStartTime = offsetEvent.time;
+		}
+		if (lastState.state === "started") {
+			elapsedSeconds += computedTime - periodStartTime;
+		}
 
 		// memoize the seconds at the most recent event with state other than "started"
 		if (eventToMemoize) {

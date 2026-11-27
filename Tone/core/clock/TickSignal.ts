@@ -82,6 +82,13 @@ export class TickSignal<
 	}
 
 	/**
+	 * Revision counter incremented whenever the underlying frequency schedule changes.
+	 */
+	get version(): number {
+		return this._param.version;
+	}
+
+	/**
 	 * A multiplier on the bpm value. Useful for setting a PPQ relative to the base frequency value.
 	 */
 	get multiplier(): number {

@@ -307,6 +307,67 @@ describe("TickSource", () => {
 			expect(source.getTicksAtTime(5)).to.be.closeTo(6, 0.01);
 			source.dispose();
 		});
+
+		it("invalidates memoized ticks when frequency schedule changes", () => {
+			const source = new TickSource(1);
+			source.start(0).pause(1).start(2);
+			// Populate memo at pause t=1 with initial 1 Hz rate
+			expect(source.getTicksAtTime(1.5)).to.be.closeTo(1, 1e-6);
+			expect(source.getTicksAtTime(3)).to.be.closeTo(2, 1e-6);
+
+			// Change frequency over [0, 1] after memo was populated
+			source.frequency.setValueAtTime(3, 0);
+			expect(source.getTicksAtTime(1.5)).to.be.closeTo(3, 1e-6);
+			expect(source.getTicksAtTime(3)).to.be.closeTo(6, 1e-6);
+
+			// Schedule a ramp, memoize, then cancelScheduledValues
+			source.frequency.linearRampToValueAtTime(5, 1);
+			expect(source.getTicksAtTime(1.5)).to.be.closeTo(4, 1e-6);
+			source.frequency.cancelScheduledValues(0.5);
+			expect(source.getTicksAtTime(1.5)).to.be.closeTo(3, 1e-6);
+			source.dispose();
+		});
+
+		it("discards memoized ticks and seconds superseded by a later stop", () => {
+			const source = new TickSource(2);
+			source.start(0).pause(1).stop(2).start(3);
+			// Populate memos at pause t=1
+			expect(source.getTicksAtTime(1.5)).to.be.closeTo(2, 1e-6);
+			expect(source.getSecondsAtTime(1.5)).to.be.closeTo(1, 1e-6);
+			// Queries after stop(2) must reset to 0 rather than reusing pause@1 memo
+			expect(source.getTicksAtTime(2)).to.be.closeTo(0, 1e-6);
+			expect(source.getSecondsAtTime(2)).to.be.closeTo(0, 1e-6);
+			expect(source.getTicksAtTime(3.5)).to.be.closeTo(1, 1e-6);
+			expect(source.getSecondsAtTime(3.5)).to.be.closeTo(0.5, 1e-6);
+			// Re-stopping later invalidates any memo from the replaced stop
+			const source2 = new TickSource(1);
+			source2.start(0).stop(3);
+			expect(source2.getTicksAtTime(3.5)).to.be.closeTo(0, 1e-6);
+			source2.stop(4);
+			expect(source2.getTicksAtTime(3.5)).to.be.closeTo(3.5, 1e-6);
+			expect(source2.getSecondsAtTime(3.5)).to.be.closeTo(3.5, 1e-6);
+			source.dispose();
+			source2.dispose();
+		});
+
+		it("handles sub-microsecond queries before stop and seeks while paused or stopped", () => {
+			const source = new TickSource(2);
+			source.start(0).pause(1).stop(2);
+			// Populate memo at pause t=1
+			expect(source.getTicksAtTime(1.2)).to.be.closeTo(2, 1e-6);
+			// Sub-epsilon before stop(2) must still report paused value, not 0
+			expect(source.getTicksAtTime(2 - 1e-7)).to.be.closeTo(2, 1e-6);
+			expect(source.getSecondsAtTime(2 - 1e-7)).to.be.closeTo(1, 1e-6);
+			// Seeking while paused after a populated memo applies the offset
+			source.setTicksAtTime(10, 1.5);
+			expect(source.getTicksAtTime(1.8)).to.be.closeTo(10, 1e-6);
+			expect(source.getSecondsAtTime(1.8)).to.be.closeTo(5, 1e-6);
+			// Seeking while stopped applies the offset
+			source.setTicksAtTime(4, 2.5);
+			expect(source.getTicksAtTime(3)).to.be.closeTo(4, 1e-6);
+			expect(source.getSecondsAtTime(3)).to.be.closeTo(2, 1e-6);
+			source.dispose();
+		});
 	});
 
 	context("forEachTickBetween", () => {

@@ -33,6 +33,18 @@ export class TickParam<
 	private _multiplier = 1;
 
 	/**
+	 * Monotonically incremented whenever the tick timeline changes.
+	 */
+	private _version = 0;
+
+	/**
+	 * Revision counter incremented on any schedule mutation.
+	 */
+	get version(): number {
+		return this._version;
+	}
+
+	/**
 	 * @param param The AudioParam to wrap
 	 * @param units The unit name
 	 * @param convert Whether or not to convert the value to the target units
@@ -114,6 +126,12 @@ export class TickParam<
 		return this;
 	}
 
+	cancelScheduledValues(time: Time): this {
+		super.cancelScheduledValues(time);
+		this._version++;
+		return this;
+	}
+
 	cancelAndHoldAtTime(time: Time): this {
 		const computedTime = this.toSeconds(time);
 		super.cancelAndHoldAtTime(computedTime);
@@ -156,6 +174,7 @@ export class TickParam<
 	 * Recompute cumulative tick counts for all events from the given time forward.
 	 */
 	private _recomputeTicksFrom(time: Seconds): void {
+		this._version++;
 		let prev: TickAutomationEvent | null = null;
 		let initialized = false;
 		this._events.forEachFrom(time, (event) => {
