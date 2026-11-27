@@ -1,4 +1,5 @@
 import { TicksClass } from "../core/type/Ticks.js";
+import { TransportTimeClass } from "../core/type/TransportTime.js";
 import {
 	NormalRange,
 	Positive,
@@ -8,6 +9,7 @@ import {
 	TransportTime,
 } from "../core/type/Units.js";
 import { omitFromObject, optionsFromArguments } from "../core/util/Defaults.js";
+import { BasicPlaybackState } from "../core/util/StateTimeline.js";
 import { isArray, isString } from "../core/util/TypeCheck.js";
 import { Part } from "./Part.js";
 import { ToneEvent, ToneEventCallback, ToneEventOptions } from "./ToneEvent.js";
@@ -127,8 +129,8 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	}
 	set events(s) {
 		this.clear();
-		this._eventsArray = s;
-		this._events = this._createSequence(this._eventsArray);
+		this._events = this._createSequence(s);
+		this._eventsArray = this._events;
 		this._eventsUpdated();
 	}
 
@@ -152,6 +154,15 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	}
 
 	/**
+	 * Cancel scheduled state change events: i.e. "start" and "stop".
+	 * @param after The time after which to cancel the scheduled events.
+	 */
+	cancel(after?: TransportTime | TransportTimeClass): this {
+		this._part.cancel(after);
+		return this;
+	}
+
+	/**
 	 * The subdivision of the sequence. This can only be
 	 * set in the constructor. The subdivision is the
 	 * interval between successive steps.
@@ -164,7 +175,10 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	 * Create a sequence proxy which can be monitored to create subsequences
 	 */
 	private _createSequence(array: any[]): any[] {
-		return new Proxy(array, {
+		const proxied = array.map((item) =>
+			isArray(item) ? this._createSequence(item) : item
+		);
+		return new Proxy(proxied, {
 			get: (target: any[], property: PropertyKey): any => {
 				// property is index in this case
 				return target[property];
@@ -260,6 +274,10 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	//-------------------------------------
 	// PROXY CALLS
 	//-------------------------------------
+
+	get state(): BasicPlaybackState {
+		return this._part.state;
+	}
 
 	get loop(): boolean | number {
 		return this._part.loop;

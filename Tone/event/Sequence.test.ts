@@ -472,5 +472,54 @@ describe("Sequence", () => {
 			}, 2);
 			expect(invoked).to.be.true;
 		});
+
+		it("reports state from internal part and cancels scheduled events", async () => {
+			const hits: number[] = [];
+			let midState = "";
+			let afterCancelState = "";
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence(
+					(_, value) => {
+						hits.push(value);
+					},
+					[0, 1, 2, 3],
+					"8n"
+				).start(0);
+				transport.start(0);
+				return (time) => {
+					if (!midState && time >= 0.1) {
+						midState = seq.state;
+					}
+					if (!afterCancelState && time >= 0.3) {
+						seq.cancel(0);
+						afterCancelState = seq.state;
+					}
+				};
+			}, 0.9);
+			expect(midState).to.equal("started");
+			expect(afterCancelState).to.equal("stopped");
+			expect(hits).to.deep.equal([0, 1]);
+		});
+
+		it("reschedules when mutating nested initial sub-arrays in place", async () => {
+			const hits: string[] = [];
+			const source = ["C4", ["E4", "G4"]];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence(
+					(_, value) => {
+						hits.push(value);
+					},
+					source,
+					"8n"
+				).start(0);
+				seq.loop = false;
+				seq.events[1][0] = "F4";
+				transport.start(0);
+			}, 0.6);
+			expect(source[1][0]).to.equal("E4");
+			expect(hits).to.deep.equal(["C4", "F4", "G4"]);
+		});
 	});
 });

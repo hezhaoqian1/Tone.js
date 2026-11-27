@@ -8,7 +8,8 @@ import {
 	Time,
 	TransportTime,
 } from "../core/type/Units.js";
-import { defaultArg, optionsFromArguments } from "../core/util/Defaults.js";
+import { optionsFromArguments } from "../core/util/Defaults.js";
+import { EQ } from "../core/util/Math.js";
 import { StateTimeline } from "../core/util/StateTimeline.js";
 import {
 	isArray,
@@ -116,13 +117,11 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	start(time?: TransportTime, offset?: Time): this {
 		const ticks = this.toTicks(time);
 		if (this._state.getValueAtTime(ticks) !== "started") {
-			offset = defaultArg(offset, this._loop ? this._loopStart : 0);
-			if (this._loop) {
-				offset = defaultArg(offset, this._loopStart);
-			} else {
-				offset = defaultArg(offset, 0);
-			}
-			const computedOffset = this.toTicks(offset);
+			const computedOffset = isDefined(offset)
+				? this.toTicks(offset)
+				: this._loop
+					? this._loopStart
+					: 0;
 			this._state.add({
 				id: -1,
 				offset: computedOffset,
@@ -144,7 +143,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 * @param  offset
 	 */
 	private _startNote(event: ToneEvent, ticks: Ticks, offset: Ticks): void {
-		ticks -= offset;
+		ticks -= Math.round(offset / this._playbackRate);
 		if (this._loop) {
 			if (
 				event.startOffset >= this._loopStart &&
@@ -210,13 +209,12 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 			this.context,
 			time
 		).toTicks();
-		const tickTime = new TicksClass(this.context, 1).toSeconds();
 
 		const iterator = this._events.values();
 		let result = iterator.next();
 		while (!result.done) {
 			const event = result.value;
-			if (Math.abs(timeInTicks - event.startOffset) < tickTime) {
+			if (EQ(timeInTicks, event.startOffset)) {
 				if (isDefined(value)) {
 					event.value = value;
 				}

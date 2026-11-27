@@ -142,6 +142,22 @@ describe("Loop", () => {
 			}, 0.4);
 		});
 
+		it("honors mute passed into the constructor options", async () => {
+			let invoked = false;
+			await Offline(({ transport }) => {
+				const loop = new Loop({
+					callback: () => {
+						invoked = true;
+					},
+					interval: "8n",
+					mute: true,
+				}).start(0);
+				expect(loop.mute).to.be.true;
+				transport.start(0);
+			}, 0.6);
+			expect(invoked).to.be.false;
+		});
+
 		it("can trigger with some probability", () => {
 			return Offline(({ transport }) => {
 				const loop = new Loop(() => {

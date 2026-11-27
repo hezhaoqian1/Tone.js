@@ -70,6 +70,7 @@ export class Loop<
 			callback: this._tick.bind(this),
 			loop: true,
 			loopEnd: options.interval,
+			mute: options.mute,
 			playbackRate: options.playbackRate,
 			probability: options.probability,
 			humanize: options.humanize,

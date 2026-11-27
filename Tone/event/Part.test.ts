@@ -982,5 +982,86 @@ describe("Part", () => {
 			}, 2);
 			expect(calls.length).to.equal(4);
 		});
+
+		it("scales start offset by playbackRate and reschedules negative-tick starts", async () => {
+			const calls: Array<[number, string]> = [];
+			const loopedCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					],
+					playbackRate: 2,
+					callback(time, value) {
+						calls.push([time, value]);
+					},
+				}).start("4n", "4n");
+				// Negative-tick start (0 - 192/2 = -96) followed by loopEnd update exercises _rescheduleEvents(-Infinity)
+				const looped = new Part({
+					events: [["4n", "X"]],
+					loop: true,
+					loopEnd: "2n",
+					playbackRate: 2,
+					callback(time, value) {
+						loopedCalls.push([time, value]);
+					},
+				}).start(0, "4n");
+				looped.loopEnd = "1m";
+				transport.start(0);
+			}, 0.9);
+			expect(calls.length).to.equal(2);
+			expect(calls[0][1]).to.equal("B");
+			expect(calls[0][0]).to.be.closeTo(0.5, 0.005);
+			expect(calls[1][1]).to.equal("C");
+			expect(calls[1][0]).to.be.closeTo(0.75, 0.005);
+			expect(loopedCalls.length).to.equal(1);
+			expect(loopedCalls[0][1]).to.equal("X");
+			expect(loopedCalls[0][0]).to.be.closeTo(0, 0.005);
+		});
+
+		it("starts at loopStart without converting ticks as seconds when offset is omitted", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				new Part<[number, string]>({
+					events: [
+						[0.1, "A"],
+						[0.2, "B"],
+					],
+					loop: true,
+					loopStart: 0.1,
+					loopEnd: 0.35,
+					callback(time, value) {
+						calls.push([time, value]);
+					},
+				}).start(0);
+				transport.start(0);
+			}, 0.3);
+			expect(calls.length).to.equal(3);
+			expect(calls[0][1]).to.equal("A");
+			expect(calls[0][0]).to.be.closeTo(0, 0.005);
+			expect(calls[1][1]).to.equal("B");
+			expect(calls[1][0]).to.be.closeTo(0.1, 0.005);
+			expect(calls[2][1]).to.equal("A");
+			expect(calls[2][0]).to.be.closeTo(0.25, 0.005);
+		});
+
+		it("matches events by tick equality in at() at low PPQ", async () => {
+			await Offline(({ transport }) => {
+				transport.bpm.value = 30;
+				transport.PPQ = 1;
+				const part = new Part(noOp, [
+					["0i", "A"],
+					["1i", "B"],
+				]);
+				expect(part.at("0i")?.value).to.equal("A");
+				expect(part.at("1i")?.value).to.equal("B");
+				expect(part.at("2i")).to.equal(null);
+				part.dispose();
+			});
+		});
 	});
 });

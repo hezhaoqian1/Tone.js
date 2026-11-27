@@ -167,7 +167,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 * with the updated values.
 	 * @param after Only reschedules events after the given time.
 	 */
-	private _rescheduleEvents(after: Ticks = -1): void {
+	private _rescheduleEvents(after: Ticks = -Infinity): void {
 		// if no argument is given, schedules all of the events
 		this._state.forEachFrom(after, (event) => {
 			let duration;
