@@ -225,7 +225,7 @@ async function runRecordMode(baselinePath) {
 		padLeft("Centroid", 9),
 		padLeft("Run1-2 RMS", 11),
 		padLeft("Run1-2 Wave", 11),
-		padLeft("SHA", 4),
+		padLeft("SHA", 5),
 		"Status",
 	].join(" | ");
 	console.log("-".repeat(header.length));
@@ -241,7 +241,9 @@ async function runRecordMode(baselinePath) {
 	let maxDetSliceDiff = 0;
 	let maxDetWaveDiff = 0;
 	let maxDetSpecDiff = 0;
-	let detShaExactCount = 0;
+	let shaCaseCount = 0;
+	let shaExactCount = 0;
+	let fanInCaseCount = 0;
 	let detCaseCount = 0;
 
 	for (const entry of session.results) {
@@ -250,6 +252,7 @@ async function runRecordMode(baselinePath) {
 		const run2 = entry.runs[1];
 		totalRenderMs += run1.renderMs;
 
+		const shaCompare = meta.deterministic && meta.shaCompare !== false;
 		const det = compareDeterminism(run1.metrics, run2.metrics);
 		const silent =
 			run1.metrics.combined.rms < 1e-4 || run1.metrics.combined.peak < 1e-3;
@@ -267,13 +270,28 @@ async function runRecordMode(baselinePath) {
 			maxDetSliceDiff = Math.max(maxDetSliceDiff, det.maxSliceRmsDiff);
 			maxDetWaveDiff = Math.max(maxDetWaveDiff, det.maxWaveformAbsDiff);
 			maxDetSpecDiff = Math.max(maxDetSpecDiff, det.maxSpectrumDiff);
-			if (det.exactShaMatch) {
-				detShaExactCount++;
+			if (shaCompare) {
+				shaCaseCount++;
+				if (det.exactShaMatch) {
+					shaExactCount++;
+				}
+			} else {
+				fanInCaseCount++;
 			}
-			if (!det.passed) {
+			const fanInCmp = shaCompare
+				? null
+				: compareCaseMetrics(run1.metrics, run2.metrics, {
+						deterministic: true,
+						shaCompare: false,
+						tolerances: meta.tolerances,
+					});
+			const detOk = shaCompare
+				? det.passed && det.exactShaMatch
+				: det.passed && fanInCmp.passed;
+			if (!detOk) {
 				status = "NON-DET";
 				determinismFailures.push(
-					`${entry.id}: maxRmsDiff=${det.maxRmsDiff}, maxPeakDiff=${det.maxPeakDiff}, maxSliceDiff=${det.maxSliceRmsDiff}, maxWaveAbsDiff=${det.maxWaveformAbsDiff}, maxSpecDiff=${det.maxSpectrumDiff}`
+					`${entry.id}: shaExact=${det.exactShaMatch}, maxRmsDiff=${det.maxRmsDiff}, maxPeakDiff=${det.maxPeakDiff}, maxSliceDiff=${det.maxSliceRmsDiff}, maxWaveAbsDiff=${det.maxWaveformAbsDiff}, maxSpecDiff=${det.maxSpectrumDiff}`
 				);
 			}
 		} else {
@@ -287,11 +305,23 @@ async function runRecordMode(baselinePath) {
 		const storedMetrics = meta.deterministic
 			? run1.metrics
 			: averageStochasticMetrics(entry.runs.map((r) => r.metrics));
+		const modeCol = meta.deterministic
+			? shaCompare
+				? "det"
+				: "fan-in"
+			: "stoch";
+		const shaCol = meta.deterministic
+			? shaCompare
+				? det.exactShaMatch
+					? "YES"
+					: "NO"
+				: "RMS"
+			: "STOCH";
 
 		console.log(
 			[
 				padRight(entry.id, 28),
-				padRight(meta.deterministic ? "det" : "stoch", 6),
+				padRight(modeCol, 6),
 				padLeft(meta.channels, 2),
 				padLeft(run1.renderMs.toFixed(1), 7),
 				padLeft(storedMetrics.combined.rms.toFixed(5), 8),
@@ -302,25 +332,37 @@ async function runRecordMode(baselinePath) {
 				),
 				padLeft(formatExp(det.maxRmsDiff), 11),
 				padLeft(formatExp(det.maxWaveformAbsDiff), 11),
-				padLeft(det.exactShaMatch ? "YES" : "NO", 4),
+				padLeft(shaCol, 5),
 				status,
 			].join(" | ")
 		);
 
-		baselineCases[entry.id] = {
+		const baselineEntry = {
 			id: meta.id,
 			category: meta.category,
 			description: meta.description,
 			duration: meta.duration,
 			channels: meta.channels,
 			deterministic: meta.deterministic,
-			metrics: roundMetricsForBaseline(storedMetrics),
 		};
+		if (meta.deterministic && meta.shaCompare === false) {
+			baselineEntry.shaCompare = false;
+			if (meta.shaExemptReason) {
+				baselineEntry.shaExemptReason = meta.shaExemptReason;
+			}
+			if (meta.tolerances) {
+				baselineEntry.tolerances = meta.tolerances;
+			}
+		}
+		baselineEntry.metrics = roundMetricsForBaseline(storedMetrics, {
+			includeSha: shaCompare,
+		});
+		baselineCases[entry.id] = baselineEntry;
 	}
 
 	console.log("-".repeat(header.length));
 	console.log(
-		`Deterministic cases (${detCaseCount}/${caseIds.length}): SHA exact=${detShaExactCount}/${detCaseCount}, maxRmsDiff=${formatExp(maxDetRmsDiff)}, maxPeakDiff=${formatExp(maxDetPeakDiff)}, maxSliceDiff=${formatExp(maxDetSliceDiff)}, maxWaveAbsDiff=${formatExp(maxDetWaveDiff)}, maxSpecDiff=${formatExp(maxDetSpecDiff)}`
+		`Deterministic cases (${detCaseCount}/${caseIds.length}): Bit-exact SHA=${shaExactCount}/${shaCaseCount}, Fan-in RMS-checked=${fanInCaseCount}, maxRmsDiff=${formatExp(maxDetRmsDiff)}, maxPeakDiff=${formatExp(maxDetPeakDiff)}, maxSliceDiff=${formatExp(maxDetSliceDiff)}, maxWaveAbsDiff=${formatExp(maxDetWaveDiff)}, maxSpecDiff=${formatExp(maxDetSpecDiff)}`
 	);
 	console.log(`Total run-1 render time: ${totalRenderMs.toFixed(1)} ms`);
 
@@ -403,7 +445,7 @@ async function runVerifyMode(baselinePath, caseFilter) {
 		padLeft("Slice Err", 10),
 		padLeft("Spec Err", 10),
 		padLeft("Wave Err", 10),
-		padLeft("SHA", 4),
+		padLeft("SHA", 5),
 		"Status",
 	].join(" | ");
 	console.log("-".repeat(header.length));
@@ -413,7 +455,12 @@ async function runVerifyMode(baselinePath, caseFilter) {
 	let passedCount = 0;
 	let failedCount = 0;
 	let detCount = 0;
-	let detShaExact = 0;
+	let shaCaseCount = 0;
+	let shaPassedCount = 0;
+	let fanInCaseCount = 0;
+	let fanInPassedCount = 0;
+	let stochCaseCount = 0;
+	let stochPassedCount = 0;
 	let totalRenderMs = 0;
 	let maxDetRmsErr = 0;
 	let maxDetPeakErr = 0;
@@ -452,12 +499,24 @@ async function runVerifyMode(baselinePath, caseFilter) {
 			? entry.runs[0].metrics
 			: averageStochasticMetrics(entry.runs.map((r) => r.metrics));
 
+		const shaCompare =
+			meta.deterministic &&
+			meta.shaCompare !== false &&
+			expectedEntry.shaCompare !== false;
+		const caseTolerances = Object.assign(
+			{},
+			baseline.tolerances || {},
+			meta.tolerances || {},
+			expectedEntry.tolerances || {}
+		);
+
 		const comparison = compareCaseMetrics(
 			actualMetrics,
 			expectedEntry.metrics,
 			{
 				deterministic: meta.deterministic,
-				tolerances: baseline.tolerances,
+				shaCompare,
+				tolerances: caseTolerances,
 				stochasticTolerances: baseline.stochasticTolerances,
 			}
 		);
@@ -469,8 +528,16 @@ async function runVerifyMode(baselinePath, caseFilter) {
 
 		if (meta.deterministic) {
 			detCount++;
-			if (comparison.stats.pcmSha256Match) {
-				detShaExact++;
+			if (shaCompare) {
+				shaCaseCount++;
+				if (comparison.passed) {
+					shaPassedCount++;
+				}
+			} else {
+				fanInCaseCount++;
+				if (comparison.passed) {
+					fanInPassedCount++;
+				}
 			}
 			maxDetRmsErr = Math.max(maxDetRmsErr, comparison.stats.rmsDiff);
 			maxDetPeakErr = Math.max(maxDetPeakErr, comparison.stats.peakDiff);
@@ -483,6 +550,11 @@ async function runVerifyMode(baselinePath, caseFilter) {
 				maxDetWaveErr,
 				comparison.stats.waveformRmsError
 			);
+		} else {
+			stochCaseCount++;
+			if (comparison.passed) {
+				stochPassedCount++;
+			}
 		}
 
 		if (comparison.passed) {
@@ -494,19 +566,26 @@ async function runVerifyMode(baselinePath, caseFilter) {
 			);
 		}
 
+		const modeCol = meta.deterministic
+			? shaCompare
+				? "det"
+				: "fan-in"
+			: "stoch";
 		const waveCol = meta.deterministic
 			? formatExp(comparison.stats.waveformRmsError)
 			: "N/A";
 		const shaCol = meta.deterministic
-			? comparison.stats.pcmSha256Match
-				? "YES"
-				: "NO"
-			: "N/A";
+			? shaCompare
+				? comparison.stats.pcmSha256Match
+					? "YES"
+					: "NO"
+				: "RMS"
+			: "STOCH";
 
 		console.log(
 			[
 				padRight(entry.id, 28),
-				padRight(meta.deterministic ? "det" : "stoch", 6),
+				padRight(modeCol, 6),
 				padLeft(renderMs.toFixed(1), 7),
 				padLeft(actualMetrics.combined.rms.toFixed(5), 8),
 				padLeft(actualMetrics.combined.peak.toFixed(5), 8),
@@ -518,7 +597,7 @@ async function runVerifyMode(baselinePath, caseFilter) {
 				padLeft(formatExp(comparison.stats.maxSliceRmsDiff), 10),
 				padLeft(formatExp(maxSpecErr), 10),
 				padLeft(waveCol, 10),
-				padLeft(shaCol, 4),
+				padLeft(shaCol, 5),
 				comparison.passed ? "PASS" : "FAIL",
 			].join(" | ")
 		);
@@ -529,7 +608,10 @@ async function runVerifyMode(baselinePath, caseFilter) {
 		`Summary: ${passedCount} passed, ${failedCount} failed (total render time: ${totalRenderMs.toFixed(1)} ms)`
 	);
 	console.log(
-		`Deterministic max errors (${detCount} cases, SHA exact=${detShaExact}/${detCount}): rms=${formatExp(maxDetRmsErr)}, peak=${formatExp(maxDetPeakErr)}, sliceRms=${formatExp(maxDetSliceErr)}, spectrum=${formatExp(maxDetSpecErr)}, waveRms=${formatExp(maxDetWaveErr)}`
+		`Coverage: Bit-exact SHA=${shaPassedCount}/${shaCaseCount}, Fan-in RMS-checked=${fanInPassedCount}/${fanInCaseCount}, Stochastic=${stochPassedCount}/${stochCaseCount}`
+	);
+	console.log(
+		`Deterministic max errors (${detCount} cases): rms=${formatExp(maxDetRmsErr)}, peak=${formatExp(maxDetPeakErr)}, sliceRms=${formatExp(maxDetSliceErr)}, spectrum=${formatExp(maxDetSpecErr)}, waveRms=${formatExp(maxDetWaveErr)}`
 	);
 
 	if (failedCount > 0) {
@@ -583,9 +665,11 @@ async function runSelfTest() {
 		return buf;
 	}
 
-	const refMetrics = roundMetricsForBaseline(
-		await computeBufferMetrics([synthTone()], sampleRate)
-	);
+	const rawRefMetrics = await computeBufferMetrics([synthTone()], sampleRate);
+	const refMetrics = roundMetricsForBaseline(rawRefMetrics);
+	const refMetricsNoSha = roundMetricsForBaseline(rawRefMetrics, {
+		includeSha: false,
+	});
 
 	const probes = [
 		{
@@ -623,20 +707,31 @@ async function runSelfTest() {
 	let ok = true;
 	for (const probe of probes) {
 		const actual = await computeBufferMetrics([probe.buf], sampleRate);
-		const cmp = compareCaseMetrics(actual, refMetrics, { deterministic: true });
-		const matchedExpectation = cmp.passed === probe.expectPass;
+		const cmpSha = compareCaseMetrics(actual, refMetrics, {
+			deterministic: true,
+			shaCompare: true,
+		});
+		const cmpMetric = compareCaseMetrics(actual, refMetricsNoSha, {
+			deterministic: true,
+			shaCompare: false,
+		});
+		const matchedExpectation =
+			cmpSha.passed === probe.expectPass &&
+			cmpMetric.passed === probe.expectPass;
 		if (!matchedExpectation) {
 			ok = false;
 		}
 		console.log(
-			`  ${padRight(probe.name, 20)} expected=${probe.expectPass ? "PASS" : "FAIL"} actual=${cmp.passed ? "PASS" : "FAIL"} rmsErr=${formatExp(cmp.stats.rmsDiff)} sliceErr=${formatExp(cmp.stats.maxSliceRmsDiff)} waveErr=${formatExp(cmp.stats.waveformRmsError)} centErr=${cmp.stats.spectralCentroidDiff.toFixed(2)}Hz -> ${matchedExpectation ? "OK" : "MISMATCH"}`
+			`  ${padRight(probe.name, 20)} expected=${probe.expectPass ? "PASS" : "FAIL"} sha=${cmpSha.passed ? "PASS" : "FAIL"} metric=${cmpMetric.passed ? "PASS" : "FAIL"} rmsErr=${formatExp(cmpMetric.stats.rmsDiff)} sliceErr=${formatExp(cmpMetric.stats.maxSliceRmsDiff)} waveErr=${formatExp(cmpMetric.stats.waveformRmsError)} centErr=${cmpMetric.stats.spectralCentroidDiff.toFixed(2)}Hz -> ${matchedExpectation ? "OK" : "MISMATCH"}`
 		);
 	}
 
 	if (!ok) {
 		throw new Error("Comparator sensitivity self-test failed");
 	}
-	console.log("All 6 comparator sensitivity probes passed.");
+	console.log(
+		"All 6 comparator sensitivity probes passed (both SHA and metric-only modes)."
+	);
 }
 
 async function main() {

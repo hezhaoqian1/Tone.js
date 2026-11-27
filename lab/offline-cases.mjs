@@ -1,5 +1,31 @@
 export const SAMPLE_RATE = 44100;
 
+export const BLINK_FANIN_SHA_EXEMPT_REASON =
+	"Blink HeapHashSet >=3-input parallel Float32 summation order (1-ULP non-associative across renders on unmodified v15.5.73); verified via tight RMS/peak/slice/spectrum/waveform bounds.";
+
+const FANIN_STANDARD_TOLERANCES = {
+	rmsAbs: 5e-7,
+	peakAbs: 5e-6,
+	sliceRmsAbs: 5e-6,
+	slicePeakAbs: 1e-5,
+	bandEnergyAbs: 5e-6,
+	spectrum64Abs: 5e-6,
+	waveformRmsAbs: 5e-6,
+	waveformMaxAbs: 1e-5,
+};
+
+const FANIN_FREEVERB_TOLERANCES = {
+	rmsAbs: 2e-6,
+	peakAbs: 1.5e-5,
+	sliceRmsAbs: 1e-5,
+	slicePeakAbs: 2.5e-5,
+	bandEnergyAbs: 5e-6,
+	spectrum64Abs: 5e-6,
+	waveformRmsAbs: 2.5e-5,
+	waveformMaxAbs: 5e-5,
+	stereoDiffRmsAbs: 5e-6,
+};
+
 function triggerTwoNoteSynth(Tone, destination, oscillatorType = "sawtooth") {
 	const synth = new Tone.Synth({
 		oscillator: { type: oscillatorType },
@@ -123,6 +149,9 @@ export const OFFLINE_CASES = [
 		duration: 0.6,
 		channels: 1,
 		deterministic: true,
+		shaCompare: false,
+		shaExemptReason: BLINK_FANIN_SHA_EXEMPT_REASON,
+		tolerances: FANIN_STANDARD_TOLERANCES,
 		render(Tone) {
 			const synth = new Tone.MetalSynth().toDestination();
 			synth.triggerAttackRelease("C4", 0.2, 0.05);
@@ -135,6 +164,9 @@ export const OFFLINE_CASES = [
 		duration: 0.7,
 		channels: 1,
 		deterministic: true,
+		shaCompare: false,
+		shaExemptReason: BLINK_FANIN_SHA_EXEMPT_REASON,
+		tolerances: FANIN_STANDARD_TOLERANCES,
 		render(Tone) {
 			const synth = new Tone.PolySynth(Tone.Synth).toDestination();
 			synth.triggerAttackRelease(["C4", "E4", "G4", "B4"], 0.3, 0.05);
@@ -290,6 +322,9 @@ export const OFFLINE_CASES = [
 		duration: 0.9,
 		channels: 2,
 		deterministic: true,
+		shaCompare: false,
+		shaExemptReason: BLINK_FANIN_SHA_EXEMPT_REASON,
+		tolerances: FANIN_FREEVERB_TOLERANCES,
 		render(Tone) {
 			const reverb = new Tone.Freeverb().toDestination();
 			triggerStaccatoBurst(Tone, reverb, "C4");
@@ -302,6 +337,9 @@ export const OFFLINE_CASES = [
 		duration: 0.6,
 		channels: 1,
 		deterministic: true,
+		shaCompare: false,
+		shaExemptReason: BLINK_FANIN_SHA_EXEMPT_REASON,
+		tolerances: FANIN_STANDARD_TOLERANCES,
 		render(Tone) {
 			const comp = new Tone.Compressor().toDestination();
 			const eq = new Tone.EQ3(-6, 3, 6).connect(comp);

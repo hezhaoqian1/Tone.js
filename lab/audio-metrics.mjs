@@ -508,7 +508,7 @@ function roundArray(arr, decimals) {
 	return arr.map((v) => roundNumber(v, decimals));
 }
 
-function roundChannelMetrics(ch) {
+function roundChannelMetrics(ch, includeSha = true) {
 	const out = {
 		rms: roundNumber(ch.rms, 8),
 		peak: roundNumber(ch.peak, 8),
@@ -523,7 +523,7 @@ function roundChannelMetrics(ch) {
 	if (ch.waveform !== undefined) {
 		out.waveform = roundArray(ch.waveform, 7);
 	}
-	if (ch.pcmSha256 !== undefined) {
+	if (includeSha && ch.pcmSha256 !== undefined) {
 		out.pcmSha256 = ch.pcmSha256;
 	}
 	return out;
@@ -532,7 +532,8 @@ function roundChannelMetrics(ch) {
 /**
  * Round floats cleanly for compact, readable JSON baseline storage.
  */
-export function roundMetricsForBaseline(metrics) {
+export function roundMetricsForBaseline(metrics, options = {}) {
+	const includeSha = options.includeSha !== false;
 	const combined = {
 		rms: roundNumber(metrics.combined.rms, 8),
 		peak: roundNumber(metrics.combined.peak, 8),
@@ -551,7 +552,7 @@ export function roundMetricsForBaseline(metrics) {
 	if (metrics.combined.waveform !== undefined) {
 		combined.waveform = roundArray(metrics.combined.waveform, 7);
 	}
-	if (metrics.combined.pcmSha256 !== undefined) {
+	if (includeSha && metrics.combined.pcmSha256 !== undefined) {
 		combined.pcmSha256 = metrics.combined.pcmSha256;
 	}
 
@@ -566,7 +567,9 @@ export function roundMetricsForBaseline(metrics) {
 		out.stochasticDraws = metrics.stochasticDraws;
 	}
 	out.combined = combined;
-	out.channelMetrics = metrics.channelMetrics.map(roundChannelMetrics);
+	out.channelMetrics = metrics.channelMetrics.map((ch) =>
+		roundChannelMetrics(ch, includeSha)
+	);
 	return out;
 }
 
@@ -876,6 +879,10 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 	}
 
 	const tol = Object.assign({}, DEFAULT_TOLERANCES, options.tolerances || {});
+	const shaCompare =
+		options.shaCompare !== undefined
+			? Boolean(options.shaCompare)
+			: typeof expected.combined.pcmSha256 === "string";
 
 	let rmsDiff = Math.abs(actual.combined.rms - expected.combined.rms);
 	let peakDiff = Math.abs(actual.combined.peak - expected.combined.peak);
@@ -896,8 +903,10 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 	);
 	let waveformRmsError = combinedWave.rmsError;
 	let waveformMaxAbsDiff = combinedWave.maxAbsDiff;
-	let pcmSha256Match =
-		actual.combined.pcmSha256 === expected.combined.pcmSha256;
+	let pcmSha256Match = shaCompare
+		? typeof expected.combined.pcmSha256 === "string" &&
+			actual.combined.pcmSha256 === expected.combined.pcmSha256
+		: null;
 
 	const channelCount = Math.min(
 		actual.channelMetrics.length,
@@ -920,7 +929,12 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 		const chWave = arrayRmsAndMaxDiff(a.waveform, e.waveform);
 		waveformRmsError = Math.max(waveformRmsError, chWave.rmsError);
 		waveformMaxAbsDiff = Math.max(waveformMaxAbsDiff, chWave.maxAbsDiff);
-		pcmSha256Match = pcmSha256Match && a.pcmSha256 === e.pcmSha256;
+		if (shaCompare) {
+			pcmSha256Match =
+				pcmSha256Match &&
+				typeof e.pcmSha256 === "string" &&
+				a.pcmSha256 === e.pcmSha256;
+		}
 	}
 
 	const maxBandEnergyDiff = maxArrayAbsDiff(
@@ -1020,6 +1034,11 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 	}
 	if (peakIndexDiff > tol.peakIndexSamples && waveformRmsError > 1e-6) {
 		failures.push(`peakIndexDiff=${peakIndexDiff} > ${tol.peakIndexSamples}`);
+	}
+	if (shaCompare && !pcmSha256Match) {
+		failures.push(
+			`pcmSha256 mismatch: actual=${actual.combined.pcmSha256} expected=${expected.combined.pcmSha256}`
+		);
 	}
 
 	return {
