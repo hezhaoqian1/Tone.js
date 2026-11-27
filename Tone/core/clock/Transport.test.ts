@@ -347,6 +347,25 @@ describe("Transport", () => {
 			});
 		});
 
+		it("round-trips position in BarsBeatsSixteenths with fractional time signatures", () => {
+			return Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				const signatures: Array<[number, number]> = [
+					[7, 8],
+					[5, 8],
+				];
+				const positions = ["0:0:0", "0:2:0", "1:0:0", "1:1:2", "2:0:0"];
+				for (const sig of signatures) {
+					transport.timeSignature = sig;
+					for (const pos of positions) {
+						transport.position = pos;
+						expect(transport.position).to.equal(pos);
+					}
+				}
+			});
+		});
+
 		it("can get the progress of the loop", () => {
 			return Offline((context) => {
 				const transport = new TransportInstance({ context });

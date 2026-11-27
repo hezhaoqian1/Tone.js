@@ -198,5 +198,60 @@ describe("TimeClass", () => {
 				);
 			});
 		});
+
+		it("converts BarsBeatsSixteenths accurately with fractional time signatures", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const cases: Array<{
+					sig: [number, number];
+					positions: string[];
+				}> = [
+					{
+						sig: [7, 8],
+						positions: ["0:0:0", "0:2:0", "1:0:0", "1:1:2", "2:0:0"],
+					},
+					{
+						sig: [5, 8],
+						positions: ["0:0:0", "0:2:0", "1:0:0", "1:1:2", "2:0:0"],
+					},
+					{
+						sig: [3, 8],
+						positions: ["0:0:0", "0:1:0", "1:0:0", "2:1:0"],
+					},
+					{
+						sig: [11, 16],
+						positions: ["0:0:0", "0:2:1", "1:0:0", "1:2:2", "2:0:0"],
+					},
+					{
+						sig: [7, 12],
+						positions: ["0:0:0", "1:0:0", "1:1:2", "2:0:0", "3:0:0"],
+					},
+				];
+				for (const { sig, positions } of cases) {
+					transport.timeSignature = sig;
+					for (const pos of positions) {
+						expect(Time(pos).toBarsBeatsSixteenths()).to.equal(pos);
+						const ticks = Time(pos).toTicks();
+						expect(Ticks(ticks).toBarsBeatsSixteenths()).to.equal(
+							pos
+						);
+					}
+				}
+				// bar-boundary carry under 7/8 (3.5 quarter notes per measure)
+				transport.timeSignature = [7, 8];
+				expect(Time("0:3:2").toBarsBeatsSixteenths()).to.equal("1:0:0");
+				expect(Time(3.4999 * 0.5).toBarsBeatsSixteenths()).to.equal(
+					"1:0:0"
+				);
+				expect(Time(3.49975 * 0.5).toBarsBeatsSixteenths()).to.equal(
+					"0:3:1.999"
+				);
+				// bar-boundary carry under 11/16 (2.75 quarter notes per measure)
+				transport.timeSignature = [11, 16];
+				expect(Time(2.7499 * 0.5).toBarsBeatsSixteenths()).to.equal(
+					"1:0:0"
+				);
+			});
+		});
 	});
 });

@@ -127,23 +127,29 @@ export class TimeClass<
 	 */
 	toBarsBeatsSixteenths(): BarsBeatsSixteenths {
 		const quarterTime = this._beatsToUnits(1);
-		let quarters = this.valueOf() / quarterTime;
-		quarters = parseFloat(quarters.toFixed(4));
-		// sixteenths are rounded to 3 decimals below, so a value that rounds up
-		// to 4 sixteenths is really the start of the next beat
-		if (parseFloat(((quarters % 1) * 4).toFixed(3)) >= 4) {
-			quarters = Math.ceil(quarters);
+		const timeSignature = this._getTimeSignature();
+		const rawQuarters = this.valueOf() / quarterTime;
+		let measures = Math.floor(rawQuarters / timeSignature + 1e-9);
+		const remainingQuarters = Math.max(
+			0,
+			parseFloat((rawQuarters - measures * timeSignature).toFixed(4))
+		);
+		let beats = Math.floor(remainingQuarters);
+		let sixteenths = parseFloat(((remainingQuarters - beats) * 4).toFixed(3));
+		// sixteenths are rounded to 3 decimals above, so a value that rounds up
+		// to 4 sixteenths carries into the next beat
+		if (sixteenths >= 4) {
+			beats += 1;
+			sixteenths = 0;
 		}
-		const measures = Math.floor(quarters / this._getTimeSignature());
-		let sixteenths = (quarters % 1) * 4;
-		quarters = Math.floor(quarters) % this._getTimeSignature();
-		const sixteenthString = sixteenths.toString();
-		if (sixteenthString.length > 3) {
-			// the additional parseFloat removes insignificant trailing zeroes
-			sixteenths = parseFloat(parseFloat(sixteenthString).toFixed(3));
+		// carrying into the next beat or rounding up to a fractional bar
+		// boundary (e.g. 3:2 in 7/8 or 2:3 in 11/16) advances the measure
+		if (beats + sixteenths / 4 >= timeSignature - 1e-9) {
+			measures += 1;
+			beats = 0;
+			sixteenths = 0;
 		}
-		const progress = [measures, quarters, sixteenths];
-		return progress.join(":") as BarsBeatsSixteenths;
+		return [measures, beats, sixteenths].join(":") as BarsBeatsSixteenths;
 	}
 
 	/**
