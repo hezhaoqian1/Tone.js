@@ -237,6 +237,36 @@ describe("Transport", () => {
 				};
 			}, 0.55);
 		});
+
+		it("preserves swingSubdivision and swing timing after changing PPQ", async () => {
+			for (const ppq of [96, 480]) {
+				const fired: Record<string, number> = {};
+				await Offline((context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.swing = 1;
+					transport.PPQ = ppq;
+					expect(transport.swingSubdivision).to.equal("8n");
+					transport.schedule((time) => {
+						fired.downbeat0 = time;
+					}, 0);
+					transport.schedule((time) => {
+						fired.offbeat = time;
+					}, "8n");
+					transport.schedule((time) => {
+						fired.downbeat1 = time;
+					}, "4n");
+					transport.start(0).stop(0.7);
+				}, 0.7);
+				const eighthNote = 0.25;
+				expect(fired.downbeat0).to.be.closeTo(0, 0.001);
+				expect(fired.offbeat).to.be.closeTo(
+					(eighthNote * 5) / 3,
+					0.001
+				);
+				expect(fired.downbeat1).to.be.closeTo(eighthNote * 2, 0.001);
+			}
+		});
 	});
 
 	context("position", () => {
@@ -1182,6 +1212,47 @@ describe("Transport", () => {
 				transport.start(0).stop(sixteenth * 5.1);
 			}, 0.7);
 			expect(loops).to.equal(5);
+		});
+
+		it("updates ticks before emitting 'ticks' event when stopped", () => {
+			return Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				let seenTicks = -1;
+				let seenCurrentTicks = -1;
+				let seenSeconds = -1;
+				transport.on("ticks", (time) => {
+					seenTicks = transport.getTicksAtTime(time);
+					seenCurrentTicks = transport.ticks;
+					seenSeconds = transport.getSecondsAtTime(time);
+				});
+				transport.ticks = 384;
+				expect(seenTicks).to.equal(384);
+				expect(seenCurrentTicks).to.equal(384);
+				expect(seenSeconds).to.be.closeTo(1, 0.001);
+			});
+		});
+
+		it("updates ticks before emitting 'ticks' event when paused", async () => {
+			let seenTicks = -1;
+			let seenCurrentTicks = -1;
+			let seenSeconds = -1;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.start(0).pause(0.25);
+				return atTime(0.3, () => {
+					transport.on("ticks", (time) => {
+						seenTicks = transport.getTicksAtTime(time);
+						seenCurrentTicks = transport.ticks;
+						seenSeconds = transport.getSecondsAtTime(time);
+					});
+					transport.ticks = 768;
+				});
+			}, 0.4);
+			expect(seenTicks).to.equal(768);
+			expect(seenCurrentTicks).to.equal(768);
+			expect(seenSeconds).to.be.closeTo(2, 0.001);
 		});
 	});
 

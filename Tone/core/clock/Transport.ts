@@ -652,8 +652,8 @@ export class TransportInstance
 			// restart it with the new time
 			this.emit("start", time, this._clock.getSecondsAtTime(time));
 		} else {
-			this.emit("ticks", now);
 			this._clock.setTicksAtTime(t, now);
+			this.emit("ticks", now);
 		}
 	}
 
@@ -705,6 +705,10 @@ export class TransportInstance
 		return this._clock.frequency.multiplier;
 	}
 	set PPQ(ppq: number) {
+		if (this._ppq > 0) {
+			this._swingTicks = (this._swingTicks / this._ppq) * ppq;
+		}
+		this._ppq = ppq;
 		this._clock.frequency.multiplier = ppq;
 	}
 
