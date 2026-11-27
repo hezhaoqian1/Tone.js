@@ -177,9 +177,10 @@ export class FrequencyClass<Type extends number = Hertz> extends TimeClass<
 	 * Return the duration of one cycle in ticks
 	 */
 	toTicks(): Ticks {
-		const quarterTime = this._beatsToUnits(1);
-		const quarters = this.valueOf() / quarterTime;
-		return Math.floor(quarters * this._getPPQ());
+		const quarterFreq = this._getBpm() / 60;
+		return Math.floor(
+			(quarterFreq / this.toFrequency()) * this._getPPQ() + 1e-12
+		);
 	}
 
 	//-------------------------------------

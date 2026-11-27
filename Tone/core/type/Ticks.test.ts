@@ -122,6 +122,26 @@ describe("TicksClass", () => {
 				);
 			});
 		});
+
+		it("converts samples and hertz strings into ticks", () => {
+			return Offline(
+				({ transport }) => {
+					transport.bpm.value = 120;
+					expect(Ticks("44100samples").valueOf()).to.equal(
+						transport.PPQ * 2
+					);
+					expect(Ticks("22050samples").valueOf()).to.equal(
+						transport.PPQ
+					);
+					expect(Ticks("1hz").valueOf()).to.equal(transport.PPQ * 2);
+					expect(Ticks("2hz").valueOf()).to.equal(transport.PPQ);
+					expect(Ticks("4hz").valueOf()).to.equal(transport.PPQ / 2);
+				},
+				0.1,
+				1,
+				44100
+			);
+		});
 	});
 
 	context("Quantizes values", () => {

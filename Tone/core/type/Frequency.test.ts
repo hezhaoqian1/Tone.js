@@ -314,5 +314,43 @@ describe("FrequencyClass", () => {
 			expect(Frequency(4).toSeconds()).to.equal(0.25);
 			expect(Frequency("2hz").toSeconds()).to.equal(0.5);
 		});
+
+		it("can convert frequencies, samples, and midi to ticks", () => {
+			return Offline(
+				({ transport }) => {
+					transport.bpm.value = 120;
+					expect(Frequency("2n").toTicks()).to.equal(
+						transport.PPQ * 2
+					);
+					expect(Frequency("4n").toTicks()).to.equal(transport.PPQ);
+					expect(Frequency("8n").toTicks()).to.equal(
+						transport.PPQ / 2
+					);
+					expect(Frequency(1).toTicks()).to.equal(transport.PPQ * 2);
+					expect(Frequency(4).toTicks()).to.equal(transport.PPQ / 2);
+					expect(Frequency(0).toTicks()).to.equal(Infinity);
+					expect(Frequency("22050samples").toFrequency()).to.equal(2);
+					expect(Frequency("44100samples").toTicks()).to.equal(
+						transport.PPQ * 2
+					);
+					// Repeating-decimal BPM (140 BPM -> 140/60 Hz quarter note)
+					transport.bpm.value = 140;
+					expect(Frequency(140 / 60).toTicks()).to.equal(
+						transport.PPQ
+					);
+					// MidiClass inherits FrequencyClass.toTicks()
+					transport.bpm.value = 120;
+					expect(Midi("4n").toTicks()).to.equal(
+						Math.floor(Time(1 / Midi("4n").toFrequency()).toTicks())
+					);
+					expect(Midi(60).toTicks()).to.equal(
+						Math.floor(Time(1 / Midi(60).toFrequency()).toTicks())
+					);
+				},
+				0.1,
+				1,
+				44100
+			);
+		});
 	});
 });

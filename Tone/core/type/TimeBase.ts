@@ -148,8 +148,9 @@ export abstract class TimeBaseClass<
 			},
 			samples: {
 				method: (value) => {
-					return (parseInt(value, 10) /
-						this.context.sampleRate) as Type;
+					return this._secondsToUnits(
+						parseInt(value, 10) / this.context.sampleRate
+					);
 				},
 				regexp: /^(\d+)samples$/,
 			},
@@ -243,7 +244,7 @@ export abstract class TimeBaseClass<
 	 * Returns the value of a frequency in the current units
 	 */
 	protected _frequencyToUnits(freq: Hertz): Type {
-		return (1 / freq) as Type;
+		return this._secondsToUnits(1 / freq);
 	}
 
 	/**
