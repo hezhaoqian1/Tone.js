@@ -81,6 +81,10 @@ const SCENARIO_IDS = [
 	"offline_context_dispose_transport",
 	"sampler_active_sources_dispose",
 	"long_transport_part_loop_soak",
+	"channel_buses_cross_context",
+	"solo_dispose_mute_and_map_leak",
+	"meter_ctor_analyser_leak",
+	"draw_and_signal_disconnect",
 ];
 
 /**
@@ -714,6 +718,486 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						stateLeak,
 						passed,
 						detail: `500 loops (${callbackCount} cbs): sched=${leftoverSched}, rep=${leftoverRep}, tl=${leftoverTl}, timeouts=${timeoutDelta}`,
+					};
+				});
+			},
+
+			// 13. Channel.buses cross-context crash & static Map retention (probes H-27)
+			async channel_buses_cross_context() {
+				const cycles = 10;
+				const busName = "__lab_cross_ctx_fx";
+				trackers.reset();
+				let crossCtxErrors = 0;
+				let audioPassedCount = 0;
+				let pinnedBuses = 0;
+				let totalTimeoutDelta = 0;
+				let totalEdgeDelta = 0;
+				let firstError = "";
+
+				for (let i = 0; i < cycles; i++) {
+					const prev = Tone.getContext();
+					const ctx = new Tone.OfflineContext(1, 0.02, 8000);
+					Tone.setContext(ctx);
+					let src = null;
+					let chSend = null;
+					let chRecv = null;
+					let sendKnob = null;
+					try {
+						void ctx.destination;
+						const t0 = getTimeoutCount(ctx);
+						const edgesBefore = trackers.snapshot().nativeEdges;
+
+						const rawBuf = ctx.rawContext.createBuffer(1, 160, 8000);
+						rawBuf.getChannelData(0).fill(0.5);
+						src = ctx.createBufferSource();
+						src.buffer = rawBuf;
+
+						chSend = new Tone.Channel();
+						chRecv = new Tone.Channel().toDestination();
+						Tone.connect(src, chSend);
+
+						let routed = false;
+						try {
+							sendKnob = chSend.send(busName);
+							chRecv.receive(busName);
+							routed = true;
+						} catch (err) {
+							crossCtxErrors++;
+							if (!firstError) {
+								firstError = err instanceof Error ? err.message : String(err);
+							}
+						}
+
+						if (routed) {
+							src.start(0);
+							const rendered = await ctx.render(false);
+							try {
+								const ch = rendered.getChannelData(0);
+								let peak = 0;
+								for (let n = 0; n < ch.length; n++) {
+									const a = Math.abs(ch[n]);
+									if (a > peak) {
+										peak = a;
+									}
+								}
+								if (peak > 0.1) {
+									audioPassedCount++;
+								}
+							} finally {
+								rendered.dispose();
+							}
+						}
+
+						src.disconnect();
+						src = null;
+						if (sendKnob) {
+							sendKnob.dispose();
+						}
+						chSend.dispose();
+						chRecv.dispose();
+						totalTimeoutDelta += getTimeoutCount(ctx) - t0;
+						totalEdgeDelta += trackers.snapshot().nativeEdges - edgesBefore;
+					} finally {
+						if (src) {
+							try {
+								src.disconnect();
+							} catch {
+								// Ignore already-disconnected source
+							}
+						}
+						if (sendKnob && !sendKnob.disposed) {
+							sendKnob.dispose();
+						}
+						if (chSend && !chSend.disposed) {
+							chSend.dispose();
+						}
+						if (chRecv && !chRecv.disposed) {
+							chRecv.dispose();
+						}
+						await ctx.close();
+						ctx.dispose();
+						Tone.setContext(prev);
+					}
+					if (
+						Tone.Channel.buses instanceof Map &&
+						(Tone.Channel.buses.has(busName) || Tone.Channel.buses.has(ctx))
+					) {
+						pinnedBuses++;
+					}
+				}
+
+				const stateLeak =
+					crossCtxErrors + (cycles - audioPassedCount) + pinnedBuses;
+				const passed =
+					crossCtxErrors === 0 &&
+					audioPassedCount === cycles &&
+					pinnedBuses === 0;
+				return {
+					probe: "H-27",
+					cycles,
+					timeoutDelta: totalTimeoutDelta,
+					blobUrlDelta: trackers.snapshot().activeBlobUrls,
+					nativeConnDelta: totalEdgeDelta,
+					stateLeak,
+					passed,
+					detail: `send/recv x${cycles} ctxs: crossCtxErr=${crossCtxErrors}, audioOK=${audioPassedCount}/${cycles}, pinnedBuses=${pinnedBuses}${firstError ? ` (${firstError.slice(0, 48)})` : ""}`,
+				};
+			},
+
+			// 14. Solo.dispose() stuck mute & static Map<Context, Set<Solo>> pinning (probes H-28)
+			async solo_dispose_mute_and_map_leak() {
+				const cycles = 20;
+				trackers.reset();
+				let setupErrors = 0;
+				let stuckMuted = 0;
+				let audioMuted = 0;
+				let pinnedAllSolos = 0;
+				let pinnedSoloed = 0;
+				let totalTimeoutDelta = 0;
+				let totalEdgeDelta = 0;
+
+				for (let i = 0; i < cycles; i++) {
+					const prev = Tone.getContext();
+					const ctx = new Tone.OfflineContext(1, 0.02, 8000);
+					Tone.setContext(ctx);
+					let soloA = null;
+					let soloB = null;
+					try {
+						void ctx.destination;
+						const t0 = getTimeoutCount(ctx);
+						const edgesBefore = trackers.snapshot().nativeEdges;
+
+						soloA = new Tone.Solo().toDestination();
+						soloB = new Tone.Solo().toDestination();
+						soloA.solo = true;
+						if (!soloB.muted) {
+							setupErrors++;
+						}
+						soloA.dispose();
+						if (soloB.muted) {
+							stuckMuted++;
+						}
+						soloB.dispose();
+
+						totalTimeoutDelta += getTimeoutCount(ctx) - t0;
+						totalEdgeDelta += trackers.snapshot().nativeEdges - edgesBefore;
+					} finally {
+						if (soloA && !soloA.disposed) {
+							soloA.dispose();
+						}
+						if (soloB && !soloB.disposed) {
+							soloB.dispose();
+						}
+						await ctx.close();
+						ctx.dispose();
+						Tone.setContext(prev);
+					}
+					if (
+						Tone.Solo._allSolos instanceof Map &&
+						Tone.Solo._allSolos.has(ctx)
+					) {
+						pinnedAllSolos++;
+					}
+					if (
+						Tone.Solo._soloed instanceof Map &&
+						Tone.Solo._soloed.has(ctx)
+					) {
+						pinnedSoloed++;
+					}
+				}
+
+				// Separate offline render verifying real audio passes through soloB after soloA.dispose()
+				// (kept outside totalEdgeDelta since standardized-audio-context leaves closed-offline graph edges)
+				await withOffline(0.02, 8000, async (ctx) => {
+					const soloA = new Tone.Solo().toDestination();
+					const soloB = new Tone.Solo().toDestination();
+					let src = null;
+					try {
+						soloA.solo = true;
+						soloA.dispose();
+
+						const rawBuf = ctx.rawContext.createBuffer(1, 160, 8000);
+						rawBuf.getChannelData(0).fill(0.5);
+						src = ctx.createBufferSource();
+						src.buffer = rawBuf;
+						Tone.connect(src, soloB);
+						src.start(0);
+						const rendered = await ctx.render(false);
+						try {
+							const ch = rendered.getChannelData(0);
+							let peak = 0;
+							for (let n = 0; n < ch.length; n++) {
+								const a = Math.abs(ch[n]);
+								if (a > peak) {
+									peak = a;
+								}
+							}
+							if (peak <= 0.1) {
+								audioMuted++;
+							}
+						} finally {
+							rendered.dispose();
+						}
+					} finally {
+						if (src) {
+							try {
+								src.disconnect();
+							} catch {
+								// Ignore already-disconnected source
+							}
+						}
+						if (!soloA.disposed) {
+							soloA.dispose();
+						}
+						if (!soloB.disposed) {
+							soloB.dispose();
+						}
+					}
+				});
+
+				const stateLeak =
+					setupErrors + stuckMuted + audioMuted + pinnedAllSolos + pinnedSoloed;
+				const passed =
+					setupErrors === 0 &&
+					stuckMuted === 0 &&
+					audioMuted === 0 &&
+					pinnedAllSolos === 0 &&
+					pinnedSoloed === 0 &&
+					totalTimeoutDelta === 0 &&
+					totalEdgeDelta === 0;
+				return {
+					probe: "H-28",
+					cycles,
+					timeoutDelta: totalTimeoutDelta,
+					blobUrlDelta: trackers.snapshot().activeBlobUrls,
+					nativeConnDelta: totalEdgeDelta,
+					stateLeak,
+					passed,
+					detail: `Solo.dispose() x${cycles}: stuckMuted=${stuckMuted}/${cycles}, audioMuted=${audioMuted}, pinnedAll=${pinnedAllSolos}, pinnedSoloed=${pinnedSoloed}`,
+				};
+			},
+
+			// 15. Meter constructor overwrites MeterBase Analyser without disposing it (probes H-29)
+			async meter_ctor_analyser_leak() {
+				const monoCycles = 25;
+				const stereoCycles = 25;
+				const cycles = monoCycles + stereoCycles;
+				return await withOffline(0.2, 44100, (ctx) => {
+					void ctx.destination;
+					trackers.reset();
+					const t0 = getTimeoutCount(ctx);
+
+					const origCreateAnalyser = ctx.createAnalyser.bind(ctx);
+					const origCreateSplitter = ctx.createChannelSplitter.bind(ctx);
+					let analysersCreated = 0;
+					let analysersDisconnected = 0;
+					let splittersCreated = 0;
+					let splittersDisconnected = 0;
+
+					ctx.createAnalyser = function countedCreateAnalyser() {
+						analysersCreated++;
+						const node = origCreateAnalyser();
+						const origDisc = node.disconnect.bind(node);
+						let disconnected = false;
+						node.disconnect = function countedAnalyserDisconnect(...args) {
+							if (!disconnected) {
+								disconnected = true;
+								analysersDisconnected++;
+							}
+							return origDisc(...args);
+						};
+						return node;
+					};
+
+					ctx.createChannelSplitter = function countedCreateSplitter(channels) {
+						splittersCreated++;
+						const node = origCreateSplitter(channels);
+						const origDisc = node.disconnect.bind(node);
+						let disconnected = false;
+						node.disconnect = function countedSplitterDisconnect(...args) {
+							if (!disconnected) {
+								disconnected = true;
+								splittersDisconnected++;
+							}
+							return origDisc(...args);
+						};
+						return node;
+					};
+
+					try {
+						for (let i = 0; i < monoCycles; i++) {
+							const meter = new Tone.Meter().toDestination();
+							meter.dispose();
+						}
+						for (let i = 0; i < stereoCycles; i++) {
+							const meter = new Tone.Meter({ channelCount: 2 }).toDestination();
+							meter.dispose();
+						}
+					} finally {
+						delete ctx.createAnalyser;
+						delete ctx.createChannelSplitter;
+					}
+
+					const snap = trackers.snapshot();
+					const timeoutDelta = getTimeoutCount(ctx) - t0;
+					const undisposedAnalysers =
+						analysersCreated - analysersDisconnected;
+					const undisposedSplitters =
+						splittersCreated - splittersDisconnected;
+					const stateLeak = undisposedAnalysers + undisposedSplitters;
+					const passed =
+						timeoutDelta === 0 &&
+						snap.nativeEdges === 0 &&
+						undisposedAnalysers === 0 &&
+						undisposedSplitters === 0;
+					return {
+						probe: "H-29",
+						cycles,
+						timeoutDelta,
+						blobUrlDelta: snap.activeBlobUrls,
+						nativeConnDelta: snap.nativeEdges,
+						stateLeak,
+						passed,
+						detail: `Meter x${cycles} (25m+25s): analysers=${analysersDisconnected}/${analysersCreated}, splitters=${splittersDisconnected}/${splittersCreated}, leaked=${stateLeak}`,
+					};
+				});
+			},
+
+			// 16. Draw throw-brick & duplicate RAF loop + Signal double disconnect() (probes H-33, H-34)
+			async draw_and_signal_disconnect() {
+				const cycles = 1;
+				return await withOffline(1.0, 8000, (ctx) => {
+					void ctx.destination;
+					trackers.reset();
+					const t0 = getTimeoutCount(ctx);
+
+					// Part A: Draw duplicate RAF loop & throw-brick (H-33)
+					const origRaf = window.requestAnimationFrame.bind(window);
+					const origCancelRaf = window.cancelAnimationFrame.bind(window);
+					let nextRafId = 1;
+					const pendingRafs = new Map();
+					let maxPendingRafs = 0;
+
+					window.requestAnimationFrame = function trackedRaf(cb) {
+						const rafId = nextRafId++;
+						pendingRafs.set(rafId, cb);
+						if (pendingRafs.size > maxPendingRafs) {
+							maxPendingRafs = pendingRafs.size;
+						}
+						return rafId;
+					};
+					window.cancelAnimationFrame = function trackedCancelRaf(rafId) {
+						pendingRafs.delete(rafId);
+					};
+
+					function flushRafs(maxFrames = 6) {
+						let frames = 0;
+						while (pendingRafs.size > 0 && frames < maxFrames) {
+							frames++;
+							const batch = [...pendingRafs.entries()];
+							pendingRafs.clear();
+							for (const [, cb] of batch) {
+								try {
+									cb(frames * 16.67);
+								} catch {
+									// Expected when scheduled Draw callback throws
+								}
+							}
+						}
+					}
+
+					let extraRafs = 0;
+					let secondRan = false;
+					let thirdRan = false;
+					let leftoverDrawEvents = 0;
+
+					try {
+						const draw = ctx.draw;
+
+						// A1: schedule -> cancel -> schedule must not spawn duplicate concurrent RAF loops
+						draw.schedule(() => {}, 0.5);
+						draw.cancel(0);
+						draw.schedule(() => {}, 0.5);
+						draw.cancel(0);
+						draw.schedule(() => {}, 0.5);
+						extraRafs = Math.max(0, maxPendingRafs - 1);
+
+						// Cleanly drain idle state before A2
+						draw.cancel(0);
+						flushRafs(4);
+
+						// A2: a throwing callback must not brick Draw or prevent subsequent callbacks
+						draw.schedule(() => {
+							throw new Error("lab_draw_boom");
+						}, 0);
+						draw.schedule(() => {
+							secondRan = true;
+						}, 0);
+						flushRafs(6);
+
+						draw.schedule(() => {
+							thirdRan = true;
+						}, 0);
+						flushRafs(6);
+
+						leftoverDrawEvents = draw._events ? draw._events.length : 0;
+						draw.cancel(0);
+						pendingRafs.clear();
+					} finally {
+						window.requestAnimationFrame = origRaf;
+						window.cancelAnimationFrame = origCancelRaf;
+					}
+
+					// Part B: Signal double disconnect() without destination must be idempotent (H-34)
+					let doubleDisconnectThrew = false;
+					let afterTargetDisconnectThrew = false;
+					const sig = new Tone.Signal(440);
+					const target = new Tone.Signal(220);
+					try {
+						sig.connect(target);
+						sig.disconnect();
+						try {
+							sig.disconnect();
+						} catch {
+							doubleDisconnectThrew = true;
+						}
+
+						sig.connect(target);
+						sig.disconnect(target);
+						try {
+							sig.disconnect();
+						} catch {
+							afterTargetDisconnectThrew = true;
+						}
+					} finally {
+						sig.dispose();
+						target.dispose();
+					}
+
+					const snap = trackers.snapshot();
+					const timeoutDelta = getTimeoutCount(ctx) - t0;
+					const drawBrickErrors =
+						(secondRan ? 0 : 1) + (thirdRan ? 0 : 1) + leftoverDrawEvents;
+					const signalErrors =
+						(doubleDisconnectThrew ? 1 : 0) +
+						(afterTargetDisconnectThrew ? 1 : 0);
+					const stateLeak = extraRafs + drawBrickErrors + signalErrors;
+					const passed =
+						extraRafs === 0 &&
+						secondRan &&
+						thirdRan &&
+						leftoverDrawEvents === 0 &&
+						!doubleDisconnectThrew &&
+						!afterTargetDisconnectThrew;
+					return {
+						probe: "H-33/34",
+						cycles,
+						timeoutDelta,
+						blobUrlDelta: snap.activeBlobUrls,
+						nativeConnDelta: snap.nativeEdges,
+						stateLeak,
+						passed,
+						detail: `Draw(extraRafs=${extraRafs}, postThrow=${secondRan}/${thirdRan}, stuck=${leftoverDrawEvents}), Signal(dblDisc=${doubleDisconnectThrew}, postTarget=${afterTargetDisconnectThrew})`,
 					};
 				});
 			},
