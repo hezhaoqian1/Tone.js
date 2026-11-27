@@ -91,6 +91,7 @@ const SCENARIO_IDS = [
 	"solo_dispose_mute_and_map_leak",
 	"meter_ctor_analyser_leak",
 	"draw_raf_and_throw_leak",
+	"omni_fat_oscillator_switch_leak",
 ];
 
 /**
@@ -418,7 +419,7 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 				});
 			},
 
-			// 1. Signal lifecycle soak on suspended live Context (probes H-10: Param(swappable: true) GainNode edge + post-dispose stop timeout)
+			// 1. Signal lifecycle soak on suspended live Context (probes H-10: post-dispose stop timeout on suspended context)
 			async signal_lifecycle_soak() {
 				const cycles = 200;
 				return await withLiveContext(false, (ctx) => {
@@ -1364,6 +1365,90 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 					};
 				});
 			},
+
+			// 17. OmniOscillator type switching & FatOscillator count switching signal-edge leak (probes H-36)
+			async omni_fat_oscillator_switch_leak() {
+				const omniRounds = 5;
+				const omniTypes = [
+					"fmsine",
+					"amsine",
+					"fatsine",
+					"pulse",
+					"pwm",
+					"sine",
+				];
+				const omniSwitches = omniRounds * omniTypes.length;
+				const fatRounds = 6;
+				const fatCounts = [1, 4, 6, 3];
+				const fatSwitches = fatRounds * fatCounts.length;
+
+				return await withLiveContext(true, async (ctx) => {
+					void ctx.destination;
+
+					// Part A: OmniOscillator repeated type switching (returns to baseline "sine")
+					trackers.reset();
+					const t0 = getTimeoutCount(ctx);
+					const omni = new Tone.OmniOscillator(440, "sine").toDestination();
+					omni.start();
+					const omniBaseEdges = trackers.snapshot().nativeEdges;
+					for (let r = 0; r < omniRounds; r++) {
+						for (const oscType of omniTypes) {
+							omni.type = oscType;
+						}
+					}
+					await waitForAudioTime(ctx, 0.45, 4000);
+					const omniMidEdges = trackers.snapshot().nativeEdges - omniBaseEdges;
+					omni.dispose();
+					await waitForAudioTime(ctx, 0.35, 3000);
+					const omniPostSnap = trackers.snapshot();
+					const omniPostTimeouts = getTimeoutCount(ctx) - t0;
+
+					// Part B: FatOscillator repeated count switching (returns to baseline count=3)
+					trackers.reset();
+					const t1 = getTimeoutCount(ctx);
+					const fat = new Tone.FatOscillator(
+						440,
+						"sawtooth",
+						20
+					).toDestination();
+					fat.start();
+					const fatBaseEdges = trackers.snapshot().nativeEdges;
+					for (let r = 0; r < fatRounds; r++) {
+						for (const cnt of fatCounts) {
+							fat.count = cnt;
+						}
+					}
+					await waitForAudioTime(ctx, 0.45, 4000);
+					const fatMidEdges = trackers.snapshot().nativeEdges - fatBaseEdges;
+					fat.dispose();
+					await waitForAudioTime(ctx, 0.35, 3000);
+					const fatPostSnap = trackers.snapshot();
+					const fatPostTimeouts = getTimeoutCount(ctx) - t1;
+
+					const timeoutDelta = omniPostTimeouts + fatPostTimeouts;
+					const blobUrlDelta =
+						omniPostSnap.activeBlobUrls + fatPostSnap.activeBlobUrls;
+					const postEdges = omniPostSnap.nativeEdges + fatPostSnap.nativeEdges;
+					const stateLeak =
+						Math.max(0, omniMidEdges) + Math.max(0, fatMidEdges);
+					const passed =
+						omniMidEdges === 0 &&
+						fatMidEdges === 0 &&
+						postEdges === 0 &&
+						timeoutDelta === 0 &&
+						blobUrlDelta === 0;
+					return {
+						probe: "H-36",
+						cycles: omniSwitches + fatSwitches,
+						timeoutDelta,
+						blobUrlDelta,
+						nativeConnDelta: postEdges,
+						stateLeak,
+						passed,
+						detail: `live Omni x${omniSwitches} + Fat x${fatSwitches} (+0.45s audio): omniMidEdges=${omniMidEdges}, fatMidEdges=${fatMidEdges}, postEdges=${postEdges}, timeouts=${timeoutDelta}`,
+					};
+				});
+			},
 		};
 
 		const fn = scenarios[id];
@@ -1425,6 +1510,12 @@ const KNOWN_TONE_NAMES = new Set([
 	"Destination",
 	"Oscillator",
 	"ToneOscillatorNode",
+	"OmniOscillator",
+	"FMOscillator",
+	"AMOscillator",
+	"FatOscillator",
+	"PulseOscillator",
+	"PWMOscillator",
 ]);
 
 const KNOWN_WEBAUDIO_NAMES = new Set([
@@ -1859,6 +1950,19 @@ async function runHeapAuditInChrome(scenarioFilter) {
 			expectZero: false,
 		},
 		{
+			id: "omni_fat_oscillator_switch_leak",
+			mode: "mid_live_switch",
+			probe: "H-36",
+			watch: [
+				"Tone:Signal",
+				"Tone:Oscillator",
+				"Tone:FMOscillator",
+				"Tone:AMOscillator",
+				"Tone:FatOscillator",
+			],
+			expectZero: false,
+		},
+		{
 			id: "meter_ctor_analyser_leak",
 			mode: "live_running",
 			probe: "H-29",
@@ -1988,6 +2092,7 @@ async function runHeapAuditInChrome(scenarioFilter) {
 						window.__labAuditPrev = Tone.getContext();
 						window.__labAuditCtx = null;
 						window.__labAuditObj = null;
+						window.__labAuditObj2 = null;
 						window.__labAuditBuf = null;
 
 						if (mode === "disposed_ctxs") {
@@ -2036,6 +2141,22 @@ async function runHeapAuditInChrome(scenarioFilter) {
 								"lowpass",
 								-12
 							).toDestination();
+						}
+						if (
+							id === "omni_fat_oscillator_switch_leak" &&
+							mode === "mid_live_switch"
+						) {
+							window.__labAuditObj = new Tone.OmniOscillator(
+								440,
+								"sine"
+							).toDestination();
+							window.__labAuditObj.start();
+							window.__labAuditObj2 = new Tone.FatOscillator(
+								440,
+								"sawtooth",
+								20
+							).toDestination();
+							window.__labAuditObj2.start();
 						}
 						window.__labAuditCtx = ctx;
 						window.__labTrackers.reset();
@@ -2228,6 +2349,37 @@ async function runHeapAuditInChrome(scenarioFilter) {
 							} else if (mode === "live_running_300ms") {
 								await new Promise((r) => setTimeout(r, 300));
 							}
+						} else if (id === "omni_fat_oscillator_switch_leak") {
+							const omni = window.__labAuditObj;
+							const fat = window.__labAuditObj2;
+							const omniTypes = [
+								"fmsine",
+								"amsine",
+								"fatsine",
+								"pulse",
+								"pwm",
+								"sine",
+							];
+							for (let r = 0; r < 3; r++) {
+								for (const oscType of omniTypes) {
+									omni.type = oscType;
+								}
+							}
+							const fatCounts = [1, 4, 6, 3];
+							for (let r = 0; r < 4; r++) {
+								for (const cnt of fatCounts) {
+									fat.count = cnt;
+								}
+							}
+							const targetTime = ctx.currentTime + 0.45;
+							const deadline = performance.now() + 4000;
+							while (
+								ctx.currentTime < targetTime &&
+								performance.now() < deadline
+							) {
+								await new Promise((r) => setTimeout(r, 25));
+							}
+							await new Promise((r) => setTimeout(r, 50));
 						}
 
 						const timeouts = getTimeouts(ctx) - t0;
@@ -2254,6 +2406,9 @@ async function runHeapAuditInChrome(scenarioFilter) {
 					if (window.__labAuditObj && !window.__labAuditObj.disposed) {
 						window.__labAuditObj.dispose();
 					}
+					if (window.__labAuditObj2 && !window.__labAuditObj2.disposed) {
+						window.__labAuditObj2.dispose();
+					}
 					if (window.__labAuditBuf) {
 						window.__labAuditBuf.dispose();
 					}
@@ -2265,6 +2420,7 @@ async function runHeapAuditInChrome(scenarioFilter) {
 						Tone.setContext(window.__labAuditPrev);
 					}
 					delete window.__labAuditObj;
+					delete window.__labAuditObj2;
 					delete window.__labAuditBuf;
 					delete window.__labAuditCtx;
 					delete window.__labAuditPrev;

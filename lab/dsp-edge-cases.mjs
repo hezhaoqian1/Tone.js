@@ -12,6 +12,7 @@ const SCENARIO_IDS = [
 	"lfo_live_phase_no_dc_offset",
 	"reverb_ready_and_convolver_normalize",
 	"player_loop_progress_and_duration",
+	"param_apply_units_and_consecutive_target",
 ];
 
 function parseArgs(argv) {
@@ -194,6 +195,21 @@ async function runScenariosInChrome(scenarioFilter) {
 						min: Number.isFinite(min) ? min : 0,
 						max: Number.isFinite(max) ? max : 0,
 					};
+				}
+
+				function sliceMean(samples, sampleRate, startSec, endSec) {
+					const start = Math.max(0, Math.floor(startSec * sampleRate));
+					const end = Math.min(samples.length, Math.floor(endSec * sampleRate));
+					let sum = 0;
+					let count = 0;
+					for (let i = start; i < end; i++) {
+						const x = samples[i];
+						if (Number.isFinite(x)) {
+							sum += x;
+							count++;
+						}
+					}
+					return count > 0 ? sum / count : NaN;
 				}
 
 				function analyzeSpectrum(samples, sampleRate, startSec, bandHz = 20) {
@@ -666,6 +682,138 @@ async function runScenariosInChrome(scenarioFilter) {
 							detail: `loopProgress=${observedProgress.toFixed(3)}(exp ${expectedProgress.toFixed(3)}), mid[0.22..0.32]rms=${active.rms.toFixed(3)}, tail[0.50..0.85]rms=${tail.rms.toFixed(4)}(exp <1e-4)`,
 						};
 					},
+
+					// 9. Param.apply() dB/unit corruption & consecutive setTargetAtTime getValueAtTime/cancelAndHold
+					async param_apply_units_and_consecutive_target() {
+						const sampleRate = 8000;
+						const expDb12 = Math.pow(10, -12 / 20);
+						const expDb6 = Math.pow(10, -6 / 20);
+						const expDb20 = Math.pow(10, -20 / 20);
+
+						// Sub-check A1: dB Param.apply(native AudioParam) must convert to linear gain at t=now
+						const dbToNativeRes = await renderOffline(
+							1,
+							0.4,
+							sampleRate,
+							(ctx) => {
+								const vol = new Tone.Volume(-12);
+								vol.volume.setValueAtTime(-12, 0);
+								vol.volume.setValueAtTime(-6, 0.2);
+
+								const dc = ctx.rawContext.createConstantSource();
+								dc.offset.setValueAtTime(1, 0);
+								const nativeGain = ctx.rawContext.createGain();
+								vol.volume.apply(nativeGain.gain);
+								vol.dispose();
+								dc.connect(nativeGain);
+								nativeGain.connect(ctx.rawContext.destination);
+								dc.start(0);
+							}
+						);
+						const a1Early = sliceMean(
+							dbToNativeRes.channelArrays[0],
+							sampleRate,
+							0.05,
+							0.15
+						);
+						const a1Late = sliceMean(
+							dbToNativeRes.channelArrays[0],
+							sampleRate,
+							0.25,
+							0.35
+						);
+
+						// Sub-check A2: dB Param.apply(dB Tone.Param) must convert future events back to target units
+						const dbToDbRes = await renderOffline(1, 0.4, sampleRate, (ctx) => {
+							const volSrc = new Tone.Volume(-12);
+							volSrc.volume.setValueAtTime(-12, 0);
+							volSrc.volume.setValueAtTime(-20, 0.2);
+
+							const dc = ctx.rawContext.createConstantSource();
+							dc.offset.setValueAtTime(1, 0);
+							const volDst = new Tone.Volume(0).toDestination();
+							volSrc.volume.apply(volDst.volume);
+							volSrc.dispose();
+							Tone.connect(dc, volDst);
+							dc.start(0);
+						});
+						const a2Early = sliceMean(
+							dbToDbRes.channelArrays[0],
+							sampleRate,
+							0.05,
+							0.15
+						);
+						const a2Late = sliceMean(
+							dbToDbRes.channelArrays[0],
+							sampleRate,
+							0.25,
+							0.35
+						);
+
+						// Sub-check B1: consecutive setTargetAtTime getValueAtTime() vs real Web Audio rendered curve
+						let queryT1 = NaN;
+						let queryT2 = NaN;
+						const targetRes = await renderOffline(1, 0.5, sampleRate, (ctx) => {
+							const dc = ctx.rawContext.createConstantSource();
+							dc.offset.setValueAtTime(1, 0);
+							const gain = new Tone.Gain(0).toDestination();
+							gain.gain.setValueAtTime(0, 0);
+							gain.gain.setTargetAtTime(1, 0, 0.2);
+							gain.gain.setTargetAtTime(0, 0.2, 0.2);
+							queryT1 = gain.gain.getValueAtTime(0.1);
+							queryT2 = gain.gain.getValueAtTime(0.3);
+							Tone.connect(dc, gain);
+							dc.start(0);
+						});
+						const renderedT1 =
+							targetRes.channelArrays[0][Math.round(0.1 * sampleRate)];
+						const renderedT2 =
+							targetRes.channelArrays[0][Math.round(0.3 * sampleRate)];
+
+						// Sub-check B2: cancelAndHoldAtTime(0.3) continuity after consecutive setTargetAtTime
+						const holdRes = await renderOffline(1, 0.5, sampleRate, (ctx) => {
+							const dc = ctx.rawContext.createConstantSource();
+							dc.offset.setValueAtTime(1, 0);
+							const gain = new Tone.Gain(0).toDestination();
+							gain.gain.setValueAtTime(0, 0);
+							gain.gain.setTargetAtTime(1, 0, 0.2);
+							gain.gain.setTargetAtTime(0, 0.2, 0.2);
+							gain.gain.cancelAndHoldAtTime(0.3);
+							Tone.connect(dc, gain);
+							dc.start(0);
+						});
+						const holdMean = sliceMean(
+							holdRes.channelArrays[0],
+							sampleRate,
+							0.32,
+							0.45
+						);
+
+						const errA1Early = Math.abs(a1Early - expDb12);
+						const errA1Late = Math.abs(a1Late - expDb6);
+						const errA2Early = Math.abs(a2Early - expDb12);
+						const errA2Late = Math.abs(a2Late - expDb20);
+						const errT1 = Math.abs(queryT1 - renderedT1);
+						const errT2 = Math.abs(queryT2 - renderedT2);
+						const errHold = Math.abs(holdMean - renderedT2);
+						const maxErr = Math.max(
+							errA1Early,
+							errA1Late,
+							errA2Early,
+							errA2Late,
+							errT1,
+							errT2,
+							errHold
+						);
+
+						const passed = Number.isFinite(maxErr) && maxErr < 0.015;
+						return {
+							probe: "Param",
+							metric: `maxErr=${maxErr.toFixed(3)}`,
+							passed,
+							detail: `dB->native=${a1Early.toFixed(3)}(exp ${expDb12.toFixed(3)}), dB->dB@0.3s=${a2Late.toFixed(3)}(exp ${expDb20.toFixed(3)}), target@0.1s=${queryT1.toFixed(3)}/${renderedT1.toFixed(3)}, target@0.3s=${queryT2.toFixed(3)}/${renderedT2.toFixed(3)}, hold=${holdMean.toFixed(3)}`,
+						};
+					},
 				};
 
 				const fn = scenarios[id];
@@ -705,7 +853,7 @@ async function main() {
 	const totalWallMs = performance.now() - t0;
 
 	const header = [
-		padRight("Scenario", 36),
+		padRight("Scenario", 42),
 		padRight("Probe", 6),
 		padLeft("Metric", 20),
 		padRight("Status", 6),
@@ -729,7 +877,7 @@ async function main() {
 		}
 		console.log(
 			[
-				padRight(s.id, 36),
+				padRight(s.id, 42),
 				padRight(s.probe, 6),
 				padLeft(s.metric, 20),
 				padRight(s.passed ? "PASS" : "FAIL", 6),
