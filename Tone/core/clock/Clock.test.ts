@@ -460,6 +460,35 @@ describe("Clock", () => {
 				["pause", pauseTime],
 			]);
 		});
+
+		it("emits start before tick 0 and does not drop or duplicate ticks on 8000 Hz pause/resume and stop boundaries", async () => {
+			const events: Array<[string, number]> = [];
+			await Offline(
+				() => {
+					const clock = new Clock((time, ticks) => {
+						if (ticks === 0 || ticks === 384) {
+							events.push(["tick " + ticks, time]);
+						}
+					}, 384);
+					clock.on("start", (time) => events.push(["start", time]));
+					clock.on("pause", (time) => events.push(["pause", time]));
+					clock.on("stop", (time) => events.push(["stop", time]));
+					clock.start(0).pause(1.0).start(2.0).stop(3.0);
+				},
+				3.2,
+				1,
+				8000
+			);
+			// Resume at 2.0 must emit "start" before tick 384, and stop at 3.0 must NOT emit a phantom tick 0
+			expect(events).to.deep.equal([
+				["start", 0],
+				["tick 0", 0],
+				["pause", 1.0],
+				["start", 2.0],
+				["tick 384", 2.0],
+				["stop", 3.0],
+			]);
+		});
 	});
 
 	context("Events", () => {

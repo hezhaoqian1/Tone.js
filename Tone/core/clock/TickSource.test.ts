@@ -690,6 +690,78 @@ describe("TickSource", () => {
 			}
 			source.dispose();
 		});
+
+		it("does not drop tick 0 when a window boundary overshoots start by sub-epsilon", () => {
+			const source = new TickSource(384);
+			source.start(2.0);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			const overshoot = 2.0 + 1.33e-15;
+			source.forEachTickBetween(1.984, overshoot, (time, ticks) => {
+				fired.push({ time, ticks });
+			});
+			source.forEachTickBetween(overshoot, 2.016, (time, ticks) => {
+				fired.push({ time, ticks });
+			});
+			const tick0Hits = fired.filter((e) => e.ticks === 0);
+			expect(tick0Hits).to.have.lengthOf(1);
+			expect(tick0Hits[0].time).to.equal(2.0);
+			source.dispose();
+		});
+
+		it("does not emit a spurious tick at stop or pause when endTime overshoots by sub-epsilon", () => {
+			const source = new TickSource(384);
+			source.start(0).stop(2.0);
+			const firedAtOrAfter2: Array<{ time: number; ticks: number }> = [];
+			const overshoot = 2.0 + 1.33e-15;
+			source.forEachTickBetween(1.984, overshoot, (time, ticks) => {
+				if (time >= 2.0 - 1e-9) {
+					firedAtOrAfter2.push({ time, ticks });
+				}
+			});
+			source.forEachTickBetween(overshoot, 2.016, (time, ticks) => {
+				firedAtOrAfter2.push({ time, ticks });
+			});
+			expect(firedAtOrAfter2).to.deep.equal([]);
+			source.dispose();
+		});
+
+		it("fires tick 0 even when origin * freq / freq rounds down by 1 ULP", () => {
+			// At 384 Hz (120 BPM, PPQ 192), (0.7 * 384) / 384 === 0.6999999999999998 < 0.7
+			const source = new TickSource(384);
+			source.start(0.7);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0.7, 0.71, (time, ticks) => {
+				fired.push({ time, ticks });
+			});
+			expect(fired.length).to.be.greaterThan(0);
+			expect(fired[0].ticks).to.equal(0);
+			expect(fired[0].time).to.equal(0.7);
+			source.dispose();
+		});
+
+		it("does not fire a spurious tick at stop boundary for non-dyadic frequencies", () => {
+			const source = new TickSource(3);
+			source.start(0.1).stop(1.1);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0, 2, (time, ticks) => {
+				fired.push({ time, ticks });
+			});
+			// Ticks at 0.1 (0), 0.4333 (1), 0.7667 (2); must NOT fire tick 3 at stop time 1.1
+			expect(fired.map((e) => e.ticks)).to.deep.equal([0, 1, 2]);
+			source.dispose();
+		});
+
+		it("fires tick 0 exactly once across sub-epsilon micro-windows around start", () => {
+			const source = new TickSource(2);
+			source.start(0.5);
+			const fired: number[] = [];
+			const record = (_: number, tick: number) => fired.push(tick);
+			source.forEachTickBetween(0.4, 0.5 - 5e-7, record);
+			source.forEachTickBetween(0.5 - 5e-7, 0.5 + 5e-7, record);
+			source.forEachTickBetween(0.5 + 5e-7, 0.9, record);
+			expect(fired).to.deep.equal([0]);
+			source.dispose();
+		});
 	});
 
 	context("Seconds", () => {

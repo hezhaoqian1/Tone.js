@@ -5,6 +5,7 @@ import {
 import { Seconds, Ticks, Time } from "../type/Units.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { readOnly } from "../util/Interface.js";
+import { GTE } from "../util/Math.js";
 import {
 	PlaybackState,
 	StateTimeline,
@@ -394,34 +395,88 @@ export class TickSource<
 		endTime: number,
 		callback: (when: Seconds, ticks: Ticks) => void
 	): this {
-		// only iterate through the sections where it is "started"
+		if (endTime <= startTime) {
+			return this;
+		}
+		// Find the active state at exact startTime (walking back past any events
+		// with event.time > startTime that _state.get matched within EPSILON).
 		let lastStateEvent = this._state.get(startTime);
-		this._state.forEachBetween(startTime, endTime, (event) => {
-			if (
-				lastStateEvent?.state === "started" &&
-				event.state !== "started"
-			) {
-				this.forEachTickBetween(
-					Math.max(lastStateEvent.time, startTime),
-					event.time - this.sampleTime,
-					callback
-				);
+		while (lastStateEvent && lastStateEvent.time > startTime) {
+			lastStateEvent = this._state.previousEvent(lastStateEvent);
+		}
+
+		// Partition [startTime, endTime) into exact half-open "started" segments
+		// [segStart, segEnd) using exact timestamps rather than Timeline EPSILON.
+		const segments: Array<{
+			originTime: Seconds;
+			segStart: Seconds;
+			segEnd: Seconds;
+			stopTime?: Seconds;
+		}> = [];
+		let nextStopTime: Seconds | undefined;
+		// Pad endTime past Timeline's EPSILON so transitions in
+		// (endTime - EPSILON, endTime) are not dropped and any stop/pause in
+		// [endTime, endTime + 1e-5) is visible to guard 1-ULP rounding below stopTime.
+		this._state.forEachBetween(startTime, endTime + 1e-5, (event) => {
+			if (event.time <= startTime) {
+				return;
+			}
+			if (event.time >= endTime) {
+				if (nextStopTime === undefined) {
+					nextStopTime = event.time;
+				}
+				return;
+			}
+			if (lastStateEvent?.state === "started") {
+				segments.push({
+					originTime: lastStateEvent.time,
+					segStart: Math.max(lastStateEvent.time, startTime),
+					segEnd: event.time,
+					stopTime: event.time,
+				});
 			}
 			lastStateEvent = event;
 		});
+		if (lastStateEvent?.state === "started") {
+			segments.push({
+				originTime: lastStateEvent.time,
+				segStart: Math.max(lastStateEvent.time, startTime),
+				segEnd: endTime,
+				stopTime: nextStopTime,
+			});
+		}
 
 		let error: Error | null = null;
 
-		if (lastStateEvent?.state === "started") {
-			const origin = this.frequency.getTicksAtTime(lastStateEvent.time);
-			const endTicks = this.frequency.getTicksAtTime(endTime) - origin;
-			const tick = Math.ceil(
-				this.frequency.getTicksAtTime(
-					Math.max(lastStateEvent.time, startTime)
-				) - origin
+		for (const { originTime, segStart, segEnd, stopTime } of segments) {
+			const origin = this.frequency.getTicksAtTime(originTime);
+			const freqAtOrigin = this.frequency.getValueAtTime(originTime);
+			if (
+				freqAtOrigin === 0 &&
+				this.frequency.getTicksAtTime(segEnd) <= origin
+			) {
+				continue;
+			}
+			let t = Math.max(
+				0,
+				Math.floor(this.frequency.getTicksAtTime(segStart) - origin) - 1
 			);
-			for (let t = tick; t < endTicks; t++) {
-				const time = this.frequency.getTimeOfTick(origin + t);
+			while (true) {
+				const time =
+					t === 0 && freqAtOrigin > 0
+						? originTime
+						: this.frequency.getTimeOfTick(origin + t);
+				t++;
+				if (
+					!isFinite(time) ||
+					time >= segEnd ||
+					(stopTime !== undefined && GTE(time, stopTime))
+				) {
+					break;
+				}
+				if (time < segStart) {
+					continue;
+				}
 				try {
 					callback(time, Math.round(this.getTicksAtTime(time)));
 				} catch (e) {
@@ -431,6 +486,9 @@ export class TickSource<
 				if (this.disposed) {
 					break;
 				}
+			}
+			if (error || this.disposed) {
+				break;
 			}
 		}
 

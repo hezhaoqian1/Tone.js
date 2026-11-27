@@ -7,7 +7,6 @@ import { assertContextRunning } from "../util/Debug.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { Emitter } from "../util/Emitter.js";
 import { noOp, readOnly } from "../util/Interface.js";
-import { GT } from "../util/Math.js";
 import {
 	PlaybackState,
 	StateTimeline,
@@ -302,13 +301,17 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	 */
 	private _processRange(startTime: number, endTime: number): void {
 		this._lastUpdate = endTime;
-		if (startTime !== endTime) {
+		if (endTime > startTime) {
 			// the state change events, interleaved with the tick callbacks
 			// so that e.g. a tick just before a pause is delivered before
 			// the pause event, not after it
 			const stateEvents: StateTimelineEvent[] = [];
-			this._state.forEachBetween(startTime, endTime, (e) => {
-				stateEvents.push(e);
+			// Pad endTime past Timeline's EPSILON and filter to exact [startTime, endTime)
+			// so state events stay synchronized with TickSource.forEachTickBetween.
+			this._state.forEachBetween(startTime, endTime + 1e-5, (e) => {
+				if (e.time >= startTime && e.time < endTime) {
+					stateEvents.push(e);
+				}
 			});
 			let nextStateEvent = 0;
 			const emitStateEventsUpTo = (time: Seconds) => {
@@ -316,7 +319,7 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 				while (
 					!this.disposed &&
 					nextStateEvent < stateEvents.length &&
-					!GT(stateEvents[nextStateEvent].time, time)
+					stateEvents[nextStateEvent].time <= time
 				) {
 					this._emitStateEvent(stateEvents[nextStateEvent]);
 					nextStateEvent++;
