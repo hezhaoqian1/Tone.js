@@ -6,6 +6,7 @@ import { withBrowserPage } from "./browser.mjs";
 function parseArgs(argv) {
 	const args = {
 		strict: false,
+		heapAudit: false,
 		jsonPath: null,
 		scenarioFilter: null,
 	};
@@ -15,6 +16,8 @@ function parseArgs(argv) {
 			args.strict = true;
 		} else if (token === "--baseline-report") {
 			args.strict = false;
+		} else if (token === "--heap-audit") {
+			args.heapAudit = true;
 		} else if (token === "--json") {
 			const next = argv[++i];
 			if (!next) {
@@ -35,6 +38,7 @@ function parseArgs(argv) {
 					"Options:",
 					"  --strict           Exit non-zero if any leak scenario fails",
 					"  --baseline-report  Report mode (exit 0 even when known leaks fail)",
+					"  --heap-audit       Run CDP V8 Heap Snapshot + strong retainer chain audit",
 					"  --scenario <id>    Run only a single scenario by id",
 					"  --json <path>      Write structured JSON results to <path>",
 					"  -h, --help         Show help",
@@ -69,6 +73,8 @@ function formatHeapDelta(kb) {
 }
 
 const SCENARIO_IDS = [
+	"neg_control_gain_dispose",
+	"neg_control_raw_audiograph",
 	"signal_lifecycle_soak",
 	"synth_monosynth_fmsynth_soak",
 	"polysynth_future_dispose",
@@ -84,7 +90,7 @@ const SCENARIO_IDS = [
 	"channel_buses_cross_context",
 	"solo_dispose_mute_and_map_leak",
 	"meter_ctor_analyser_leak",
-	"draw_and_signal_disconnect",
+	"draw_raf_and_throw_leak",
 ];
 
 /**
@@ -271,11 +277,156 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 			}
 		}
 
+		async function waitMs(ms) {
+			await new Promise((done) => setTimeout(done, ms));
+		}
+
+		async function waitForAudioTime(ctx, deltaSec, maxWallMs = 3000) {
+			const target = ctx.currentTime + deltaSec;
+			const deadline = performance.now() + maxWallMs;
+			while (ctx.currentTime < target && performance.now() < deadline) {
+				await waitMs(25);
+			}
+			// Allow queued main-thread 'ended' callbacks to flush after audio clock crosses target
+			await waitMs(50);
+		}
+
+		async function withLiveContext(resume, fn) {
+			const prev = Tone.getContext();
+			// Use timeout ticker so H-11a's worker Blob leak does not contaminate node lifecycle tests
+			const live = new Tone.Context({ clockSource: "timeout" });
+			Tone.setContext(live);
+			try {
+				if (resume) {
+					await live.resume();
+				} else {
+					await live.rawContext.suspend();
+				}
+				return await fn(live);
+			} finally {
+				await live.close();
+				live.dispose();
+				Tone.setContext(prev);
+			}
+		}
+
 		const scenarios = {
-			// 1. Signal lifecycle soak (probes H-10: ToneConstantSource.dispose timeout + Param swappable GainNode)
+			// Negative Control 1: Tone.Gain create/connect/automate/dispose on BOTH OfflineContext & live running Context
+			async neg_control_gain_dispose() {
+				const offlineCycles = 200;
+				const liveCycles = 200;
+				let offlineTimeouts = 0;
+				let offlineBlobs = 0;
+				let offlineEdges = 0;
+				await withOffline(1.0, 44100, (ctx) => {
+					void ctx.destination;
+					trackers.reset();
+					const t0 = getTimeoutCount(ctx);
+					for (let i = 0; i < offlineCycles; i++) {
+						const g = new Tone.Gain(0.5).toDestination();
+						g.gain.setValueAtTime(0.8, 0.1);
+						g.dispose();
+					}
+					const snap = trackers.snapshot();
+					offlineTimeouts = getTimeoutCount(ctx) - t0;
+					offlineBlobs = snap.activeBlobUrls;
+					offlineEdges = snap.nativeEdges;
+				});
+
+				let liveTimeouts = 0;
+				let liveBlobs = 0;
+				let liveEdges = 0;
+				const prev = Tone.getContext();
+				// Use timeout ticker so H-11a's worker Blob leak does not contaminate the negative control
+				const live = new Tone.Context({ clockSource: "timeout" });
+				Tone.setContext(live);
+				try {
+					await live.resume();
+					void live.destination;
+					trackers.reset();
+					const t0 = getTimeoutCount(live);
+					for (let i = 0; i < liveCycles; i++) {
+						const g = new Tone.Gain(0.5).toDestination();
+						g.gain.setValueAtTime(0.8, live.now() + 0.05);
+						g.dispose();
+					}
+					await new Promise((done) => setTimeout(done, 50));
+					const snap = trackers.snapshot();
+					liveTimeouts = getTimeoutCount(live) - t0;
+					liveBlobs = snap.activeBlobUrls;
+					liveEdges = snap.nativeEdges;
+				} finally {
+					await live.close();
+					live.dispose();
+					Tone.setContext(prev);
+				}
+
+				const timeoutDelta = offlineTimeouts + liveTimeouts;
+				const blobUrlDelta = offlineBlobs + liveBlobs;
+				const nativeConnDelta = offlineEdges + liveEdges;
+				const passed =
+					timeoutDelta === 0 && blobUrlDelta === 0 && nativeConnDelta === 0;
+				return {
+					probe: "neg-ctrl",
+					cycles: offlineCycles + liveCycles,
+					timeoutDelta,
+					blobUrlDelta,
+					nativeConnDelta,
+					stateLeak: 0,
+					passed,
+					detail: `Gain x${offlineCycles} offline + x${liveCycles} live: timeouts=${timeoutDelta}, blobs=${blobUrlDelta}, edges=${nativeConnDelta}`,
+				};
+			},
+
+			// Negative Control 2: Raw Web Audio Gain + multi-port ChannelSplitter->ChannelMerger connect/disconnect
+			async neg_control_raw_audiograph() {
+				const cycles = 200;
+				return await withOffline(0.2, 44100, (ctx) => {
+					void ctx.destination;
+					trackers.reset();
+					const t0 = getTimeoutCount(ctx);
+					for (let i = 0; i < cycles; i++) {
+						const g = ctx.rawContext.createGain();
+						g.connect(ctx.rawContext.destination);
+						g.disconnect();
+
+						const sp = ctx.rawContext.createChannelSplitter(2);
+						const mg = ctx.rawContext.createChannelMerger(2);
+						sp.connect(mg, 0, 0);
+						sp.connect(mg, 1, 1);
+						mg.connect(ctx.rawContext.destination);
+						sp.disconnect(mg, 0, 0);
+						sp.disconnect(mg, 1, 1);
+						mg.disconnect();
+					}
+					const snap = trackers.snapshot();
+					const timeoutDelta = getTimeoutCount(ctx) - t0;
+					const passed =
+						timeoutDelta === 0 &&
+						snap.activeBlobUrls === 0 &&
+						snap.nativeEdges === 0;
+					return {
+						probe: "neg-ctrl",
+						cycles,
+						timeoutDelta,
+						blobUrlDelta: snap.activeBlobUrls,
+						nativeConnDelta: snap.nativeEdges,
+						stateLeak: 0,
+						passed,
+						detail: `raw Gain + 2ch Split/Merge x${cycles}: timeouts=${timeoutDelta}, blobs=${snap.activeBlobUrls}, edges=${snap.nativeEdges}`,
+					};
+				});
+			},
+
+			// 1. Signal lifecycle soak on suspended live Context (probes H-10: Param(swappable: true) GainNode edge + post-dispose stop timeout)
 			async signal_lifecycle_soak() {
 				const cycles = 200;
-				return await withOffline(1.0, 44100, (ctx) => {
+				return await withLiveContext(false, (ctx) => {
+					if (ctx.state !== "suspended") {
+						throw new Error(
+							`Expected suspended live context for H-10 probe, got "${ctx.state}"`
+						);
+					}
 					// Warm up destination node before baseline snapshot
 					void ctx.destination;
 					trackers.reset();
@@ -299,31 +450,33 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						nativeConnDelta: snap.nativeEdges,
 						stateLeak: 0,
 						passed,
-						detail: `timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}`,
+						detail: `suspended-ctx H-10 (post-dispose stop timeout): timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}`,
 					};
 				});
 			},
 
-			// 2. Composite instrument lifecycle soak (Synth, MonoSynth, FMSynth)
+			// 2. Composite instrument lifecycle soak on live running Context (Synth, MonoSynth, FMSynth)
 			async synth_monosynth_fmsynth_soak() {
 				const cycles = 100;
-				return await withOffline(1.0, 44100, (ctx) => {
+				return await withLiveContext(true, async (ctx) => {
 					void ctx.destination;
 					trackers.reset();
 					const t0 = getTimeoutCount(ctx);
 					for (let i = 0; i < cycles; i++) {
+						const now = ctx.now();
 						const s = new Tone.Synth().toDestination();
-						s.triggerAttackRelease("C4", 0.05, 0);
+						s.triggerAttackRelease("C4", 0.05, now);
 						s.dispose();
 
 						const m = new Tone.MonoSynth().toDestination();
-						m.triggerAttackRelease("A3", 0.05, 0);
+						m.triggerAttackRelease("A3", 0.05, now);
 						m.dispose();
 
 						const f = new Tone.FMSynth().toDestination();
-						f.triggerAttackRelease("E4", 0.05, 0);
+						f.triggerAttackRelease("E4", 0.05, now);
 						f.dispose();
 					}
+					await waitForAudioTime(ctx, 0.6, 5000);
 					const snap = trackers.snapshot();
 					const timeoutDelta = getTimeoutCount(ctx) - t0;
 					const passed =
@@ -338,26 +491,28 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						nativeConnDelta: snap.nativeEdges,
 						stateLeak: 0,
 						passed,
-						detail: `300 synths: timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}`,
+						detail: `300 synths (live running +0.60s audio): timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}`,
 					};
 				});
 			},
 
-			// 3. PolySynth future scheduled attack/release + dispose (probes H-09)
+			// 3. PolySynth future scheduled attack/release + dispose on live running Context (probes H-09)
 			async polysynth_future_dispose() {
 				const cycles = 50;
-				return await withOffline(2.0, 44100, (ctx) => {
+				return await withLiveContext(true, async (ctx) => {
 					void ctx.destination;
 					trackers.reset();
 					const t0 = getTimeoutCount(ctx);
 					let leakedVoices = 0;
 					for (let i = 0; i < cycles; i++) {
 						const poly = new Tone.PolySynth(Tone.Synth).toDestination();
-						poly.triggerAttackRelease(["C4", "E4", "G4"], 0.2, 0.5);
-						poly.releaseAll(0.6);
+						const base = ctx.currentTime;
+						poly.triggerAttackRelease(["C4", "E4", "G4"], 0.2, base + 60);
+						poly.releaseAll(base + 60.5);
 						poly.dispose();
 						leakedVoices += poly.activeVoices;
 					}
+					await waitForAudioTime(ctx, 0.35);
 					const snap = trackers.snapshot();
 					const timeoutDelta = getTimeoutCount(ctx) - t0;
 					const passed =
@@ -373,31 +528,59 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						nativeConnDelta: snap.nativeEdges,
 						stateLeak: leakedVoices,
 						passed,
-						detail: `future-scheduled dispose: timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}, activeVoices=${leakedVoices}`,
+						detail: `live future-scheduled dispose (+0.35s audio): timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}, activeVoices=${leakedVoices}`,
 					};
 				});
 			},
 
-			// 4. SyncedSignal constructor ToneConstantSource leak (probes H-05)
+			// 4. SyncedSignal constructor orphaned ToneConstantSource leak on live running Context (probes H-05)
 			async synced_signal_ctor_leak() {
 				const cycles = 100;
-				return await withOffline(1.0, 44100, (ctx) => {
+				return await withLiveContext(true, async (ctx) => {
 					void ctx.destination;
 					void ctx.transport;
 					trackers.reset();
 					const t0 = getTimeoutCount(ctx);
 					const ev0 = getScheduledEventCount(ctx.transport);
-					for (let i = 0; i < cycles; i++) {
-						const sig = new Tone.SyncedSignal(0).toDestination();
-						sig.linearRampToValueAtTime(1, 0.5);
-						sig.dispose();
+
+					const origCreateCS = ctx.createConstantSource.bind(ctx);
+					let csCreated = 0;
+					let csDisconnected = 0;
+					ctx.createConstantSource = function countedCreateConstantSource() {
+						csCreated++;
+						const node = origCreateCS();
+						const origDisc = node.disconnect.bind(node);
+						let disconnected = false;
+						node.disconnect = function countedCSDisconnect(...args) {
+							if (!disconnected) {
+								disconnected = true;
+								csDisconnected++;
+							}
+							return origDisc(...args);
+						};
+						return node;
+					};
+
+					try {
+						for (let i = 0; i < cycles; i++) {
+							const sig = new Tone.SyncedSignal(0).toDestination();
+							sig.linearRampToValueAtTime(1, 0.5);
+							sig.dispose();
+						}
+					} finally {
+						delete ctx.createConstantSource;
 					}
+
+					await waitForAudioTime(ctx, 0.35);
 					const snap = trackers.snapshot();
 					const timeoutDelta = getTimeoutCount(ctx) - t0;
 					const schedDelta = getScheduledEventCount(ctx.transport) - ev0;
+					const undisposedSources = csCreated - csDisconnected;
+					const stateLeak = undisposedSources + schedDelta;
 					const passed =
 						timeoutDelta === 0 &&
 						snap.nativeEdges === 0 &&
+						undisposedSources === 0 &&
 						schedDelta === 0;
 					return {
 						probe: "H-05",
@@ -405,17 +588,17 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						timeoutDelta,
 						blobUrlDelta: snap.activeBlobUrls,
 						nativeConnDelta: snap.nativeEdges,
-						stateLeak: schedDelta,
+						stateLeak,
 						passed,
-						detail: `ctor+dispose x100: timeouts=${timeoutDelta}, nativeEdges=${snap.nativeEdges}, schedEvents=${schedDelta}`,
+						detail: `live ctor+dispose x${cycles} (+0.35s audio): csDisc=${csDisconnected}/${csCreated}, undisposedCS=${undisposedSources}, edges=${snap.nativeEdges}, timeouts=${timeoutDelta}, sched=${schedDelta}`,
 					};
 				});
 			},
 
-			// 5. Filter repeated rolloff switching (probes H-19)
+			// 5. Filter repeated rolloff switching on live running Context (probes H-19)
 			async filter_rolloff_switching() {
 				const cycles = 100;
-				return await withOffline(1.0, 44100, (ctx) => {
+				return await withLiveContext(true, async (ctx) => {
 					void ctx.destination;
 					trackers.reset();
 					const t0 = getTimeoutCount(ctx);
@@ -433,6 +616,7 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 					).length;
 					const midSnap = trackers.snapshot();
 					filter.dispose();
+					await waitForAudioTime(ctx, 0.35);
 					const snap = trackers.snapshot();
 					const timeoutDelta = getTimeoutCount(ctx) - t0;
 					const passed =
@@ -448,7 +632,7 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						nativeConnDelta: snap.nativeEdges,
 						stateLeak: undisposedDiscarded,
 						passed,
-						detail: `undisposedOldBiquads=${undisposedDiscarded}/${discardedFilters.length}, midEdges=${midSnap.nativeEdges}, postEdges=${snap.nativeEdges}`,
+						detail: `live rolloff x${cycles} (+0.35s audio): undisposedOldBiquads=${undisposedDiscarded}/${discardedFilters.length}, midEdges=${midSnap.nativeEdges}, postEdges=${snap.nativeEdges}`,
 					};
 				});
 			},
@@ -610,44 +794,52 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 				};
 			},
 
-			// 11. Sampler triggerAttackRelease + dispose leaks _activeSources (probes H-21)
+			// 11. Sampler triggerAttackRelease + dispose leaks live playing _activeSources (probes H-21)
 			async sampler_active_sources_dispose() {
 				const cycles = 50;
-				return await withOffline(2.0, 8000, (ctx) => {
+				return await withLiveContext(true, async (ctx) => {
 					void ctx.destination;
-					const sampleBuf = makeTestAudioBuffer(ctx, 0.5);
-					trackers.reset();
-					const t0 = getTimeoutCount(ctx);
-					let remainingActive = 0;
-					for (let i = 0; i < cycles; i++) {
-						const sampler = new Tone.Sampler({
-							urls: { C4: sampleBuf },
-						}).toDestination();
-						sampler.triggerAttackRelease(["C4", "E4", "G4", "B4"], 0.1, 0);
-						sampler.dispose();
-						if (sampler._activeSources instanceof Map) {
-							for (const list of sampler._activeSources.values()) {
-								remainingActive += list.length;
+					const sampleBuf = makeTestAudioBuffer(ctx, 2.0);
+					try {
+						trackers.reset();
+						const t0 = getTimeoutCount(ctx);
+						let remainingActive = 0;
+						for (let i = 0; i < cycles; i++) {
+							const sampler = new Tone.Sampler({
+								urls: { C4: sampleBuf },
+							}).toDestination();
+							sampler.triggerAttackRelease(
+								["C4", "E4", "G4", "B4"],
+								5.0,
+								ctx.currentTime
+							);
+							sampler.dispose();
+							if (sampler._activeSources instanceof Map) {
+								for (const list of sampler._activeSources.values()) {
+									remainingActive += list.length;
+								}
 							}
 						}
+						await waitForAudioTime(ctx, 0.35);
+						const snap = trackers.snapshot();
+						const timeoutDelta = getTimeoutCount(ctx) - t0;
+						const passed =
+							timeoutDelta === 0 &&
+							snap.nativeEdges === 0 &&
+							remainingActive === 0;
+						return {
+							probe: "H-21",
+							cycles,
+							timeoutDelta,
+							blobUrlDelta: snap.activeBlobUrls,
+							nativeConnDelta: snap.nativeEdges,
+							stateLeak: remainingActive,
+							passed,
+							detail: `live Sampler 5s 4-note chord x${cycles} (+0.35s audio): timeouts=${timeoutDelta}, edges=${snap.nativeEdges}, activeSources=${remainingActive}`,
+						};
+					} finally {
+						sampleBuf.dispose();
 					}
-					const snap = trackers.snapshot();
-					const timeoutDelta = getTimeoutCount(ctx) - t0;
-					sampleBuf.dispose();
-					const passed =
-						timeoutDelta === 0 &&
-						snap.nativeEdges === 0 &&
-						remainingActive === 0;
-					return {
-						probe: "H-21",
-						cycles,
-						timeoutDelta,
-						blobUrlDelta: snap.activeBlobUrls,
-						nativeConnDelta: snap.nativeEdges,
-						stateLeak: remainingActive,
-						passed,
-						detail: `Sampler 4-note chord x${cycles}: leakedTimeouts=${timeoutDelta}, leakedEdges=${snap.nativeEdges}`,
-					};
 				});
 			},
 
@@ -1063,15 +1255,15 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 				});
 			},
 
-			// 16. Draw throw-brick & duplicate RAF loop + Signal double disconnect() (probes H-33, H-34)
-			async draw_and_signal_disconnect() {
+			// 16. Draw duplicate RAF loop & throw-brick _events accumulation (probes H-33)
+			// Note: Signal.disconnect() (H-34) is a functional API bug and is tracked outside the leak suite.
+			async draw_raf_and_throw_leak() {
 				const cycles = 1;
 				return await withOffline(1.0, 8000, (ctx) => {
 					void ctx.destination;
 					trackers.reset();
 					const t0 = getTimeoutCount(ctx);
 
-					// Part A: Draw duplicate RAF loop & throw-brick (H-33)
 					const origRaf = window.requestAnimationFrame.bind(window);
 					const origCancelRaf = window.cancelAnimationFrame.bind(window);
 					let nextRafId = 1;
@@ -1148,56 +1340,27 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 						window.cancelAnimationFrame = origCancelRaf;
 					}
 
-					// Part B: Signal double disconnect() without destination must be idempotent (H-34)
-					let doubleDisconnectThrew = false;
-					let afterTargetDisconnectThrew = false;
-					const sig = new Tone.Signal(440);
-					const target = new Tone.Signal(220);
-					try {
-						sig.connect(target);
-						sig.disconnect();
-						try {
-							sig.disconnect();
-						} catch {
-							doubleDisconnectThrew = true;
-						}
-
-						sig.connect(target);
-						sig.disconnect(target);
-						try {
-							sig.disconnect();
-						} catch {
-							afterTargetDisconnectThrew = true;
-						}
-					} finally {
-						sig.dispose();
-						target.dispose();
-					}
-
 					const snap = trackers.snapshot();
 					const timeoutDelta = getTimeoutCount(ctx) - t0;
 					const drawBrickErrors =
 						(secondRan ? 0 : 1) + (thirdRan ? 0 : 1) + leftoverDrawEvents;
-					const signalErrors =
-						(doubleDisconnectThrew ? 1 : 0) +
-						(afterTargetDisconnectThrew ? 1 : 0);
-					const stateLeak = extraRafs + drawBrickErrors + signalErrors;
+					const stateLeak = extraRafs + drawBrickErrors;
 					const passed =
 						extraRafs === 0 &&
 						secondRan &&
 						thirdRan &&
 						leftoverDrawEvents === 0 &&
-						!doubleDisconnectThrew &&
-						!afterTargetDisconnectThrew;
+						timeoutDelta === 0 &&
+						snap.nativeEdges === 0;
 					return {
-						probe: "H-33/34",
+						probe: "H-33",
 						cycles,
 						timeoutDelta,
 						blobUrlDelta: snap.activeBlobUrls,
 						nativeConnDelta: snap.nativeEdges,
 						stateLeak,
 						passed,
-						detail: `Draw(extraRafs=${extraRafs}, postThrow=${secondRan}/${thirdRan}, stuck=${leftoverDrawEvents}), Signal(dblDisc=${doubleDisconnectThrew}, postTarget=${afterTargetDisconnectThrew})`,
+						detail: `Draw(extraRafs=${extraRafs}, postThrow=${secondRan}/${thirdRan}, stuckEvents=${leftoverDrawEvents})`,
 					};
 				});
 			},
@@ -1217,6 +1380,14 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 	const heapAfter = await measureHeap(cdpClient);
 	const heapDeltaKB = heapAfter.jsHeapKB - heapBefore.jsHeapKB;
 
+	// Negative controls must also maintain bounded ~0 JS heap delta after forced GC
+	let finalPassed = result.passed;
+	let finalDetail = result.detail;
+	if (result.probe === "neg-ctrl" && heapDeltaKB > 512) {
+		finalPassed = false;
+		finalDetail = `${result.detail}, heapExceeded=${heapDeltaKB.toFixed(1)}KB`;
+	}
+
 	return {
 		id: scenarioId,
 		wallMs,
@@ -1224,7 +1395,914 @@ async function runSingleScenario(page, cdpClient, scenarioId) {
 		heapAfterKB: heapAfter.jsHeapKB,
 		heapDeltaKB,
 		...result,
+		passed: finalPassed,
+		detail: finalDetail,
 	};
+}
+
+const KNOWN_TONE_NAMES = new Set([
+	"Gain",
+	"Param",
+	"Signal",
+	"SyncedSignal",
+	"ToneConstantSource",
+	"Synth",
+	"MonoSynth",
+	"FMSynth",
+	"PolySynth",
+	"Sampler",
+	"ToneBufferSource",
+	"BiquadFilter",
+	"Filter",
+	"Solo",
+	"Channel",
+	"Meter",
+	"Analyser",
+	"Split",
+	"OfflineContext",
+	"Context",
+	"Transport",
+	"Destination",
+	"Oscillator",
+	"ToneOscillatorNode",
+]);
+
+const KNOWN_WEBAUDIO_NAMES = new Set([
+	"GainNode",
+	"ConstantSourceNode",
+	"BiquadFilterNode",
+	"AnalyserNode",
+	"ChannelSplitterNode",
+	"AudioBufferSourceNode",
+	"OfflineAudioContext",
+	"AudioContext",
+	"OscillatorNode",
+	"AudioWorkletNode",
+]);
+
+async function warmupTonePage(page) {
+	await page.evaluate(async () => {
+		const Tone = window.Tone;
+		const prev = Tone.getContext();
+		const warm = new Tone.OfflineContext(1, 0.05, 8000);
+		Tone.setContext(warm);
+		try {
+			const s = new Tone.Synth().toDestination();
+			s.triggerAttackRelease("C4", 0.01, 0);
+			const warmBuf = await warm.render(false);
+			warmBuf.dispose();
+			s.dispose();
+			const g = new Tone.Gain(0.5).toDestination();
+			g.dispose();
+		} finally {
+			warm.dispose();
+			Tone.setContext(prev);
+		}
+
+		// Warm up live AudioContext JIT & standardized-audio-context paths too
+		const liveWarm = new Tone.Context({ clockSource: "timeout" });
+		Tone.setContext(liveWarm);
+		try {
+			await liveWarm.resume();
+			const g = new Tone.Gain(0.5).toDestination();
+			g.dispose();
+		} finally {
+			await liveWarm.close();
+			liveWarm.dispose();
+			Tone.setContext(prev);
+		}
+		window.__labTrackers.reset();
+	});
+}
+
+async function captureV8HeapSnapshot(cdpClient) {
+	await cdpClient.send("HeapProfiler.collectGarbage");
+	await cdpClient.send("HeapProfiler.collectGarbage");
+	const chunks = [];
+	const onChunk = ({ chunk }) => {
+		chunks.push(chunk);
+	};
+	cdpClient.on("HeapProfiler.addHeapSnapshotChunk", onChunk);
+	try {
+		await cdpClient.send("HeapProfiler.takeHeapSnapshot", {
+			reportProgress: false,
+			treatGlobalObjectsAsRoots: true,
+		});
+	} finally {
+		cdpClient.off("HeapProfiler.addHeapSnapshotChunk", onChunk);
+	}
+	return JSON.parse(chunks.join(""));
+}
+
+/**
+ * Parse V8 `.heapsnapshot` flat arrays into constructor counts, tracked node IDs,
+ * and a lazy strong-edge-only reverse BFS GC retainer path finder.
+ */
+function parseV8HeapSnapshot(raw) {
+	const meta = raw.snapshot.meta;
+	const nodeFields = meta.node_fields;
+	const nodeTypes = meta.node_types[0];
+	const edgeFields = meta.edge_fields;
+	const edgeTypes = meta.edge_types[0];
+
+	const nodeStride = nodeFields.length;
+	const edgeStride = edgeFields.length;
+	const nTypeOff = nodeFields.indexOf("type");
+	const nNameOff = nodeFields.indexOf("name");
+	const nIdOff = nodeFields.indexOf("id");
+	const nEdgeCountOff = nodeFields.indexOf("edge_count");
+	const eTypeOff = edgeFields.indexOf("type");
+	const eNameOff = edgeFields.indexOf("name_or_index");
+	const eToOff = edgeFields.indexOf("to_node");
+
+	const nodes = raw.nodes;
+	const edges = raw.edges;
+	const strings = raw.strings;
+	const nodeCount = raw.snapshot.node_count;
+
+	const edgeOffsets = new Int32Array(nodeCount + 1);
+	let cursor = 0;
+	for (let i = 0; i < nodeCount; i++) {
+		edgeOffsets[i] = cursor;
+		cursor += nodes[i * nodeStride + nEdgeCountOff];
+	}
+	edgeOffsets[nodeCount] = cursor;
+
+	const objectTypeIdx = nodeTypes.indexOf("object");
+	const stringTypeIdx = nodeTypes.indexOf("string");
+	const syntheticTypeIdx = nodeTypes.indexOf("synthetic");
+	const propEdgeIdx = edgeTypes.indexOf("property");
+	const elemEdgeIdx = edgeTypes.indexOf("element");
+	const hiddenEdgeIdx = edgeTypes.indexOf("hidden");
+	const weakEdgeIdx = edgeTypes.indexOf("weak");
+
+	// Resolve unminified Tone.js instance names from own `.name` property edges
+	const toneLabelByNode = new Map();
+	const counts = new Map();
+	const nodeIdxByLabel = new Map();
+	const idsByLabel = new Map();
+
+	function recordLabel(label, ni, nodeId) {
+		counts.set(label, (counts.get(label) || 0) + 1);
+		let list = nodeIdxByLabel.get(label);
+		if (!list) {
+			list = [];
+			nodeIdxByLabel.set(label, list);
+		}
+		list.push(ni);
+		let idSet = idsByLabel.get(label);
+		if (!idSet) {
+			idSet = new Set();
+			idsByLabel.set(label, idSet);
+		}
+		idSet.add(nodeId);
+	}
+
+	for (let ni = 0; ni < nodeCount; ni++) {
+		const base = ni * nodeStride;
+		const typeIdx = nodes[base + nTypeOff];
+		if (typeIdx !== objectTypeIdx) {
+			continue;
+		}
+		const nodeId = nodes[base + nIdOff];
+		const nodeName = strings[nodes[base + nNameOff]];
+
+		if (KNOWN_WEBAUDIO_NAMES.has(nodeName)) {
+			recordLabel(nodeName, ni, nodeId);
+		}
+
+		const eStart = edgeOffsets[ni];
+		const eEnd = edgeOffsets[ni + 1];
+		for (let e = eStart; e < eEnd; e++) {
+			const eb = e * edgeStride;
+			if (edges[eb + eTypeOff] !== propEdgeIdx) {
+				continue;
+			}
+			const propName = strings[edges[eb + eNameOff]];
+			if (propName !== "name") {
+				continue;
+			}
+			const toIdx = edges[eb + eToOff] / nodeStride;
+			const toBase = toIdx * nodeStride;
+			if (nodes[toBase + nTypeOff] === stringTypeIdx) {
+				const strVal = strings[nodes[toBase + nNameOff]];
+				if (KNOWN_TONE_NAMES.has(strVal)) {
+					const label = `Tone:${strVal}`;
+					toneLabelByNode.set(ni, label);
+					recordLabel(label, ni, nodeId);
+				}
+			}
+			break;
+		}
+	}
+
+	let strongRetainers = null;
+	function ensureStrongRetainers() {
+		if (strongRetainers) {
+			return strongRetainers;
+		}
+		strongRetainers = new Array(nodeCount);
+		for (let ni = 0; ni < nodeCount; ni++) {
+			const eStart = edgeOffsets[ni];
+			const eEnd = edgeOffsets[ni + 1];
+			for (let e = eStart; e < eEnd; e++) {
+				const eb = e * edgeStride;
+				const eType = edges[eb + eTypeOff];
+				if (eType === weakEdgeIdx) {
+					continue;
+				}
+				const toIdx = edges[eb + eToOff] / nodeStride;
+				let arr = strongRetainers[toIdx];
+				if (!arr) {
+					arr = [];
+					strongRetainers[toIdx] = arr;
+				}
+				arr.push({
+					from: ni,
+					eType,
+					nameOrIndex: edges[eb + eNameOff],
+				});
+			}
+		}
+		return strongRetainers;
+	}
+
+	function describeNode(ni) {
+		const toneLbl = toneLabelByNode.get(ni);
+		if (toneLbl) {
+			return toneLbl;
+		}
+		const base = ni * nodeStride;
+		const t = nodeTypes[nodes[base + nTypeOff]];
+		const nm = strings[nodes[base + nNameOff]];
+		if (t === "object" || t === "synthetic" || t === "native") {
+			return nm || `(${t})`;
+		}
+		if (t === "closure") {
+			return nm ? `fn ${nm}()` : "closure()";
+		}
+		if (t === "array") {
+			return nm || "Array";
+		}
+		return nm ? `${t}(${nm})` : `(${t})`;
+	}
+
+	function describeEdge(eType, nameOrIndex) {
+		if (eType === elemEdgeIdx) {
+			return `[${nameOrIndex}]`;
+		}
+		if (eType === hiddenEdgeIdx) {
+			return `#${nameOrIndex}`;
+		}
+		const lbl = strings[nameOrIndex] || "";
+		const tName = edgeTypes[eType];
+		if (tName === "context") {
+			return `ctx:${lbl}`;
+		}
+		return lbl || tName;
+	}
+
+	function findStrongRetainerChain(targetNodeIdx, maxDepth = 16) {
+		const retainers = ensureStrongRetainers();
+		const visited = new Uint8Array(nodeCount);
+		const parentNode = new Int32Array(nodeCount).fill(-1);
+		const parentEdgeDesc = new Map();
+
+		const queue = [targetNodeIdx];
+		const depth = new Int32Array(nodeCount);
+		visited[targetNodeIdx] = 1;
+
+		let foundRoot = -1;
+		let head = 0;
+		while (head < queue.length && head < 250000) {
+			const cur = queue[head++];
+			const curDepth = depth[cur];
+			if (curDepth >= maxDepth) {
+				continue;
+			}
+			const incoming = retainers[cur];
+			if (!incoming) {
+				continue;
+			}
+			for (let i = 0; i < incoming.length; i++) {
+				const edge = incoming[i];
+				const prev = edge.from;
+				if (visited[prev]) {
+					continue;
+				}
+				visited[prev] = 1;
+				parentNode[prev] = cur;
+				parentEdgeDesc.set(prev, describeEdge(edge.eType, edge.nameOrIndex));
+				depth[prev] = curDepth + 1;
+
+				const pBase = prev * nodeStride;
+				const pType = nodes[pBase + nTypeOff];
+				const pName = strings[nodes[pBase + nNameOff]];
+				if (
+					prev === 0 ||
+					pType === syntheticTypeIdx ||
+					(pType === objectTypeIdx && pName.startsWith("Window"))
+				) {
+					foundRoot = prev;
+					break;
+				}
+				queue.push(prev);
+			}
+			if (foundRoot !== -1) {
+				break;
+			}
+		}
+
+		if (foundRoot === -1) {
+			return "(no strong path within depth limit)";
+		}
+
+		// Walk back from foundRoot -> targetNodeIdx, then reverse to show leakedObj <- ... <- GC root
+		const steps = [];
+		let cur = foundRoot;
+		while (cur !== -1 && cur !== targetNodeIdx) {
+			steps.push({
+				node: describeNode(cur),
+				edge: parentEdgeDesc.get(cur) || "",
+			});
+			cur = parentNode[cur];
+		}
+		steps.reverse();
+
+		let chain = describeNode(targetNodeIdx);
+		for (const step of steps) {
+			chain += ` <-[${step.edge}]- ${step.node}`;
+		}
+		return chain;
+	}
+
+	function findNewNodeIdx(label, beforeIdSet) {
+		const list = nodeIdxByLabel.get(label);
+		if (!list) {
+			return -1;
+		}
+		for (let i = 0; i < list.length; i++) {
+			const ni = list[i];
+			const nid = nodes[ni * nodeStride + nIdOff];
+			if (!beforeIdSet || !beforeIdSet.has(nid)) {
+				return ni;
+			}
+		}
+		return -1;
+	}
+
+	return {
+		counts,
+		idsByLabel,
+		findNewNodeIdx,
+		findStrongRetainerChain,
+	};
+}
+
+function summarizeSnapshotDiff(beforeSummary, afterSnap, watchLabels) {
+	const deltas = {};
+	let retainerLabel = null;
+	let retainerChain = null;
+
+	for (const label of watchLabels) {
+		const beforeCount = beforeSummary.counts.get(label) || 0;
+		const afterCount = afterSnap.counts.get(label) || 0;
+		const delta = afterCount - beforeCount;
+		deltas[label] = delta;
+		if (delta > 0 && !retainerChain) {
+			const beforeIds = beforeSummary.idsByLabel.get(label);
+			const newIdx = afterSnap.findNewNodeIdx(label, beforeIds);
+			if (newIdx !== -1) {
+				retainerLabel = label;
+				retainerChain = afterSnap.findStrongRetainerChain(newIdx);
+			}
+		}
+	}
+
+	return { deltas, retainerLabel, retainerChain };
+}
+
+function extractLightweightSummary(snap, watchLabels) {
+	const counts = new Map();
+	const idsByLabel = new Map();
+	for (const label of watchLabels) {
+		counts.set(label, snap.counts.get(label) || 0);
+		const ids = snap.idsByLabel.get(label);
+		idsByLabel.set(label, ids ? new Set(ids) : new Set());
+	}
+	return { counts, idsByLabel };
+}
+
+/**
+ * Execute CDP V8 Heap Snapshot audit covering negative controls, Class A
+ * unconditional leaks, and Class B 3-mode (offline / suspended / running-live) checks.
+ */
+async function runHeapAuditInChrome(scenarioFilter) {
+	const auditSpecs = [
+		// Negative controls (MUST retain +0 objects!)
+		{
+			id: "neg_control_gain_dispose",
+			mode: "offline",
+			probe: "neg-ctrl",
+			watch: ["Tone:Gain", "GainNode", "Tone:Param"],
+			expectZero: true,
+		},
+		{
+			id: "neg_control_gain_dispose",
+			mode: "live_running",
+			probe: "neg-ctrl",
+			watch: ["Tone:Gain", "GainNode", "Tone:Param"],
+			expectZero: true,
+		},
+		// SAC calibration: raw ctx.createConstantSource() start+stop+disconnect across 3 modes
+		...["offline_unrendered", "offline_rendered", "live_running_300ms"].map(
+			(mode) => ({
+				id: "sac_constant_source_calibration",
+				mode,
+				probe: "sac-cal",
+				watch: ["ConstantSourceNode", "GainNode"],
+				expectZero: false,
+			})
+		),
+		// Class A: Unconditional leaks
+		{
+			id: "solo_dispose_mute_and_map_leak",
+			mode: "disposed_ctxs",
+			probe: "H-28",
+			watch: ["Tone:OfflineContext", "OfflineAudioContext", "Tone:Solo"],
+			expectZero: false,
+		},
+		{
+			id: "channel_buses_cross_context",
+			mode: "disposed_ctxs",
+			probe: "H-27",
+			watch: [
+				"Tone:OfflineContext",
+				"OfflineAudioContext",
+				"Tone:Gain",
+				"Tone:Channel",
+			],
+			expectZero: false,
+		},
+		{
+			id: "filter_rolloff_switching",
+			mode: "mid_live_filter",
+			probe: "H-19",
+			watch: ["Tone:BiquadFilter", "BiquadFilterNode"],
+			expectZero: false,
+		},
+		{
+			id: "filter_rolloff_switching",
+			mode: "post_dispose",
+			probe: "H-19",
+			watch: ["Tone:BiquadFilter", "BiquadFilterNode", "Tone:Filter"],
+			expectZero: false,
+		},
+		{
+			id: "meter_ctor_analyser_leak",
+			mode: "live_running",
+			probe: "H-29",
+			watch: [
+				"Tone:Meter",
+				"Tone:Analyser",
+				"AnalyserNode",
+				"ChannelSplitterNode",
+			],
+			expectZero: false,
+		},
+		{
+			id: "offline_context_dispose_transport",
+			mode: "disposed_ctxs",
+			probe: "H-11c",
+			watch: [
+				"Tone:OfflineContext",
+				"Tone:Transport",
+				"Tone:Destination",
+				"OfflineAudioContext",
+			],
+			expectZero: false,
+		},
+		// Class B: 3-mode empirical truth matrix (offline_unrendered vs live_suspended vs live_running_300ms)
+		{
+			id: "signal_lifecycle_soak",
+			mode: "offline_rendered",
+			probe: "H-10",
+			watch: [
+				"Tone:Signal",
+				"Tone:ToneConstantSource",
+				"ConstantSourceNode",
+				"GainNode",
+			],
+			expectZero: false,
+		},
+		...["offline_unrendered", "live_suspended", "live_running_300ms"].flatMap(
+			(mode) => [
+				{
+					id: "signal_lifecycle_soak",
+					mode,
+					probe: "H-10",
+					watch: [
+						"Tone:Signal",
+						"Tone:ToneConstantSource",
+						"ConstantSourceNode",
+						"GainNode",
+					],
+					expectZero: false,
+				},
+				{
+					id: "synth_monosynth_fmsynth_soak",
+					mode,
+					probe: "H-10",
+					watch: [
+						"Tone:Synth",
+						"Tone:MonoSynth",
+						"Tone:FMSynth",
+						"Tone:ToneConstantSource",
+						"ConstantSourceNode",
+					],
+					expectZero: false,
+				},
+				{
+					id: "polysynth_future_dispose",
+					mode,
+					probe: "H-09",
+					watch: ["Tone:PolySynth", "Tone:Synth", "Tone:ToneConstantSource"],
+					expectZero: false,
+				},
+				{
+					id: "synced_signal_ctor_leak",
+					mode,
+					probe: "H-05",
+					watch: [
+						"Tone:SyncedSignal",
+						"Tone:ToneConstantSource",
+						"ConstantSourceNode",
+					],
+					expectZero: false,
+				},
+				{
+					id: "sampler_active_sources_dispose",
+					mode,
+					probe: "H-21",
+					watch: [
+						"Tone:Sampler",
+						"Tone:ToneBufferSource",
+						"AudioBufferSourceNode",
+					],
+					expectZero: false,
+				},
+			]
+		),
+	];
+
+	const selected = scenarioFilter
+		? auditSpecs.filter((s) => s.id === scenarioFilter)
+		: auditSpecs;
+	if (selected.length === 0) {
+		throw new Error(
+			`No heap-audit scenario matched --scenario "${scenarioFilter}"`
+		);
+	}
+
+	return await withBrowserPage({}, async ({ page }) => {
+		const cdpClient = await page.createCDPSession();
+		try {
+			await cdpClient.send("HeapProfiler.enable");
+			await cdpClient.send("Performance.enable");
+			await installPageTrackers(page);
+			await warmupTonePage(page);
+
+			const toneVersion = await page.evaluate(
+				() => window.Tone.version || "unknown"
+			);
+
+			const results = [];
+			for (const spec of selected) {
+				const tStart = performance.now();
+
+				// Step 1: Prepare persistent host context (if scenario tests nodes inside a live/offline app context)
+				await page.evaluate(
+					async ({ id, mode }) => {
+						const Tone = window.Tone;
+						window.__labTrackers.reset();
+						window.__labAuditPrev = Tone.getContext();
+						window.__labAuditCtx = null;
+						window.__labAuditObj = null;
+						window.__labAuditBuf = null;
+
+						if (mode === "disposed_ctxs") {
+							return;
+						}
+
+						let ctx;
+						if (
+							mode === "offline" ||
+							mode === "offline_unrendered" ||
+							mode === "offline_rendered"
+						) {
+							ctx = new Tone.OfflineContext(
+								1,
+								mode === "offline_rendered" ? 0.1 : 2.0,
+								mode === "offline_rendered" ? 8000 : 44100
+							);
+						} else if (mode === "live_suspended") {
+							ctx = new Tone.Context({ clockSource: "timeout" });
+							await ctx.rawContext.suspend();
+						} else {
+							// live_running, live_running_300ms, mid_live_filter, post_dispose
+							ctx = new Tone.Context({ clockSource: "timeout" });
+							await ctx.resume();
+						}
+						Tone.setContext(ctx);
+						void ctx.destination;
+						if (id === "synced_signal_ctor_leak") {
+							void ctx.transport;
+						}
+						if (id === "sampler_active_sources_dispose") {
+							const raw = ctx.rawContext.createBuffer(
+								1,
+								Math.floor(ctx.sampleRate * 2.0),
+								ctx.sampleRate
+							);
+							raw.getChannelData(0).fill(0.25);
+							window.__labAuditBuf = new Tone.ToneAudioBuffer(raw);
+						}
+						if (
+							id === "filter_rolloff_switching" &&
+							mode === "mid_live_filter"
+						) {
+							window.__labAuditObj = new Tone.Filter(
+								1000,
+								"lowpass",
+								-12
+							).toDestination();
+						}
+						window.__labAuditCtx = ctx;
+						window.__labTrackers.reset();
+					},
+					{ id: spec.id, mode: spec.mode }
+				);
+
+				// Step 2: Capture BEFORE V8 Heap Snapshot (release raw JSON immediately)
+				const heapBefore = await measureHeap(cdpClient);
+				const rawBefore = await captureV8HeapSnapshot(cdpClient);
+				const parsedBefore = parseV8HeapSnapshot(rawBefore);
+				const beforeSummary = extractLightweightSummary(
+					parsedBefore,
+					spec.watch
+				);
+
+				// Step 3: Execute the scenario workload
+				const meta = await page.evaluate(
+					async ({ id, mode }) => {
+						const Tone = window.Tone;
+						const ctx = window.__labAuditCtx;
+						const getTimeouts = (c) =>
+							c && c._timeoutMap instanceof Map ? c._timeoutMap.size : 0;
+						const t0 = getTimeouts(ctx);
+
+						if (id === "neg_control_gain_dispose") {
+							for (let i = 0; i < 200; i++) {
+								const g = new Tone.Gain(0.5).toDestination();
+								g.gain.setValueAtTime(0.8, ctx.now() + 0.05);
+								g.dispose();
+							}
+							if (mode === "live_running") {
+								await new Promise((r) => setTimeout(r, 50));
+							}
+						} else if (id === "sac_constant_source_calibration") {
+							for (let i = 0; i < 100; i++) {
+								const cs = ctx.createConstantSource();
+								cs.start(0);
+								cs.stop(0);
+								cs.disconnect();
+							}
+							if (mode === "offline_rendered") {
+								const buf = await ctx.render(false);
+								buf.dispose();
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						} else if (id === "solo_dispose_mute_and_map_leak") {
+							const prev = Tone.getContext();
+							for (let i = 0; i < 20; i++) {
+								const c = new Tone.OfflineContext(1, 0.02, 8000);
+								Tone.setContext(c);
+								const a = new Tone.Solo().toDestination();
+								const b = new Tone.Solo().toDestination();
+								a.solo = true;
+								a.dispose();
+								b.dispose();
+								await c.close();
+								c.dispose();
+							}
+							Tone.setContext(prev);
+						} else if (id === "channel_buses_cross_context") {
+							const prev = Tone.getContext();
+							const bus = "__lab_audit_fx_bus";
+							for (let i = 0; i < 5; i++) {
+								const c = new Tone.OfflineContext(1, 0.02, 8000);
+								Tone.setContext(c);
+								const ch = new Tone.Channel().toDestination();
+								try {
+									const knob = ch.send(bus);
+									knob.dispose();
+								} catch {
+									// Expected cross-context InvalidAccessError on i >= 1
+								}
+								ch.dispose();
+								await c.close();
+								c.dispose();
+							}
+							Tone.setContext(prev);
+						} else if (id === "filter_rolloff_switching") {
+							const rolloffs = [-12, -24, -48, -96];
+							if (mode === "mid_live_filter") {
+								const filter = window.__labAuditObj;
+								for (let i = 0; i < 100; i++) {
+									filter.rolloff = rolloffs[i % rolloffs.length];
+								}
+							} else {
+								const filter = new Tone.Filter(
+									1000,
+									"lowpass",
+									-12
+								).toDestination();
+								for (let i = 0; i < 100; i++) {
+									filter.rolloff = rolloffs[i % rolloffs.length];
+								}
+								filter.dispose();
+								await new Promise((r) => setTimeout(r, 250));
+							}
+						} else if (id === "meter_ctor_analyser_leak") {
+							for (let i = 0; i < 25; i++) {
+								const m = new Tone.Meter().toDestination();
+								m.dispose();
+							}
+							for (let i = 0; i < 25; i++) {
+								const m = new Tone.Meter({ channelCount: 2 }).toDestination();
+								m.dispose();
+							}
+							await new Promise((r) => setTimeout(r, 100));
+						} else if (id === "offline_context_dispose_transport") {
+							for (let i = 0; i < 20; i++) {
+								const c = new Tone.OfflineContext(1, 0.05, 8000);
+								void c.transport;
+								void c.destination;
+								c.dispose();
+							}
+						} else if (id === "signal_lifecycle_soak") {
+							for (let i = 0; i < 100; i++) {
+								const sig = new Tone.Signal(440).toDestination();
+								sig.setValueAtTime(880, ctx.now() + 0.05);
+								sig.dispose();
+							}
+							if (mode === "offline_rendered") {
+								const buf = await ctx.render(false);
+								buf.dispose();
+							} else if (mode === "live_suspended") {
+								await new Promise((r) => setTimeout(r, 100));
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						} else if (id === "synth_monosynth_fmsynth_soak") {
+							for (let i = 0; i < 30; i++) {
+								const s = new Tone.Synth().toDestination();
+								s.triggerAttackRelease("C4", 0.05, ctx.now());
+								s.dispose();
+								const m = new Tone.MonoSynth().toDestination();
+								m.triggerAttackRelease("A3", 0.05, ctx.now());
+								m.dispose();
+								const f = new Tone.FMSynth().toDestination();
+								f.triggerAttackRelease("E4", 0.05, ctx.now());
+								f.dispose();
+							}
+							if (mode === "live_suspended") {
+								await new Promise((r) => setTimeout(r, 100));
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						} else if (id === "polysynth_future_dispose") {
+							for (let i = 0; i < 30; i++) {
+								const poly = new Tone.PolySynth(Tone.Synth).toDestination();
+								// Schedule 5s in the future so pending timeout is still active at 300ms
+								poly.triggerAttackRelease(
+									["C4", "E4", "G4"],
+									0.2,
+									ctx.now() + 5.0
+								);
+								poly.releaseAll(ctx.now() + 5.1);
+								poly.dispose();
+							}
+							if (mode === "live_suspended") {
+								await new Promise((r) => setTimeout(r, 100));
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						} else if (id === "synced_signal_ctor_leak") {
+							for (let i = 0; i < 50; i++) {
+								const sig = new Tone.SyncedSignal(0).toDestination();
+								sig.linearRampToValueAtTime(1, 0.5);
+								sig.dispose();
+							}
+							if (mode === "live_suspended") {
+								await new Promise((r) => setTimeout(r, 100));
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						} else if (id === "sampler_active_sources_dispose") {
+							const buf = window.__labAuditBuf;
+							for (let i = 0; i < 30; i++) {
+								const sampler = new Tone.Sampler({
+									urls: { C4: buf },
+								}).toDestination();
+								sampler.triggerAttackRelease(
+									["C4", "E4", "G4", "B4"],
+									5.0,
+									ctx.currentTime
+								);
+								sampler.dispose();
+							}
+							if (mode === "live_suspended") {
+								await new Promise((r) => setTimeout(r, 100));
+							} else if (mode === "live_running_300ms") {
+								await new Promise((r) => setTimeout(r, 300));
+							}
+						}
+
+						const timeouts = getTimeouts(ctx) - t0;
+						const edges = window.__labTrackers.snapshot().nativeEdges;
+						window.__labTrackers.reset();
+						return { timeouts, edges };
+					},
+					{ id: spec.id, mode: spec.mode }
+				);
+
+				// Step 4: Capture AFTER V8 Heap Snapshot & compute exact retained deltas + strong GC retainer chain
+				const heapAfter = await measureHeap(cdpClient);
+				const rawAfter = await captureV8HeapSnapshot(cdpClient);
+				const parsedAfter = parseV8HeapSnapshot(rawAfter);
+				const diff = summarizeSnapshotDiff(
+					beforeSummary,
+					parsedAfter,
+					spec.watch
+				);
+
+				// Step 5: Tear down host context cleanly before next audit spec
+				await page.evaluate(async () => {
+					const Tone = window.Tone;
+					if (window.__labAuditObj && !window.__labAuditObj.disposed) {
+						window.__labAuditObj.dispose();
+					}
+					if (window.__labAuditBuf) {
+						window.__labAuditBuf.dispose();
+					}
+					if (window.__labAuditCtx) {
+						await window.__labAuditCtx.close();
+						window.__labAuditCtx.dispose();
+					}
+					if (window.__labAuditPrev) {
+						Tone.setContext(window.__labAuditPrev);
+					}
+					delete window.__labAuditObj;
+					delete window.__labAuditBuf;
+					delete window.__labAuditCtx;
+					delete window.__labAuditPrev;
+					window.__labTrackers.reset();
+				});
+
+				const wallMs = performance.now() - tStart;
+				const heapDeltaKB = heapAfter.jsHeapKB - heapBefore.jsHeapKB;
+				const totalRetained = Object.values(diff.deltas).reduce(
+					(acc, v) => acc + Math.max(0, v),
+					0
+				);
+				const passed = spec.expectZero ? totalRetained === 0 : null;
+
+				results.push({
+					id: spec.id,
+					mode: spec.mode,
+					probe: spec.probe,
+					wallMs,
+					heapDeltaKB,
+					timeouts: meta.timeouts,
+					edges: meta.edges,
+					deltas: diff.deltas,
+					retainerLabel: diff.retainerLabel,
+					retainerChain: diff.retainerChain,
+					passed,
+				});
+			}
+
+			return { toneVersion, audit: results };
+		} finally {
+			try {
+				await cdpClient.detach();
+			} catch {
+				// Ignore detach errors during teardown
+			}
+		}
+	});
 }
 
 async function runAllInChrome(scenarioFilter) {
@@ -1241,25 +2319,7 @@ async function runAllInChrome(scenarioFilter) {
 			await cdpClient.send("HeapProfiler.enable");
 			await cdpClient.send("Performance.enable");
 			await installPageTrackers(page);
-
-			// Warm up Tone & AudioContext JIT paths so first scenario heap delta is clean
-			await page.evaluate(async () => {
-				const Tone = window.Tone;
-				const prev = Tone.getContext();
-				const warm = new Tone.OfflineContext(1, 0.05, 8000);
-				Tone.setContext(warm);
-				try {
-					const s = new Tone.Synth().toDestination();
-					s.triggerAttackRelease("C4", 0.01, 0);
-					const warmBuf = await warm.render(false);
-					warmBuf.dispose();
-					s.dispose();
-				} finally {
-					warm.dispose();
-					Tone.setContext(prev);
-				}
-				window.__labTrackers.reset();
-			});
+			await warmupTonePage(page);
 
 			const toneVersion = await page.evaluate(
 				() => window.Tone.version || "unknown"
@@ -1284,6 +2344,79 @@ async function runAllInChrome(scenarioFilter) {
 async function main() {
 	const args = parseArgs(process.argv.slice(2));
 	const t0 = performance.now();
+
+	if (args.heapAudit) {
+		const report = await runHeapAuditInChrome(args.scenarioFilter);
+		const totalWallMs = performance.now() - t0;
+
+		const header = [
+			padRight("Scenario", 32),
+			padRight("Mode", 18),
+			padRight("Probe", 8),
+			padLeft("TOut", 5),
+			padLeft("Edges", 6),
+			padLeft("Heap(KB)", 9),
+			"V8 Heap Snapshot Retained Object Deltas (after 2x GC)",
+		].join(" | ");
+
+		console.log(
+			`Tone.js CDP V8 Heap Snapshot Audit (Tone v${report.toneVersion}, wall=${totalWallMs.toFixed(0)}ms)`
+		);
+		console.log("-".repeat(header.length + 28));
+		console.log(header);
+		console.log("-".repeat(header.length + 28));
+
+		let negCtrlFailed = 0;
+		for (const r of report.audit) {
+			if (r.passed === false) {
+				negCtrlFailed++;
+			}
+			const deltaStr = Object.entries(r.deltas)
+				.map(([k, v]) => `${k}:${formatSigned(v)}`)
+				.join(", ");
+			console.log(
+				[
+					padRight(r.id, 32),
+					padRight(r.mode, 18),
+					padRight(r.probe, 8),
+					padLeft(formatSigned(r.timeouts), 5),
+					padLeft(formatSigned(r.edges), 6),
+					padLeft(formatHeapDelta(r.heapDeltaKB), 9),
+					deltaStr,
+				].join(" | ")
+			);
+			if (r.retainerChain) {
+				console.log(`    Retainer (${r.retainerLabel}): ${r.retainerChain}`);
+			}
+		}
+		console.log("-".repeat(header.length + 28));
+		console.log(
+			`Audit complete: ${report.audit.length} snapshot pairs (negative control failures: ${negCtrlFailed}, total wall: ${totalWallMs.toFixed(0)} ms)`
+		);
+
+		if (args.jsonPath) {
+			const payload = {
+				recordedAt: new Date().toISOString(),
+				toneVersion: report.toneVersion,
+				totalWallMs,
+				negCtrlFailed,
+				audit: report.audit,
+			};
+			await mkdir(dirname(args.jsonPath), { recursive: true });
+			await writeFile(
+				args.jsonPath,
+				`${JSON.stringify(payload, null, "\t")}\n`,
+				"utf-8"
+			);
+			console.log(`Wrote JSON heap audit report to ${args.jsonPath}`);
+		}
+
+		if (negCtrlFailed > 0) {
+			process.exitCode = 1;
+		}
+		return;
+	}
+
 	const report = await runAllInChrome(args.scenarioFilter);
 	const totalWallMs = performance.now() - t0;
 
