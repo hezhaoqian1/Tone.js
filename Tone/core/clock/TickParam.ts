@@ -2,7 +2,6 @@ import { AutomationEvent, Param, ParamOptions } from "../context/Param.js";
 import { Seconds, Ticks, Time, UnitMap, UnitName } from "../type/Units.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { Timeline } from "../util/Timeline.js";
-import { isUndef } from "../util/TypeCheck.js";
 
 type TickAutomationEvent = AutomationEvent & {
 	ticks: number;
@@ -103,46 +102,48 @@ export class TickParam<
 
 	setValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		const computedTime = this.toSeconds(time);
-		super.setValueAtTime(value, time);
-		const event = this._events.get(computedTime) as TickAutomationEvent;
-		const previousEvent = this._events.previousEvent(event);
-		const ticksUntilTime = this._getTicksUntilEvent(
-			previousEvent,
-			computedTime
-		);
-		event.ticks = Math.max(ticksUntilTime, 0);
+		super.setValueAtTime(value, computedTime);
+		this._recomputeTicksFrom(computedTime);
 		return this;
 	}
 
 	linearRampToValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		const computedTime = this.toSeconds(time);
-		super.linearRampToValueAtTime(value, time);
-		const event = this._events.get(computedTime) as TickAutomationEvent;
-		const previousEvent = this._events.previousEvent(event);
-		const ticksUntilTime = this._getTicksUntilEvent(
-			previousEvent,
-			computedTime
-		);
-		event.ticks = Math.max(ticksUntilTime, 0);
+		super.linearRampToValueAtTime(value, computedTime);
+		this._recomputeTicksFrom(computedTime);
+		return this;
+	}
+
+	cancelAndHoldAtTime(time: Time): this {
+		const computedTime = this.toSeconds(time);
+		super.cancelAndHoldAtTime(computedTime);
+		this._recomputeTicksFrom(computedTime);
 		return this;
 	}
 
 	exponentialRampToValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		// approximate it with multiple linear ramps
-		time = this.toSeconds(time);
+		const computedTime = this.toSeconds(time);
 		const computedVal = this._fromType(value);
 
 		// start from previously scheduled value
-		const prevEvent = this._events.get(time) as TickAutomationEvent;
+		const prevEvent = this._events.get(computedTime) as
+			| TickAutomationEvent
+			| null;
+		if (!prevEvent || computedTime <= prevEvent.time) {
+			return this.setValueAtTime(value, computedTime);
+		}
 		// approx 10 segments per second
-		const segments = Math.round(Math.max((time - prevEvent.time) * 10, 1));
-		const segmentDur = (time - prevEvent.time) / segments;
+		const segments = Math.round(
+			Math.max((computedTime - prevEvent.time) * 10, 1)
+		);
+		const segmentDur = (computedTime - prevEvent.time) / segments;
 		for (let i = 0; i <= segments; i++) {
 			const segTime = segmentDur * i + prevEvent.time;
 			const rampVal = this._exponentialInterpolate(
 				prevEvent.time,
 				prevEvent.value,
-				time,
+				computedTime,
 				computedVal,
 				segTime
 			);
@@ -152,38 +153,29 @@ export class TickParam<
 	}
 
 	/**
-	 * Returns the tick value at the time. Takes into account
-	 * any automation curves scheduled on the signal.
-	 * @param  event The time to get the tick count at
-	 * @return The number of ticks which have elapsed at the time given any automations.
+	 * Recompute cumulative tick counts for all events from the given time forward.
 	 */
-	private _getTicksUntilEvent(
-		event: TickAutomationEvent | null,
-		time: number
-	): Ticks {
-		if (event === null) {
-			event = {
-				ticks: 0,
-				time: 0,
-				type: "setValueAtTime",
-				value: 0,
-			};
-		} else if (isUndef(event.ticks)) {
-			const previousEvent = this._events.previousEvent(event);
-			event.ticks = this._getTicksUntilEvent(previousEvent, event.time);
-		}
-		const val0 = this._fromType(this.getValueAtTime(event.time));
-		let val1 = this._fromType(this.getValueAtTime(time));
-		// if it's right on the line, take the previous value
-		const onTheLineEvent = this._events.get(time);
-		if (
-			onTheLineEvent &&
-			onTheLineEvent.time === time &&
-			onTheLineEvent.type === "setValueAtTime"
-		) {
-			val1 = this._fromType(this.getValueAtTime(time - this.sampleTime));
-		}
-		return 0.5 * (time - event.time) * (val0 + val1) + event.ticks;
+	private _recomputeTicksFrom(time: Seconds): void {
+		let prev: TickAutomationEvent | null = null;
+		let initialized = false;
+		this._events.forEachFrom(time, (event) => {
+			if (!initialized) {
+				prev = this._events.previousEvent(event);
+				initialized = true;
+			}
+			if (prev === null) {
+				event.ticks = Math.max(event.time, 0) * this._initialValue;
+			} else {
+				const dt = Math.max(event.time - prev.time, 0);
+				if (event.type === "linearRampToValueAtTime") {
+					event.ticks =
+						prev.ticks + 0.5 * dt * (prev.value + event.value);
+				} else {
+					event.ticks = prev.ticks + dt * prev.value;
+				}
+			}
+			prev = event;
+		});
 	}
 
 	/**
@@ -194,8 +186,37 @@ export class TickParam<
 	 */
 	getTicksAtTime(time: Time): Ticks {
 		const computedTime = this.toSeconds(time);
-		const event = this._events.get(computedTime);
-		return Math.max(this._getTicksUntilEvent(event, computedTime), 0);
+		let next = this._events.getAfter(computedTime);
+		let event = this._events.get(computedTime);
+		while (event && event.time > computedTime) {
+			next = event;
+			event = this._events.previousEvent(event);
+		}
+		if (event === null) {
+			return Math.max(computedTime, 0) * this._initialValue;
+		}
+		const dt = Math.max(computedTime - event.time, 0);
+		if (dt === 0) {
+			return Math.max(event.ticks, 0);
+		}
+		if (
+			next &&
+			next.type === "linearRampToValueAtTime" &&
+			next.time > event.time
+		) {
+			const val1 = this._linearInterpolate(
+				event.time,
+				event.value,
+				next.time,
+				next.value,
+				computedTime
+			);
+			return Math.max(
+				event.ticks + 0.5 * dt * (event.value + val1),
+				0
+			);
+		}
+		return Math.max(event.ticks + dt * event.value, 0);
 	}
 
 	/**
@@ -206,7 +227,7 @@ export class TickParam<
 	 */
 	getDurationOfTicks(ticks: Ticks, time: Time): Seconds {
 		const computedTime = this.toSeconds(time);
-		const currentTick = this.getTicksAtTime(time);
+		const currentTick = this.getTicksAtTime(computedTime);
 		return this.getTimeOfTick(currentTick + ticks) - computedTime;
 	}
 
@@ -215,25 +236,32 @@ export class TickParam<
 	 * @return The time that the tick occurs.
 	 */
 	getTimeOfTick(tick: Ticks): Seconds {
-		const before = this._events.get(tick, "ticks");
-		const after = this._events.getAfter(tick, "ticks");
+		let after = this._events.getAfter(tick, "ticks");
+		let before = this._events.get(tick, "ticks");
+		while (before && before.ticks > tick) {
+			after = before;
+			before = this._events.previousEvent(before);
+		}
 		if (before?.ticks === tick) {
 			return before.time;
 		} else if (
 			before &&
 			after &&
 			after.type === "linearRampToValueAtTime" &&
+			after.time > before.time &&
 			before.value !== after.value
 		) {
-			const val0 = this._fromType(this.getValueAtTime(before.time));
-			const val1 = this._fromType(this.getValueAtTime(after.time));
+			const val0 = before.value;
+			const val1 = after.value;
 			const delta = (val1 - val0) / (after.time - before.time);
 			const k = Math.sqrt(
-				Math.pow(val0, 2) - 2 * delta * (before.ticks - tick)
+				Math.max(val0 * val0 + 2 * delta * (tick - before.ticks), 0)
 			);
-			const sol1 = (-val0 + k) / delta;
-			const sol2 = (-val0 - k) / delta;
-			return (sol1 > 0 ? sol1 : sol2) + before.time;
+			const denom = val0 + k;
+			return (
+				(denom === 0 ? 0 : (2 * (tick - before.ticks)) / denom) +
+				before.time
+			);
 		} else if (before) {
 			if (before.value === 0) {
 				return Infinity;
