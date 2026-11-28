@@ -288,7 +288,7 @@ export async function withBrowserPage(
 		});
 
 		const url = `${httpServer.origin}${htmlPath}`;
-		await page.goto(url, { waitUntil: "networkidle0" });
+		await page.goto(url, { waitUntil: "load" });
 		await page.waitForFunction(() => typeof window.Tone !== "undefined", {
 			timeout: 15000,
 		});
