@@ -88,8 +88,11 @@ export class OfflineContext extends Context {
 			// so that any nodes created inside tick callbacks use this context
 			const previousContext = getContext();
 			setContext(this);
-			this.emit("tick");
-			setContext(previousContext);
+			try {
+				this.emit("tick");
+			} finally {
+				setContext(previousContext);
+			}
 
 			// increment the clock in block-sized chunks
 			this._currentTime += 128 / this.sampleRate;

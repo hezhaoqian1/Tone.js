@@ -30,6 +30,93 @@ describe("Context", () => {
 		context.dispose();
 	});
 
+	it("synchronously disposes attached submodules on dispose() and resolves close() cleanly", async () => {
+		const ac = createAudioContext();
+		const context = new Context(ac);
+		const ctxDest = context.destination;
+		const ctxDraw = context.draw;
+		const ctxTransport = context.transport;
+		const ctxListener = context.listener;
+		expect(ctxDest.disposed).to.be.false;
+		expect(ctxDraw.disposed).to.be.false;
+		expect(ctxTransport.disposed).to.be.false;
+		expect(ctxListener.disposed).to.be.false;
+		context.dispose();
+		expect(context.disposed).to.be.true;
+		expect(ctxDest.disposed).to.be.true;
+		expect(ctxDraw.disposed).to.be.true;
+		expect(ctxTransport.disposed).to.be.true;
+		expect(ctxListener.disposed).to.be.true;
+		await context.close();
+	});
+
+	it("disposes submodules and avoids unhandled rejections if rawContext.close() rejects on dispose()", async () => {
+		const ac = createAudioContext();
+		const origClose = ac.close.bind(ac);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (event: PromiseRejectionEvent) => {
+			unhandled.push(event.reason);
+		};
+		window.addEventListener("unhandledrejection", onUnhandled);
+		try {
+			ac.close = () => Promise.reject(new Error("close boom"));
+			const context = new Context(ac);
+			const ctxDest = context.destination;
+			const ctxDraw = context.draw;
+			const ctxTransport = context.transport;
+			const ctxListener = context.listener;
+
+			context.dispose();
+			expect(ctxDest.disposed).to.be.true;
+			expect(ctxDraw.disposed).to.be.true;
+			expect(ctxTransport.disposed).to.be.true;
+			expect(ctxListener.disposed).to.be.true;
+
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			expect(unhandled.length).to.equal(0);
+			await context.close();
+		} finally {
+			window.removeEventListener("unhandledrejection", onUnhandled);
+			ac.close = origClose;
+			if (ac.state !== "closed") {
+				await origClose();
+			}
+		}
+	});
+
+	it("disposes submodules in close() finally even when rawContext.close() rejects", async () => {
+		const ac = createAudioContext();
+		const origClose = ac.close.bind(ac);
+		let context: Context | undefined;
+		try {
+			ac.close = () => Promise.reject(new Error("close failure"));
+			context = new Context(ac);
+			const ctxDest = context.destination;
+			const ctxDraw = context.draw;
+			const ctxTransport = context.transport;
+			const ctxListener = context.listener;
+
+			let caughtError: unknown;
+			try {
+				await context.close();
+			} catch (err) {
+				caughtError = err;
+			}
+			expect(caughtError).to.be.instanceOf(Error);
+			expect((caughtError as Error).message).to.equal("close failure");
+			expect(ctxDest.disposed).to.be.true;
+			expect(ctxDraw.disposed).to.be.true;
+			expect(ctxTransport.disposed).to.be.true;
+			expect(ctxListener.disposed).to.be.true;
+		} finally {
+			ac.close = origClose;
+			context?.dispose();
+			if (ac.state !== "closed") {
+				await origClose();
+			}
+		}
+	});
+
 	context("AudioContext", () => {
 		it("extends the AudioContext methods", () => {
 			const ctx = new Context(createAudioContext());

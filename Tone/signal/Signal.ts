@@ -111,9 +111,14 @@ export class Signal<TypeName extends UnitName = "number">
 	}
 	/** @inheritdoc */
 	dispose(): this {
+		clearConnectedSignals(this);
 		super.dispose();
-		this._param.dispose();
-		this._constantSource.dispose();
+		if (!this._param.disposed) {
+			this._param.dispose();
+		}
+		if (!this._constantSource.disposed) {
+			this._constantSource.dispose();
+		}
 		return this;
 	}
 
@@ -259,21 +264,58 @@ export class Signal<TypeName extends UnitName = "number">
 	}
 }
 
+interface SignalConnection {
+	destination: Param | AudioParam | Signal;
+	outputNum: number;
+	inputNum: number;
+	/**
+	 * The value before overriding
+	 */
+	previousValue: number;
+}
+
 /**
  * Keep track of connected signals so they can be disconnected and restored to their previous value
  */
-const connectedSignals = new WeakMap<
-	OutputNode,
-	Array<{
-		destination: Param | AudioParam | Signal;
-		outputNum: number;
-		inputNum: number;
-		/**
-		 * The value before overriding
-		 */
-		previousValue: number;
-	}>
->();
+const connectedSignals = new WeakMap<OutputNode, SignalConnection[]>();
+
+/**
+ * Restore the overridden state and previous value of a tracked signal connection.
+ */
+function restoreSignalConnection(connection: SignalConnection): void {
+	const { destination, previousValue } = connection;
+	if (destination instanceof Signal || destination instanceof Param) {
+		if (!destination.disposed) {
+			destination.overridden = false;
+			try {
+				destination.cancelScheduledValues(0);
+				destination.setValueAtTime(previousValue, 0);
+			} catch {
+				// ignore if destination context is closed or disposed
+			}
+		}
+	} else if (isAudioParam(destination)) {
+		try {
+			destination.cancelScheduledValues(0);
+			destination.setValueAtTime(previousValue, 0);
+		} catch {
+			// ignore if destination AudioParam is on a closed or invalid context
+		}
+	}
+}
+
+/**
+ * Clear all tracked connections from a signal and restore any overridden destinations.
+ */
+function clearConnectedSignals(signal: OutputNode): void {
+	const connections = connectedSignals.get(signal);
+	if (connections) {
+		connectedSignals.delete(signal);
+		for (let i = connections.length - 1; i >= 0; i--) {
+			restoreSignalConnection(connections[i]);
+		}
+	}
+}
 
 /**
  * When connecting from a signal, it's necessary to zero out the node destination
@@ -356,26 +398,19 @@ export function disconnectSignal(
 				throw new Error("Not connected to destination node");
 			}
 
-			// restore the value
-			connections.forEach((connection) => {
-				if (
-					connection.destination instanceof Signal ||
-					connection.destination instanceof Param
-				) {
-					connection.destination.overridden = false;
-				}
-				connection.destination.setValueAtTime(
-					connection.previousValue,
-					0
-				);
-			});
+			// restore the value in reverse order so duplicate connections restore the initial value
+			for (let i = connections.length - 1; i >= 0; i--) {
+				restoreSignalConnection(connections[i]);
+			}
 			// remove the connection from the stored array
-			connectedSignals.set(
-				signal,
-				connectedSignals
-					.get(signal)!
-					.filter((conn) => !connections.includes(conn))
-			);
+			const remaining = connectedSignals
+				.get(signal)!
+				.filter((conn) => !connections.includes(conn));
+			if (remaining.length === 0) {
+				connectedSignals.delete(signal);
+			} else {
+				connectedSignals.set(signal, remaining);
+			}
 		}
 	}
 	disconnect(signal, destination, outputNum, inputNum);

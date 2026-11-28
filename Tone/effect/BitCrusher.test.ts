@@ -5,6 +5,7 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
 import { FeedbackCombFilter } from "../component/filter/FeedbackCombFilter.js";
+import { Context } from "../core/context/Context.js";
 import { OfflineContext } from "../core/context/OfflineContext.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { BitCrusher } from "./BitCrusher.js";
@@ -261,6 +262,99 @@ describe("BitCrusher", () => {
 			osc?.dispose();
 			first?.dispose();
 			second?.dispose();
+			await ctx.close();
+			ctx.dispose();
+		}
+	});
+
+	it("clears onprocessorerror and posts dispose only once on double dispose", async () => {
+		const ctx = new OfflineContext(1, 0.05, 44100);
+		let crusher: BitCrusher | undefined;
+		try {
+			const createWorkletSpy = sinon.spy(ctx, "createAudioWorkletNode");
+			crusher = new BitCrusher({ context: ctx, bits: 4 }).toDestination();
+			const buffer = await ctx.render(false);
+			buffer.dispose();
+
+			expect(createWorkletSpy.callCount).to.equal(1);
+			const workletNode = createWorkletSpy.firstCall.returnValue;
+			expect(workletNode.onprocessorerror).to.be.a("function");
+			const postMessageSpy = sinon.spy(workletNode.port, "postMessage");
+
+			crusher.dispose();
+			expect(crusher.disposed).to.be.true;
+			expect(workletNode.onprocessorerror).to.equal(null);
+			expect(postMessageSpy.callCount).to.equal(1);
+			expect(postMessageSpy.firstCall.args[0]).to.equal("dispose");
+
+			crusher.dispose();
+			expect(workletNode.onprocessorerror).to.equal(null);
+			expect(postMessageSpy.callCount).to.equal(1);
+		} finally {
+			sinon.restore();
+			crusher?.dispose();
+			await ctx.close();
+			ctx.dispose();
+		}
+	});
+
+	it("causes no unhandled rejection when the context is disposed before worklet loading settles", async () => {
+		const ctx = new Context();
+		const unhandled: unknown[] = [];
+		const onUnhandled = (event: PromiseRejectionEvent) => {
+			unhandled.push(event.reason);
+		};
+		window.addEventListener("unhandledrejection", onUnhandled);
+		let crusher: BitCrusher | undefined;
+		try {
+			let resolveModule!: () => void;
+			const modulePromise = new Promise<void>((resolve) => {
+				resolveModule = resolve;
+			});
+			sinon.stub(ctx, "addAudioWorkletModule").returns(modulePromise);
+			const createWorkletSpy = sinon.spy(ctx, "createAudioWorkletNode");
+
+			crusher = new BitCrusher({ context: ctx, bits: 4 });
+			ctx.dispose();
+			await ctx.close();
+
+			resolveModule();
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			expect(createWorkletSpy.callCount).to.equal(0);
+			expect(unhandled.length).to.equal(0);
+		} finally {
+			window.removeEventListener("unhandledrejection", onUnhandled);
+			sinon.restore();
+			crusher?.dispose();
+			ctx.dispose();
+			await ctx.close();
+		}
+	});
+
+	it("causes no unhandled rejection if createAudioWorkletNode throws when workletPromise resolves", async () => {
+		const ctx = new OfflineContext(1, 0.05, 44100);
+		const unhandled: unknown[] = [];
+		const onUnhandled = (event: PromiseRejectionEvent) => {
+			unhandled.push(event.reason);
+		};
+		window.addEventListener("unhandledrejection", onUnhandled);
+		let crusher: BitCrusher | undefined;
+		try {
+			sinon.stub(ctx, "addAudioWorkletModule").resolves();
+			const createStub = sinon
+				.stub(ctx, "createAudioWorkletNode")
+				.throws(new Error("context closed mid-flight"));
+
+			crusher = new BitCrusher({ context: ctx, bits: 4 });
+			await new Promise((resolve) => setTimeout(resolve, 20));
+
+			expect(createStub.callCount).to.equal(1);
+			expect(unhandled.length).to.equal(0);
+		} finally {
+			window.removeEventListener("unhandledrejection", onUnhandled);
+			sinon.restore();
+			crusher?.dispose();
 			await ctx.close();
 			ctx.dispose();
 		}

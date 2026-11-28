@@ -125,4 +125,25 @@ describe("Offline", () => {
 		expect(getContext()).to.equal(original);
 		expect(offlineCtx.disposed).to.be.true;
 	});
+
+	it("restores original context and disposes OfflineContext when a tick callback throws", async () => {
+		const originalContext = getContext();
+		let offlineCtx!: OfflineContext;
+		let caughtError: unknown;
+		try {
+			await Offline((context) => {
+				offlineCtx = context;
+				context.setTimeout(() => {
+					throw new Error("tick boom");
+				}, 0.01);
+			}, 0.05);
+		} catch (err) {
+			caughtError = err;
+		}
+		expect(caughtError).to.be.instanceOf(Error);
+		expect((caughtError as Error).message).to.equal("tick boom");
+		expect(getContext()).to.equal(originalContext);
+		expect(getContext().disposed).to.be.false;
+		expect(offlineCtx.disposed).to.be.true;
+	});
 });

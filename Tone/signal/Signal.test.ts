@@ -5,6 +5,9 @@ import { ConstantOutput } from "../../test/helper/ConstantOutput.js";
 import { Offline } from "../../test/helper/Offline.js";
 import { SignalConnectAndDisconnect } from "../../test/helper/SignalTests.js";
 import { Gain } from "../core/context/Gain.js";
+import { getContext } from "../core/Global.js";
+import { Oscillator } from "../source/oscillator/Oscillator.js";
+import { ToneOscillatorNode } from "../source/oscillator/ToneOscillatorNode.js";
 import { connectSignal, disconnectSignal, Signal } from "./Signal.js";
 
 describe("Signal", () => {
@@ -718,6 +721,112 @@ describe("Signal", () => {
 				disconnectSignal(sig, output);
 				expect(() => disconnectSignal(sig, output)).to.throw(Error);
 			}, 2);
+		});
+
+		it("restores connected Oscillator.frequency, ToneOscillatorNode.frequency, and Gain.gain on dispose() without prior disconnect()", () => {
+			const osc = new Oscillator(440);
+			const oscNode = new ToneOscillatorNode({ frequency: 440 });
+			const gain = new Gain(0.5);
+			const modFreq = new Signal(880, "frequency").connect(osc.frequency);
+			const modParam = new Signal(880, "frequency").connect(
+				oscNode.frequency
+			);
+			const modGain = new Signal(2).connect(gain.gain);
+
+			expect(osc.frequency.overridden).to.be.true;
+			expect(osc.frequency.value).to.equal(0);
+			expect(oscNode.frequency.overridden).to.be.true;
+			expect(oscNode.frequency.value).to.equal(0);
+			expect(gain.gain.overridden).to.be.true;
+			expect(gain.gain.value).to.equal(0);
+
+			// Attempts to write while overridden should not trap value at 0 after dispose()
+			osc.frequency.value = 123;
+			expect(osc.frequency.value).to.equal(0);
+
+			modFreq.dispose();
+			modParam.dispose();
+			modGain.dispose();
+
+			expect(osc.frequency.overridden).to.be.false;
+			expect(osc.frequency.value).to.be.closeTo(440, 0.01);
+			expect(oscNode.frequency.overridden).to.be.false;
+			expect(oscNode.frequency.value).to.be.closeTo(440, 0.01);
+			expect(gain.gain.overridden).to.be.false;
+			expect(gain.gain.value).to.be.closeTo(0.5, 0.01);
+
+			osc.frequency.value = 500;
+			oscNode.frequency.value = 500;
+			gain.gain.value = 0.75;
+			expect(osc.frequency.value).to.be.closeTo(500, 0.01);
+			expect(oscNode.frequency.value).to.be.closeTo(500, 0.01);
+			expect(gain.gain.value).to.be.closeTo(0.75, 0.01);
+
+			// Double dispose must not throw or overwrite subsequently updated values
+			modFreq.dispose();
+			modParam.dispose();
+			modGain.dispose();
+			expect(osc.frequency.value).to.be.closeTo(500, 0.01);
+			expect(oscNode.frequency.value).to.be.closeTo(500, 0.01);
+			expect(gain.gain.value).to.be.closeTo(0.75, 0.01);
+
+			osc.dispose();
+			oscNode.dispose();
+			gain.dispose();
+		});
+
+		it("restores downstream Signal audio output when modulating Signal is disposed without disconnect()", () => {
+			return ConstantOutput((context) => {
+				const output = new Signal({
+					context,
+					value: 2,
+				}).toDestination();
+				const mod = new Signal({
+					context,
+					value: 5,
+				}).connect(output);
+
+				expect(output.overridden).to.be.true;
+				expect(output.value).to.equal(0);
+
+				mod.dispose();
+				expect(output.overridden).to.be.false;
+				expect(output.value).to.equal(2);
+			}, 2);
+		});
+
+		it("handles already-disposed destinations and native AudioParams cleanly on dispose()", () => {
+			const targetSignal = new Signal(3);
+			const targetGain = new Gain(0.5);
+			const nativeGain = getContext().createGain();
+			nativeGain.gain.value = 0.5;
+			const mod = new Signal(7)
+				.connect(targetSignal)
+				.connect(targetGain.gain)
+				.connect(nativeGain.gain);
+
+			targetSignal.dispose();
+			targetGain.dispose();
+
+			expect(() => mod.dispose()).to.not.throw();
+			expect(() => mod.dispose()).to.not.throw();
+			expect(mod.disposed).to.be.true;
+
+			nativeGain.disconnect();
+		});
+
+		it("restores initial value when connected twice to the same destination and disposed", () => {
+			const target = new Signal(4);
+			const mod = new Signal(9);
+			mod.connect(target);
+			mod.connect(target);
+			expect(target.overridden).to.be.true;
+			expect(target.value).to.equal(0);
+
+			mod.dispose();
+			expect(target.overridden).to.be.false;
+			expect(target.value).to.equal(4);
+			target.dispose();
 		});
 	});
 });

@@ -5,6 +5,7 @@ import { isAudioContext } from "../util/AdvancedTypeCheck.js";
 import { assert } from "../util/Debug.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import type { DrawInstance as Draw } from "../util/Draw.js";
+import { noOp } from "../util/Interface.js";
 import { Timeline } from "../util/Timeline.js";
 import { isDefined } from "../util/TypeCheck.js";
 import {
@@ -531,15 +532,18 @@ export class Context extends BaseContext {
 	 * any AudioNodes created from the context will be silent.
 	 */
 	async close(): Promise<void> {
-		if (
-			isAudioContext(this._context) &&
-			this.state !== "closed" &&
-			!this._closeStarted
-		) {
-			this._closeStarted = true;
-			await this._context.close();
+		try {
+			if (
+				isAudioContext(this._context) &&
+				this.state !== "closed" &&
+				!this._closeStarted
+			) {
+				this._closeStarted = true;
+				await this._context.close();
+			}
+		} finally {
+			this._closeSubmodules();
 		}
-		this._closeSubmodules();
 	}
 
 	/**
@@ -588,7 +592,8 @@ export class Context extends BaseContext {
 			constant.disconnect();
 		});
 		this._constants.clear();
-		this.close();
+		this._closeSubmodules();
+		this.close().catch(noOp);
 		return this;
 	}
 

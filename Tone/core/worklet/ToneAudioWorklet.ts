@@ -17,7 +17,7 @@ export abstract class ToneAudioWorklet<
 	/**
 	 * The processing node
 	 */
-	protected _worklet!: AudioWorkletNode;
+	protected _worklet?: AudioWorkletNode;
 
 	/**
 	 * A dummy gain node to create a dummy audio param from
@@ -100,14 +100,36 @@ export abstract class ToneAudioWorklet<
 
 		workletPromise.then(() => {
 			// create the worklet when it's ready
-			if (!this.disposed) {
-				this._worklet = this.context.createAudioWorkletNode(
-					name,
-					this.workletOptions
-				);
-				this._worklet.onprocessorerror = (e) =>
-					this.onprocessorerror((e as ErrorEvent).message);
-				this.onReady(this._worklet);
+			if (
+				!this.disposed &&
+				!this.context.disposed &&
+				this.context.state !== "closed"
+			) {
+				try {
+					this._worklet = this.context.createAudioWorkletNode(
+						name,
+						this.workletOptions
+					);
+					this._worklet.onprocessorerror = (e) =>
+						this.onprocessorerror((e as ErrorEvent).message);
+					this.onReady(this._worklet);
+				} catch {
+					// ignore if context closed or node was disposed mid-flight
+					if (this._worklet) {
+						this._worklet.onprocessorerror = null;
+						try {
+							this._worklet.port.postMessage("dispose");
+						} catch {
+							// ignore if port cannot accept messages
+						}
+						try {
+							this._worklet.disconnect();
+						} catch {
+							// ignore if already disconnected
+						}
+						this._worklet = undefined;
+					}
+				}
 			}
 		}, noOp);
 	}
@@ -115,10 +137,18 @@ export abstract class ToneAudioWorklet<
 	private static _workletPromises = new WeakMap<BaseContext, Promise<void>>();
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
+		this.onprocessorerror = noOp;
 		this._dummyGain.disconnect();
-		this._worklet?.port.postMessage("dispose");
-		this._worklet?.disconnect();
+		if (this._worklet) {
+			this._worklet.onprocessorerror = null;
+			this._worklet.port.postMessage("dispose");
+			this._worklet.disconnect();
+			this._worklet = undefined;
+		}
 		return this;
 	}
 }

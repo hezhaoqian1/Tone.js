@@ -167,17 +167,16 @@ export class Filter extends ToneAudioNode<FilterOptions> {
 		this.input.disconnect();
 		this._disposeFilters();
 
-		this._filters = new Array(cascadingCount);
 		for (let count = 0; count < cascadingCount; count++) {
 			const filter = new BiquadFilter({
 				context: this.context,
 			});
 			filter.type = this._type;
+			this._filters.push(filter);
 			this.frequency.connect(filter.frequency);
 			this.detune.connect(filter.detune);
 			this.Q.connect(filter.Q);
 			this.gain.connect(filter.gain);
-			this._filters[count] = filter;
 		}
 		this._internalChannels = this._filters;
 		connectSeries(this.input, ...this._internalChannels, this.output);
@@ -212,14 +211,42 @@ export class Filter extends ToneAudioNode<FilterOptions> {
 	 * Disconnect and dispose all internal biquad filters.
 	 */
 	private _disposeFilters(): void {
-		this._filters.forEach((filter) => {
-			this.frequency.disconnect(filter.frequency);
-			this.detune.disconnect(filter.detune);
-			this.Q.disconnect(filter.Q);
-			this.gain.disconnect(filter.gain);
-			filter.dispose();
-		});
+		const filters = this._filters;
 		this._filters = [];
+		this._internalChannels = [];
+		filters.forEach((filter) => {
+			if (!this.frequency.disposed) {
+				try {
+					this.frequency.disconnect(filter.frequency);
+				} catch {
+					// ignore if already disconnected
+				}
+			}
+			if (!this.detune.disposed) {
+				try {
+					this.detune.disconnect(filter.detune);
+				} catch {
+					// ignore if already disconnected
+				}
+			}
+			if (!this.Q.disposed) {
+				try {
+					this.Q.disconnect(filter.Q);
+				} catch {
+					// ignore if already disconnected
+				}
+			}
+			if (!this.gain.disposed) {
+				try {
+					this.gain.disconnect(filter.gain);
+				} catch {
+					// ignore if already disconnected
+				}
+			}
+			if (!filter.disposed) {
+				filter.dispose();
+			}
+		});
 	}
 
 	/**

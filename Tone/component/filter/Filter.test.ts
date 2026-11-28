@@ -1,10 +1,14 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { Gain } from "../../core/context/Gain.js";
+import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
+import { Merge } from "../channel/Merge.js";
+import { BiquadFilter } from "./BiquadFilter.js";
 import { Filter, FilterRollOff } from "./Filter.js";
 
 describe("Filter", () => {
@@ -171,6 +175,122 @@ describe("Filter", () => {
 			filter.dispose();
 			filter.dispose();
 			expect(filter.disposed).to.be.true;
+		});
+
+		it("disposes replaced BiquadFilter stages on rolloff transitions and double dispose", () => {
+			try {
+				const biquadDisposeSpy = sinon.spy(
+					BiquadFilter.prototype,
+					"dispose"
+				);
+				const filter = new Filter(1000, "lowpass", -12);
+				expect(biquadDisposeSpy.callCount).to.equal(0);
+				filter.rolloff = -24;
+				expect(biquadDisposeSpy.callCount).to.equal(1);
+				filter.rolloff = -48;
+				expect(biquadDisposeSpy.callCount).to.equal(3);
+				filter.rolloff = -12;
+				expect(biquadDisposeSpy.callCount).to.equal(6);
+				filter.dispose();
+				expect(filter.disposed).to.be.true;
+				expect(biquadDisposeSpy.callCount).to.equal(7);
+				filter.dispose();
+				expect(filter.disposed).to.be.true;
+				expect(biquadDisposeSpy.callCount).to.equal(7);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("preserves external connections on frequency, detune, Q, and gain while disposing old BiquadFilter stages", async () => {
+			let frequencyProbe!: Signal<"frequency">;
+			let detuneProbe!: Signal<"cents">;
+			let qProbe!: Signal<"positive">;
+			let gainProbe!: Signal<"decibels">;
+			try {
+				const biquadDisposeSpy = sinon.spy(
+					BiquadFilter.prototype,
+					"dispose"
+				);
+				const buffer = await Offline(
+					() => {
+						const filter = new Filter({
+							Q: 2.5,
+							detune: 35,
+							frequency: 500,
+							gain: -6,
+							rolloff: -12,
+							type: "peaking",
+						});
+						const merge = new Merge(4).toDestination();
+						frequencyProbe = new Signal(100, "frequency");
+						detuneProbe = new Signal(10, "cents");
+						qProbe = new Signal(1, "positive");
+						gainProbe = new Signal({
+							convert: false,
+							units: "decibels",
+							value: 2,
+						});
+						filter.frequency.connect(frequencyProbe);
+						frequencyProbe.connect(merge, 0, 0);
+						filter.detune.connect(detuneProbe);
+						detuneProbe.connect(merge, 0, 1);
+						filter.Q.connect(qProbe);
+						qProbe.connect(merge, 0, 2);
+						filter.gain.connect(gainProbe);
+						gainProbe.connect(merge, 0, 3);
+
+						filter.rolloff = -24;
+						expect(biquadDisposeSpy.callCount).to.equal(1);
+						filter.rolloff = -48;
+						expect(biquadDisposeSpy.callCount).to.equal(3);
+						filter.rolloff = -12;
+						expect(biquadDisposeSpy.callCount).to.equal(6);
+					},
+					0.05,
+					4
+				);
+				const values = buffer.getValueAtTime(0.02) as number[];
+				expect(values[0]).to.be.closeTo(500, 0.01);
+				expect(values[1]).to.be.closeTo(35, 0.01);
+				expect(values[2]).to.be.closeTo(2.5, 0.01);
+				expect(values[3]).to.be.closeTo(-6, 0.01);
+				expect(frequencyProbe.overridden).to.be.true;
+				expect(detuneProbe.overridden).to.be.true;
+				expect(qProbe.overridden).to.be.true;
+				expect(gainProbe.overridden).to.be.true;
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("disposes cleanly even if parameter signals were disconnected externally", () => {
+			try {
+				const biquadDisposeSpy = sinon.spy(
+					BiquadFilter.prototype,
+					"dispose"
+				);
+				const filter = new Filter(1000, "lowpass", -12);
+				filter.frequency.disconnect();
+				filter.detune.disconnect();
+				filter.rolloff = -48;
+				expect(biquadDisposeSpy.callCount).to.equal(1);
+				filter.frequency.disconnect();
+				filter.Q.disconnect();
+				filter.gain.disconnect();
+				filter.dispose();
+				expect(filter.disposed).to.be.true;
+				expect(filter.frequency.disposed).to.be.true;
+				expect(filter.detune.disposed).to.be.true;
+				expect(filter.Q.disposed).to.be.true;
+				expect(filter.gain.disposed).to.be.true;
+				expect(biquadDisposeSpy.callCount).to.equal(4);
+				filter.dispose();
+				expect(filter.disposed).to.be.true;
+				expect(biquadDisposeSpy.callCount).to.equal(4);
+			} finally {
+				sinon.restore();
+			}
 		});
 	});
 });
