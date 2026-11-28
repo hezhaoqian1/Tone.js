@@ -192,8 +192,7 @@ export class FatOscillator
 		assertRange(count, 1);
 		if (this._oscillators.length !== count) {
 			// dispose the previous oscillators
-			this._forEach((osc) => osc.dispose());
-			this._oscillators = [];
+			this._disposeOscillators();
 			for (let i = 0; i < count; i++) {
 				const osc = new Oscillator({
 					context: this.context,
@@ -264,13 +263,35 @@ export class FatOscillator
 	}
 
 	/**
+	 * Disconnect and dispose all internal oscillators.
+	 */
+	private _disposeOscillators(): void {
+		const oscillators = this._oscillators;
+		this._oscillators = [];
+		oscillators.forEach((osc) => {
+			osc.onstop = noOp;
+			try {
+				this.frequency.disconnect(osc.frequency);
+			} catch {
+				// ignore if already disconnected
+			}
+			try {
+				this.detune.disconnect(osc.detune);
+			} catch {
+				// ignore if already disconnected
+			}
+			osc.dispose();
+		});
+	}
+
+	/**
 	 * Clean up.
 	 */
 	dispose(): this {
+		this._disposeOscillators();
 		super.dispose();
 		this.frequency.dispose();
 		this.detune.dispose();
-		this._forEach((osc) => osc.dispose());
 		return this;
 	}
 }

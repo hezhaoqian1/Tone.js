@@ -6,7 +6,7 @@ import {
 	Time,
 } from "../../core/type/Units.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { readOnly } from "../../core/util/Interface.js";
+import { noOp, readOnly } from "../../core/util/Interface.js";
 import { isNumber, isString } from "../../core/util/TypeCheck.js";
 import { Signal } from "../../signal/Signal.js";
 import { Source } from "../Source.js";
@@ -108,6 +108,11 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	private _sourceType!: OmniOscSourceType;
 
 	/**
+	 * Pending disposal timeouts for replaced sub-oscillators
+	 */
+	private _pendingDisposals: Map<number, AnyOscillator> = new Map();
+
+	/**
 	 * @param frequency The initial frequency of the oscillator.
 	 * @param type The type of the oscillator.
 	 */
@@ -159,7 +164,9 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	 * start the oscillator
 	 */
 	protected _stop(time: Time): void {
-		this._oscillator.stop(time);
+		if (this._oscillator && !this._oscillator.disposed) {
+			this._oscillator.stop(time);
+		}
 	}
 
 	protected _restart(time: Seconds): this {
@@ -252,6 +259,24 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	}
 
 	/**
+	 * Disconnect and dispose a sub-oscillator.
+	 */
+	private _disposeOscillator(osc: AnyOscillator): void {
+		osc.onstop = noOp;
+		try {
+			this.frequency.disconnect(osc.frequency);
+		} catch {
+			// ignore if already disconnected
+		}
+		try {
+			this.detune.disconnect(osc.detune);
+		} catch {
+			// ignore if already disconnected
+		}
+		osc.dispose();
+	}
+
+	/**
 	 * connect the oscillator to the frequency and detune signals
 	 */
 	private _createNewOscillator(oscType: OmniOscSourceType): void {
@@ -260,11 +285,23 @@ export class OmniOscillator<OscType extends AnyOscillator>
 			const OscConstructor = OmniOscillatorSourceMap[oscType];
 			// short delay to avoid clicks on the change
 			const now = this.now();
+			const isStarted = this.state === "started";
 			if (this._oscillator) {
 				const oldOsc = this._oscillator;
-				oldOsc.stop(now);
-				// dispose the old one
-				this.context.setTimeout(() => oldOsc.dispose(), this.blockTime);
+				oldOsc.onstop = noOp;
+				if (isStarted) {
+					oldOsc.stop(now);
+					// dispose the old one
+					const timeoutId = this.context.setTimeout(() => {
+						this._pendingDisposals.delete(timeoutId);
+						if (!oldOsc.disposed) {
+							this._disposeOscillator(oldOsc);
+						}
+					}, this.blockTime);
+					this._pendingDisposals.set(timeoutId, oldOsc);
+				} else {
+					this._disposeOscillator(oldOsc);
+				}
 			}
 			this._oscillator = new OscConstructor({
 				context: this.context,
@@ -273,7 +310,7 @@ export class OmniOscillator<OscType extends AnyOscillator>
 			this.detune.connect(this._oscillator.detune);
 			this._oscillator.connect(this.output);
 			this._oscillator.onstop = () => this.onstop(this);
-			if (this.state === "started") {
+			if (isStarted) {
 				this._oscillator.start(now);
 			}
 		}
@@ -482,10 +519,20 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	}
 
 	dispose(): this {
+		const pendingDisposals = Array.from(this._pendingDisposals.entries());
+		this._pendingDisposals.clear();
+		for (const [timeoutId, osc] of pendingDisposals) {
+			this.context.clearTimeout(timeoutId);
+			if (!osc.disposed) {
+				this._disposeOscillator(osc);
+			}
+		}
+		if (this._oscillator && !this._oscillator.disposed) {
+			this._disposeOscillator(this._oscillator);
+		}
 		super.dispose();
 		this.detune.dispose();
 		this.frequency.dispose();
-		this._oscillator.dispose();
 		return this;
 	}
 }

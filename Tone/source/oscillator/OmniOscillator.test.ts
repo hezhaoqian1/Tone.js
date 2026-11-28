@@ -1,12 +1,19 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
+import { Merge } from "../../component/channel/Merge.js";
+import { Signal } from "../../signal/Signal.js";
+import { AMOscillator } from "./AMOscillator.js";
+import { FatOscillator } from "./FatOscillator.js";
 import { FMOscillator } from "./FMOscillator.js";
 import { OmniOscillator } from "./OmniOscillator.js";
+import { Oscillator } from "./Oscillator.js";
 import { OmniOscillatorType } from "./OscillatorInterface.js";
 import { PulseOscillator } from "./PulseOscillator.js";
 import { PWMOscillator } from "./PWMOscillator.js";
@@ -307,6 +314,197 @@ describe("OmniOscillator", () => {
 			expect(omni.modulationIndex).to.be.undefined;
 			expect(omni.harmonicity).to.be.undefined;
 			omni.dispose();
+		});
+	});
+
+	context("Disposal", () => {
+		it("preserves external frequency and detune signal connections across a full type switch cycle", async () => {
+			const onstopSpy = sinon.spy();
+			let frequencyProbe!: Signal<"frequency">;
+			let detuneProbe!: Signal<"cents">;
+			const buffer = await Offline(
+				() => {
+					const omni = new OmniOscillator({
+						detune: 25,
+						frequency: 440,
+						type: "sine",
+					});
+					omni.onstop = onstopSpy;
+					const merge = new Merge().toDestination();
+					frequencyProbe = new Signal(100, "frequency");
+					detuneProbe = new Signal(10, "cents");
+					omni.frequency.connect(frequencyProbe);
+					frequencyProbe.connect(merge, 0, 0);
+					omni.detune.connect(detuneProbe);
+					detuneProbe.connect(merge, 0, 1);
+					const types: OmniOscillatorType[] = [
+						"amsine",
+						"fmsine",
+						"fatsine",
+						"pulse",
+						"pwm",
+						"sine",
+					];
+					for (const type of types) {
+						omni.type = type;
+					}
+					omni.start(0);
+					for (const type of types) {
+						omni.type = type;
+					}
+				},
+				0.05,
+				2
+			);
+			const values = buffer.getValueAtTime(0.02) as number[];
+			expect(values[0]).to.be.closeTo(440, 0.01);
+			expect(values[1]).to.be.closeTo(25, 0.01);
+			expect(frequencyProbe.overridden).to.be.true;
+			expect(detuneProbe.overridden).to.be.true;
+			expect(onstopSpy.called).to.be.false;
+		});
+
+		it("cancels pending disposal timeouts, disposes old sub-oscillators synchronously, and avoids spurious onstop on early and double dispose", async () => {
+			let omni!: OmniOscillator<Oscillator>;
+			try {
+				const oscDisposeSpy = sinon.spy(
+					Oscillator.prototype,
+					"dispose"
+				);
+				const amDisposeSpy = sinon.spy(
+					AMOscillator.prototype,
+					"dispose"
+				);
+				const fmDisposeSpy = sinon.spy(
+					FMOscillator.prototype,
+					"dispose"
+				);
+				const fatDisposeSpy = sinon.spy(
+					FatOscillator.prototype,
+					"dispose"
+				);
+				const pulseDisposeSpy = sinon.spy(
+					PulseOscillator.prototype,
+					"dispose"
+				);
+				const pwmDisposeSpy = sinon.spy(
+					PWMOscillator.prototype,
+					"dispose"
+				);
+				const onstopSpy = sinon.spy();
+
+				await Offline((context) => {
+					omni = new OmniOscillator<Oscillator>(440, "sine");
+					omni.onstop = onstopSpy;
+					omni.start(0);
+
+					const setTimeoutSpy = sinon.spy(context, "setTimeout");
+					const clearTimeoutSpy = sinon.spy(context, "clearTimeout");
+
+					omni.type = "amsine";
+					omni.type = "fmsine";
+					omni.type = "fatsine";
+					omni.type = "pulse";
+					omni.type = "pwm";
+
+					expect(setTimeoutSpy.returnValues.length).to.be.at.least(5);
+					expect(oscDisposeSpy.callCount).to.equal(0);
+					expect(amDisposeSpy.callCount).to.equal(0);
+					expect(fmDisposeSpy.callCount).to.equal(0);
+					expect(fatDisposeSpy.callCount).to.equal(0);
+					expect(pulseDisposeSpy.callCount).to.equal(0);
+					expect(pwmDisposeSpy.callCount).to.equal(0);
+
+					omni.dispose();
+					expect(omni.disposed).to.be.true;
+					for (const id of setTimeoutSpy.returnValues) {
+						expect(clearTimeoutSpy.calledWith(id)).to.be.true;
+					}
+					expect(amDisposeSpy.callCount).to.equal(1);
+					expect(fmDisposeSpy.callCount).to.equal(1);
+					expect(fatDisposeSpy.callCount).to.equal(1);
+					expect(pulseDisposeSpy.callCount).to.equal(2);
+					expect(pwmDisposeSpy.callCount).to.equal(1);
+					expect(oscDisposeSpy.callCount).to.equal(11);
+
+					omni.dispose();
+					expect(amDisposeSpy.callCount).to.equal(1);
+					expect(fmDisposeSpy.callCount).to.equal(1);
+					expect(fatDisposeSpy.callCount).to.equal(1);
+					expect(pulseDisposeSpy.callCount).to.equal(2);
+					expect(pwmDisposeSpy.callCount).to.equal(1);
+					expect(oscDisposeSpy.callCount).to.equal(11);
+				}, 0.1);
+
+				expect(omni.disposed).to.be.true;
+				expect(amDisposeSpy.callCount).to.equal(1);
+				expect(fmDisposeSpy.callCount).to.equal(1);
+				expect(fatDisposeSpy.callCount).to.equal(1);
+				expect(pulseDisposeSpy.callCount).to.equal(2);
+				expect(pwmDisposeSpy.callCount).to.equal(1);
+				expect(oscDisposeSpy.callCount).to.equal(11);
+				expect(onstopSpy.called).to.be.false;
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("disposes replaced sub-oscillators synchronously without scheduling timeouts when stopped", () => {
+			try {
+				const amDisposeSpy = sinon.spy(
+					AMOscillator.prototype,
+					"dispose"
+				);
+				const fmDisposeSpy = sinon.spy(
+					FMOscillator.prototype,
+					"dispose"
+				);
+				const omni = new OmniOscillator(440, "amsine");
+				const setTimeoutSpy = sinon.spy(omni.context, "setTimeout");
+
+				omni.type = "fmsine";
+				expect(amDisposeSpy.callCount).to.equal(1);
+				expect(setTimeoutSpy.callCount).to.equal(0);
+
+				omni.type = "sine";
+				expect(fmDisposeSpy.callCount).to.equal(1);
+				expect(setTimeoutSpy.callCount).to.equal(0);
+
+				omni.dispose();
+				omni.dispose();
+				expect(omni.disposed).to.be.true;
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("disposes cleanly even if frequency or detune was disconnected externally", async () => {
+			let omni!: OmniOscillator<Oscillator>;
+			try {
+				const oscDisposeSpy = sinon.spy(
+					Oscillator.prototype,
+					"dispose"
+				);
+				await Offline((context) => {
+					omni = new OmniOscillator<Oscillator>(440, "sine");
+					omni.start(0);
+					const setTimeoutSpy = sinon.spy(context, "setTimeout");
+					const clearTimeoutSpy = sinon.spy(context, "clearTimeout");
+
+					omni.type = "amsine";
+					omni.frequency.disconnect();
+					omni.detune.disconnect();
+					omni.dispose();
+
+					expect(omni.disposed).to.be.true;
+					expect(oscDisposeSpy.callCount).to.equal(3);
+					for (const id of setTimeoutSpy.returnValues) {
+						expect(clearTimeoutSpy.calledWith(id)).to.be.true;
+					}
+				}, 0.05);
+			} finally {
+				sinon.restore();
+			}
 		});
 	});
 });
