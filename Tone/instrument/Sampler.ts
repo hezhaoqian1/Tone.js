@@ -74,6 +74,11 @@ export class Sampler extends Instrument<SamplerOptions> {
 	private _activeSources: Map<MidiNote, ToneBufferSource[]> = new Map();
 
 	/**
+	 * All live BufferSources (playing or releasing) until they end or are disposed
+	 */
+	private _liveSources: Set<ToneBufferSource> = new Set();
+
+	/**
 	 * The list of all provided midi notes
 	 */
 	private _providedMidiNotes: MidiNote[] = [];
@@ -295,20 +300,25 @@ export class Sampler extends Instrument<SamplerOptions> {
 			}).connect(this.output);
 			source.start(time, offset, duration, velocity);
 			// add it to the active sources
-			if (!isArray(this._activeSources.get(midi))) {
-				this._activeSources.set(midi, []);
+			let sources = this._activeSources.get(midi);
+			if (!sources) {
+				sources = [];
+				this._activeSources.set(midi, sources);
 			}
-			(this._activeSources.get(midi) as ToneBufferSource[]).push(source);
+			sources.push(source);
+			this._liveSources.add(source);
 
 			// remove it when it's done
 			source.onended = () => {
-				if (this._activeSources?.has(midi)) {
-					const sources = this._activeSources.get(
-						midi
-					) as ToneBufferSource[];
-					const index = sources.indexOf(source);
+				this._liveSources.delete(source);
+				const active = this._activeSources.get(midi);
+				if (active) {
+					const index = active.indexOf(source);
 					if (index !== -1) {
-						sources.splice(index, 1);
+						active.splice(index, 1);
+					}
+					if (active.length === 0) {
+						this._activeSources.delete(midi);
 					}
 				}
 			};
@@ -328,18 +338,13 @@ export class Sampler extends Instrument<SamplerOptions> {
 		notes.forEach((note) => {
 			const midi = new FrequencyClass(this.context, note).toMidi();
 			// find the note
-			if (
-				this._activeSources.has(midi) &&
-				(this._activeSources.get(midi) as ToneBufferSource[]).length
-			) {
-				const sources = this._activeSources.get(
-					midi
-				) as ToneBufferSource[];
-				time = this.toSeconds(time);
+			const sources = this._activeSources.get(midi);
+			if (sources && sources.length) {
+				const computedTime = this.toSeconds(time);
 				sources.forEach((source) => {
-					source.stop(time);
+					source.stop(computedTime);
 				});
-				this._activeSources.set(midi, []);
+				this._activeSources.delete(midi);
 			}
 		});
 		return this;
@@ -357,6 +362,7 @@ export class Sampler extends Instrument<SamplerOptions> {
 				source.stop(computedTime);
 			}
 		});
+		this._activeSources.clear();
 		return this;
 	}
 
@@ -526,12 +532,14 @@ export class Sampler extends Instrument<SamplerOptions> {
 	 * Clean up
 	 */
 	dispose(): this {
+		this._liveSources.forEach((source) => {
+			source.onended = noOp;
+			source.dispose();
+		});
+		this._liveSources.clear();
+		this._activeSources.clear();
 		super.dispose();
 		this._buffers.dispose();
-		this._activeSources.forEach((sources) => {
-			sources.forEach((source) => source.dispose());
-		});
-		this._activeSources.clear();
 		return this;
 	}
 }

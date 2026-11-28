@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
@@ -6,6 +7,7 @@ import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
 import { atTime, Offline } from "../../test/helper/Offline.js";
 import { ToneAudioBuffer } from "../core/context/ToneAudioBuffer.js";
 import { getContext } from "../core/Global.js";
+import { ToneBufferSource } from "../source/buffer/ToneBufferSource.js";
 import { Sampler } from "./Sampler.js";
 
 describe("Sampler", () => {
@@ -432,6 +434,83 @@ describe("Sampler", () => {
 				// @ts-ignore
 				sampler.add("nope", A4_buffer);
 			}).throws(Error);
+		});
+	});
+
+	context("Disposal", () => {
+		it("synchronously stops and disposes releasing voices without late callbacks during offline render", async () => {
+			let sampler!: Sampler;
+			try {
+				const disposeSpy = sinon.spy(
+					ToneBufferSource.prototype,
+					"dispose"
+				);
+				const stopSpy = sinon.spy(
+					AudioBufferSourceNode.prototype,
+					"stop"
+				);
+				await Offline(() => {
+					sampler = new Sampler(
+						{
+							A4: A4_buffer,
+						},
+						{
+							release: 0.2,
+						}
+					).toDestination();
+					sampler.triggerAttackRelease(["A4", "C4", "E4"], 0.2, 0);
+					expect(disposeSpy.callCount).to.equal(0);
+					expect(stopSpy.callCount).to.equal(0);
+					sampler.dispose();
+					expect(disposeSpy.callCount).to.equal(3);
+					expect(stopSpy.callCount).to.equal(3);
+					sampler.dispose();
+					expect(disposeSpy.callCount).to.equal(3);
+					expect(stopSpy.callCount).to.equal(3);
+				}, 0.5);
+				expect(sampler.disposed).to.be.true;
+				expect(disposeSpy.callCount).to.equal(3);
+				expect(stopSpy.callCount).to.equal(3);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("synchronously stops releasing sources and clears timeouts on triggerAttackRelease and releaseAll dispose", () => {
+			try {
+				const stopSpy = sinon.spy(
+					AudioBufferSourceNode.prototype,
+					"stop"
+				);
+				const samplerA = new Sampler({
+					A4: A4_buffer,
+				});
+				const clearSpy = sinon.spy(samplerA.context, "clearTimeout");
+				samplerA.triggerAttackRelease(
+					["A4", "C4"],
+					5,
+					samplerA.now()
+				);
+				const clearsBeforeA = clearSpy.callCount;
+				expect(stopSpy.callCount).to.equal(0);
+				samplerA.dispose();
+				samplerA.dispose();
+				expect(stopSpy.callCount).to.equal(2);
+				expect(clearSpy.callCount).to.be.at.least(clearsBeforeA + 2);
+
+				const samplerB = new Sampler({
+					A4: A4_buffer,
+				});
+				samplerB.triggerAttack(["A4", "E4"]);
+				samplerB.releaseAll("+5");
+				const clearsBeforeB = clearSpy.callCount;
+				samplerB.dispose();
+				samplerB.dispose();
+				expect(stopSpy.callCount).to.equal(4);
+				expect(clearSpy.callCount).to.be.at.least(clearsBeforeB + 2);
+			} finally {
+				sinon.restore();
+			}
 		});
 	});
 });
