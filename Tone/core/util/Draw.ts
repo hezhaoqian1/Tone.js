@@ -13,6 +13,34 @@ interface DrawEvent extends TimelineEvent {
 	callback: () => void;
 }
 
+type AggregateErrorClass = new (errors: unknown[], message?: string) => Error;
+
+interface MultiCallbackError extends Error {
+	errors: unknown[];
+}
+
+function createMultiCallbackError(errors: unknown[]): Error {
+	const globalScope = (
+		typeof globalThis === "object"
+			? globalThis
+			: typeof self === "object"
+				? self
+				: undefined
+	) as { AggregateError?: AggregateErrorClass } | undefined;
+	const AggregateErrorConstructor = globalScope?.AggregateError;
+	if (typeof AggregateErrorConstructor === "function") {
+		return new AggregateErrorConstructor(
+			errors,
+			"Multiple Draw callbacks threw errors"
+		);
+	}
+	const fallback = new Error(
+		"Multiple Draw callbacks threw errors"
+	) as MultiCallbackError;
+	fallback.errors = errors;
+	return fallback;
+}
+
 /**
  * Draw is useful for synchronizing visuals and audio events.
  * Callbacks from Tone.Transport or any of the Tone.Event classes
@@ -62,6 +90,11 @@ export class DrawInstance extends ToneWithContext<ToneWithContextOptions> {
 	private _animationFrame = -1;
 
 	/**
+	 * True while _drawLoop is actively processing callbacks for the current frame.
+	 */
+	private _inDrawLoop = false;
+
+	/**
 	 * Schedule a function at the given time to be invoked
 	 * on the nearest animation frame.
 	 * @param  callback  Callback is invoked at the given time.
@@ -73,12 +106,15 @@ export class DrawInstance extends ToneWithContext<ToneWithContextOptions> {
 	 * Tone.Transport.start();
 	 */
 	schedule(callback: () => void, time: Time): this {
+		if (this.disposed) {
+			return this;
+		}
 		this._events.add({
 			callback,
 			time: this.toSeconds(time),
 		});
-		// start the draw loop on the first event
-		if (this._events.length === 1) {
+		// start the draw loop if not already scheduled or executing
+		if (this._animationFrame === -1 && !this._inDrawLoop) {
 			this._animationFrame = requestAnimationFrame(this._boundDrawLoop);
 		}
 		return this;
@@ -89,7 +125,14 @@ export class DrawInstance extends ToneWithContext<ToneWithContextOptions> {
 	 * @param  after  Time after which scheduled events will be removed from the scheduling timeline.
 	 */
 	cancel(after?: Time): this {
+		if (this.disposed) {
+			return this;
+		}
 		this._events.cancel(this.toSeconds(after));
+		if (this._events.length === 0 && this._animationFrame !== -1) {
+			cancelAnimationFrame(this._animationFrame);
+			this._animationFrame = -1;
+		}
 		return this;
 	}
 
@@ -97,22 +140,62 @@ export class DrawInstance extends ToneWithContext<ToneWithContextOptions> {
 	 * The draw loop
 	 */
 	private _drawLoop(): void {
-		const now = this.context.currentTime;
-		this._events.forEachBefore(now + this.anticipation, (event) => {
-			if (now - event.time <= this.expiration) {
-				event.callback();
+		this._animationFrame = -1;
+		if (this.disposed) {
+			return;
+		}
+		let errors: unknown[] | undefined;
+		this._inDrawLoop = true;
+		try {
+			const now = this.context.currentTime;
+			this._events.forEachBefore(now + this.anticipation, (event) => {
+				if (this.disposed) {
+					return;
+				}
+				const prevLength = this._events.length;
+				this._events.remove(event);
+				if (this._events.length === prevLength) {
+					return;
+				}
+				if (now - event.time <= this.expiration) {
+					try {
+						event.callback();
+					} catch (err) {
+						if (!errors) {
+							errors = [err];
+						} else {
+							errors.push(err);
+						}
+					}
+				}
+			});
+		} finally {
+			this._inDrawLoop = false;
+			if (
+				!this.disposed &&
+				this._events.length > 0 &&
+				this._animationFrame === -1
+			) {
+				this._animationFrame = requestAnimationFrame(
+					this._boundDrawLoop
+				);
 			}
-			this._events.remove(event);
-		});
-		if (this._events.length > 0) {
-			this._animationFrame = requestAnimationFrame(this._boundDrawLoop);
+		}
+		if (errors) {
+			if (errors.length === 1) {
+				throw errors[0];
+			}
+			throw createMultiCallbackError(errors);
 		}
 	}
 
 	dispose(): this {
 		super.dispose();
 		this._events.dispose();
-		cancelAnimationFrame(this._animationFrame);
+		if (this._animationFrame !== -1) {
+			cancelAnimationFrame(this._animationFrame);
+			this._animationFrame = -1;
+		}
 		return this;
 	}
 }
