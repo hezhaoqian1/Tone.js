@@ -18,6 +18,7 @@ import { BasicPlaybackState } from "../../core/util/StateTimeline.js";
 import { AudioToGain } from "../../signal/AudioToGain.js";
 import { Scale } from "../../signal/Scale.js";
 import {
+	clearConnectedSignals,
 	connectSignal,
 	disconnectSignal,
 	Signal,
@@ -332,7 +333,11 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	/**
 	 * Disconnect the LFO.
 	 */
-	disconnect(destination?: InputNode, outputNum = 0, inputNum = 0): this {
+	disconnect(
+		destination?: InputNode,
+		outputNum?: number,
+		inputNum?: number
+	): this {
 		disconnectSignal(this, destination, outputNum, inputNum);
 		return this;
 	}
@@ -350,6 +355,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	private _clampValue = Param.prototype._clampValue;
 
 	dispose(): this {
+		clearConnectedSignals(this);
 		super.dispose();
 		this._oscillator.dispose();
 		this._stoppedSignal.dispose();

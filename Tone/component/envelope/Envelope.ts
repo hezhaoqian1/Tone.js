@@ -10,6 +10,7 @@ import { range, timeRange } from "../../core/util/Decorator.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
 import { isArray, isObject, isString } from "../../core/util/TypeCheck.js";
 import {
+	clearConnectedSignals,
 	connectSignal,
 	disconnectSignal,
 	Signal,
@@ -512,8 +513,8 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 	/** @inheritdoc */
 	disconnect(
 		destination?: InputNode,
-		outputNumber = 0,
-		inputNumber = 0
+		outputNumber?: number,
+		inputNumber?: number
 	): this {
 		disconnectSignal(this, destination, outputNumber, inputNumber);
 		return this;
@@ -558,6 +559,7 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 	}
 
 	dispose(): this {
+		clearConnectedSignals(this);
 		super.dispose();
 		this._sig.dispose();
 		return this;

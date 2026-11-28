@@ -4,11 +4,21 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { ConstantOutput } from "../../test/helper/ConstantOutput.js";
 import { Offline } from "../../test/helper/Offline.js";
 import { SignalConnectAndDisconnect } from "../../test/helper/SignalTests.js";
+import { AmplitudeEnvelope } from "../component/envelope/AmplitudeEnvelope.js";
+import { Envelope } from "../component/envelope/Envelope.js";
+import { FrequencyEnvelope } from "../component/envelope/FrequencyEnvelope.js";
 import { Gain } from "../core/context/Gain.js";
+import { Param } from "../core/context/Param.js";
+import { connect } from "../core/context/ToneAudioNode.js";
 import { getContext } from "../core/Global.js";
+import { LFO } from "../source/oscillator/LFO.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { ToneOscillatorNode } from "../source/oscillator/ToneOscillatorNode.js";
+import { Scale } from "./Scale.js";
+import { ScaleExp } from "./ScaleExp.js";
 import { connectSignal, disconnectSignal, Signal } from "./Signal.js";
+import { WaveShaper } from "./WaveShaper.js";
+import { Zero } from "./Zero.js";
 
 describe("Signal", () => {
 	BasicTests(Signal);
@@ -827,6 +837,672 @@ describe("Signal", () => {
 			expect(target.overridden).to.be.false;
 			expect(target.value).to.equal(4);
 			target.dispose();
+		});
+
+		it("preserves overridden state and audio output during multi-signal fan-in forward disposal", async () => {
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({
+					context,
+					value: 1,
+				}).connect(target);
+				const sigB = new Signal({
+					context,
+					value: 2,
+				}).connect(target);
+
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				sigA.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({
+					context,
+					value: 1,
+				}).connect(target);
+				const sigB = new Signal({
+					context,
+					value: 2,
+				}).connect(target);
+
+				sigA.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				sigB.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+			}, 4);
+		});
+
+		it("preserves overridden state during multi-signal fan-in reverse disposal and partial disconnect", async () => {
+			// Reverse disposal: sigB then sigA
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({
+					context,
+					value: 1,
+				}).connect(target);
+				const sigB = new Signal({
+					context,
+					value: 2,
+				}).connect(target);
+
+				sigB.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+			}, 1);
+
+			const targetRev = new Signal(4);
+			const sigRevA = new Signal(1).connect(targetRev);
+			const sigRevB = new Signal(2).connect(targetRev);
+
+			sigRevB.dispose();
+			expect(targetRev.overridden).to.be.true;
+			expect(targetRev.value).to.equal(0);
+
+			sigRevA.dispose();
+			expect(targetRev.overridden).to.be.false;
+			expect(targetRev.value).to.equal(4);
+			targetRev.dispose();
+
+			// Partial disconnect: sigA.disconnect(target) while sigB stays connected
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({
+					context,
+					value: 1,
+				}).connect(target);
+				const sigB = new Signal({
+					context,
+					value: 2,
+				}).connect(target);
+
+				sigA.disconnect(target);
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+			}, 2);
+
+			const targetDisc = new Signal(4);
+			const sigDiscA = new Signal(1).connect(targetDisc);
+			const sigDiscB = new Signal(2).connect(targetDisc);
+			sigDiscA.connect(targetDisc);
+
+			sigDiscA.disconnect(targetDisc);
+			expect(targetDisc.overridden).to.be.true;
+			expect(targetDisc.value).to.equal(0);
+
+			sigDiscB.disconnect(targetDisc);
+			expect(targetDisc.overridden).to.be.false;
+			expect(targetDisc.value).to.equal(4);
+
+			sigDiscA.dispose();
+			sigDiscB.dispose();
+			targetDisc.dispose();
+		});
+
+		it("restores connected Oscillator.frequency and Gain.gain when Envelope, LFO, or Scale is disposed without prior disconnect()", () => {
+			const cases = [
+				{
+					name: "Envelope",
+					createFreqSource: () => new Envelope(),
+					createGainSource: () => new Envelope(),
+				},
+				{
+					name: "LFO",
+					createFreqSource: () => new LFO(4, 200, 800),
+					createGainSource: () => new LFO(4, 0, 1),
+				},
+				{
+					name: "Scale",
+					createFreqSource: () => new Scale(200, 800),
+					createGainSource: () => new Scale(0, 1),
+				},
+			];
+
+			for (const testCase of cases) {
+				const osc = new Oscillator(440);
+				const gain = new Gain(0.5);
+				const freqSource = testCase
+					.createFreqSource()
+					.connect(osc.frequency);
+				const gainSource = testCase
+					.createGainSource()
+					.connect(gain.gain);
+
+				expect(osc.frequency.overridden, testCase.name).to.be.true;
+				expect(osc.frequency.value, testCase.name).to.equal(0);
+				expect(gain.gain.overridden, testCase.name).to.be.true;
+				expect(gain.gain.value, testCase.name).to.equal(0);
+
+				freqSource.dispose();
+				gainSource.dispose();
+
+				expect(osc.frequency.overridden, testCase.name).to.be.false;
+				expect(osc.frequency.value, testCase.name).to.be.closeTo(
+					440,
+					0.01
+				);
+				expect(gain.gain.overridden, testCase.name).to.be.false;
+				expect(gain.gain.value, testCase.name).to.be.closeTo(0.5, 0.01);
+
+				osc.frequency.value = 500;
+				gain.gain.value = 0.75;
+				expect(osc.frequency.value, testCase.name).to.be.closeTo(
+					500,
+					0.01
+				);
+				expect(gain.gain.value, testCase.name).to.be.closeTo(
+					0.75,
+					0.01
+				);
+
+				// Double dispose must not throw or clobber updated values
+				expect(
+					() => freqSource.dispose(),
+					testCase.name
+				).to.not.throw();
+				expect(
+					() => gainSource.dispose(),
+					testCase.name
+				).to.not.throw();
+				expect(osc.frequency.value, testCase.name).to.be.closeTo(
+					500,
+					0.01
+				);
+				expect(gain.gain.value, testCase.name).to.be.closeTo(
+					0.75,
+					0.01
+				);
+
+				osc.dispose();
+				gain.dispose();
+			}
+		});
+
+		it("rolls back override ref-count if underlying connect() throws", () => {
+			// Failed connect as first connection must leave target un-overridden
+			const soloTarget = new Signal(4);
+			const badSig = new Signal(2);
+			expect(() => badSig.connect(soloTarget, 99)).to.throw();
+			expect(soloTarget.overridden).to.be.false;
+			expect(soloTarget.value).to.equal(4);
+			badSig.dispose();
+			expect(soloTarget.value).to.equal(4);
+			soloTarget.dispose();
+
+			// Failed fan-in connect must not leak ref-count or clobber value on dispose
+			const target = new Signal(4);
+			const sigA = new Signal(1).connect(target);
+			const sigB = new Signal(2);
+
+			expect(() => sigB.connect(target, 99)).to.throw();
+			expect(target.overridden).to.be.true;
+			expect(target.value).to.equal(0);
+
+			sigA.dispose();
+			expect(target.overridden).to.be.false;
+			expect(target.value).to.equal(4);
+
+			sigB.dispose();
+			expect(target.overridden).to.be.false;
+			expect(target.value).to.equal(4);
+			target.dispose();
+		});
+
+		it("reference-counts native AudioParam fan-in across dispose()", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 4;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const modA = new Signal({ context, value: 1 }).connect(
+					nativeGain.gain
+				);
+				const modB = new Signal({ context, value: 2 }).connect(
+					nativeGain.gain
+				);
+
+				modA.dispose();
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 4;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const modA = new Signal({ context, value: 1 }).connect(
+					nativeGain.gain
+				);
+				const modB = new Signal({ context, value: 2 }).connect(
+					nativeGain.gain
+				);
+
+				modA.dispose();
+				modB.dispose();
+			}, 4);
+		});
+
+		it("reference-counts aliased fan-in between Signal and Signal.input (Param)", async () => {
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({ context, value: 1 }).connect(target);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					target.input
+				);
+
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				sigA.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({ context, value: 1 }).connect(target);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					target.input
+				);
+
+				sigA.dispose();
+				sigB.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+			}, 4);
+
+			// Single source connected to both Signal and Signal.input must restore on disconnect(target)
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sigA = new Signal({ context, value: 1 });
+				sigA.connect(target);
+				sigA.connect(target.input);
+
+				sigA.disconnect(target);
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+			}, 4);
+		});
+
+		it("reference-counts aliased fan-in between Param and Param.input (AudioParam) in both orders", async () => {
+			// Param first, then Param.input (AudioParam)
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gain = new Gain({ context, gain: 4 }).toDestination();
+				carrier.connect(gain);
+
+				const sigA = new Signal({ context, value: 1 }).connect(
+					gain.gain
+				);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					gain.gain.input
+				);
+
+				expect(gain.gain.overridden).to.be.true;
+				expect(gain.gain.value).to.equal(0);
+
+				sigA.dispose();
+				expect(gain.gain.overridden).to.be.true;
+				expect(gain.gain.value).to.equal(0);
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gain = new Gain({ context, gain: 4 }).toDestination();
+				carrier.connect(gain);
+
+				const sigA = new Signal({ context, value: 1 }).connect(
+					gain.gain
+				);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					gain.gain.input
+				);
+
+				sigA.dispose();
+				sigB.dispose();
+				expect(gain.gain.overridden).to.be.false;
+				expect(gain.gain.value).to.equal(4);
+			}, 4);
+
+			// Reverse: Param.input (AudioParam) first, then Param second; dispose Param first
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gain = new Gain({ context, gain: 4 }).toDestination();
+				carrier.connect(gain);
+
+				const sigA = new Signal({ context, value: 1 }).connect(
+					gain.gain.input
+				);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					gain.gain
+				);
+
+				expect(gain.gain.overridden).to.be.true;
+				expect(gain.gain.value).to.equal(0);
+
+				sigB.dispose();
+				expect(gain.gain.overridden).to.be.true;
+				expect(gain.gain.value).to.equal(0);
+			}, 1);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gain = new Gain({ context, gain: 4 }).toDestination();
+				carrier.connect(gain);
+
+				const sigA = new Signal({ context, value: 1 }).connect(
+					gain.gain.input
+				);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					gain.gain
+				);
+
+				sigB.dispose();
+				sigA.dispose();
+				expect(gain.gain.overridden).to.be.false;
+				expect(gain.gain.value).to.equal(4);
+			}, 4);
+		});
+
+		it("preserves scheduled automation on destination when connect() throws", async () => {
+			const buffer = await Offline((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				target.setValueAtTime(4, 0);
+				target.setValueAtTime(8, 0.05);
+
+				const badSig = new Signal({ context, value: 1 });
+				expect(() => badSig.connect(target, 99)).to.throw();
+				expect(target.overridden).to.be.false;
+				expect(target.getValueAtTime(0.06)).to.equal(8);
+			}, 0.1);
+
+			expect(buffer.getValueAtTime(0.01)).to.be.closeTo(4, 0.01);
+			expect(buffer.getValueAtTime(0.06)).to.be.closeTo(8, 0.01);
+
+			// If setValueAtTime(0, 0) fails due to minValue > 0, disconnect and restore original value
+			const rangedTarget = new Signal({ value: 10, minValue: 5 });
+			const rangedMod = new Signal(2);
+			expect(() => rangedMod.connect(rangedTarget)).to.throw();
+			expect(rangedTarget.overridden).to.be.false;
+			expect(rangedTarget.value).to.equal(10);
+			rangedMod.dispose();
+			rangedTarget.dispose();
+		});
+
+		it("cleans up AudioParam override ref-count regardless of inputNum on disconnect()", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gain = new Gain({ context, gain: 4 }).toDestination();
+				carrier.connect(gain);
+
+				const sig = new Signal({ context, value: 1 });
+				sig.connect(gain.gain, 0, 0);
+				sig.connect(gain.gain, 0, 1);
+
+				sig.disconnect(gain.gain, 0, 0);
+				expect(gain.gain.overridden).to.be.false;
+				expect(gain.gain.value).to.equal(4);
+			}, 4);
+
+			const gain = new Gain(0.5);
+			const env = new Envelope().connect(gain.gain, 0, 1);
+			const lfo = new LFO(4, 0, 1).connect(gain.gain, 0, 1);
+			const scale = new Scale(0, 1).connect(gain.gain, 0, 1);
+
+			env.disconnect(gain.gain);
+			expect(gain.gain.overridden).to.be.true;
+			lfo.disconnect(gain.gain);
+			expect(gain.gain.overridden).to.be.true;
+			scale.disconnect(gain.gain);
+			expect(gain.gain.overridden).to.be.false;
+			expect(gain.gain.value).to.be.closeTo(0.5, 0.01);
+
+			// No-arg disconnect() on SignalOperator, Envelope, and LFO
+			scale.connect(gain.gain);
+			env.connect(gain.gain);
+			lfo.connect(gain.gain);
+			expect(gain.gain.overridden).to.be.true;
+			scale.disconnect();
+			expect(gain.gain.overridden).to.be.true;
+			env.disconnect();
+			expect(gain.gain.overridden).to.be.true;
+			lfo.disconnect();
+			expect(gain.gain.overridden).to.be.false;
+			expect(gain.gain.value).to.be.closeTo(0.5, 0.01);
+
+			env.dispose();
+			lfo.dispose();
+			scale.dispose();
+			gain.dispose();
+		});
+
+		it("restores audio output and handles mixed fan-in across Signal, Envelope, FrequencyEnvelope, AmplitudeEnvelope, LFO, and SignalOperators", async () => {
+			// Mixed fan-in audio verification with Envelope, LFO, Scale, Signal
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sig = new Signal({ context, value: 1 }).connect(target);
+				const env = new Envelope({
+					context,
+					attack: 0,
+					sustain: 1,
+				}).connect(target);
+				env.triggerAttack(0);
+				const lfo = new LFO({
+					context,
+					frequency: 4,
+					min: 10,
+					max: 20,
+				})
+					.start(0)
+					.connect(target);
+				const scaleInput = new Signal({ context, value: 0.5 });
+				const scale = new Scale({
+					context,
+					min: 10,
+					max: 20,
+				}).connect(target);
+				scaleInput.connect(scale);
+
+				// Dispose LFO, Scale, Envelope — only sig (value 1) remains
+				lfo.dispose();
+				expect(target.overridden).to.be.true;
+				scale.dispose();
+				expect(target.overridden).to.be.true;
+				env.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+			}, 1);
+
+			await ConstantOutput((context) => {
+				const target = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const sig = new Signal({ context, value: 1 }).connect(target);
+				const env = new Envelope({
+					context,
+					attack: 0,
+					sustain: 1,
+				}).connect(target);
+				env.triggerAttack(0);
+				const lfo = new LFO({
+					context,
+					frequency: 4,
+					min: 10,
+					max: 20,
+				})
+					.start(0)
+					.connect(target);
+				const scale = new Scale({
+					context,
+					min: 10,
+					max: 20,
+				}).connect(target);
+
+				lfo.dispose();
+				scale.dispose();
+				env.dispose();
+				sig.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+			}, 4);
+
+			// No-arg disconnect() on sigA while fanned-in on target1 and sole driver of target2
+			await ConstantOutput((context) => {
+				const target1 = new Signal({
+					context,
+					value: 4,
+				}).toDestination();
+				const target2 = new Signal({
+					context,
+					value: 3,
+				}).toDestination();
+				const sigA = new Signal({ context, value: 1 })
+					.connect(target1)
+					.connect(target2);
+				const sigB = new Signal({ context, value: 2 }).connect(target1);
+
+				sigA.disconnect();
+				expect(target1.overridden).to.be.true;
+				expect(target1.value).to.equal(0);
+				expect(target2.overridden).to.be.false;
+				expect(target2.value).to.equal(3);
+			}, 5); // target1 outputs sigB (2) + target2 restored (3) = 5
+
+			// Additional subclasses: FrequencyEnvelope, AmplitudeEnvelope, ScaleExp, WaveShaper, Zero
+			const osc = new Oscillator(440);
+			const freqEnv = new FrequencyEnvelope().connect(osc.frequency);
+			const ampEnv = new AmplitudeEnvelope().connect(osc.frequency);
+			const scaleExp = new ScaleExp(100, 200, 2).connect(osc.frequency);
+			const waveShaper = new WaveShaper((v) => v).connect(osc.frequency);
+			const zero = new Zero().connect(osc.frequency);
+
+			expect(osc.frequency.overridden).to.be.true;
+			expect(osc.frequency.value).to.equal(0);
+
+			freqEnv.dispose();
+			freqEnv.dispose();
+			expect(osc.frequency.overridden).to.be.true;
+			ampEnv.dispose();
+			ampEnv.dispose();
+			expect(osc.frequency.overridden).to.be.true;
+			scaleExp.dispose();
+			scaleExp.dispose();
+			expect(osc.frequency.overridden).to.be.true;
+			waveShaper.dispose();
+			waveShaper.dispose();
+			expect(osc.frequency.overridden).to.be.true;
+			zero.dispose();
+			zero.dispose();
+
+			expect(osc.frequency.overridden).to.be.false;
+			expect(osc.frequency.value).to.be.closeTo(440, 0.01);
+			osc.dispose();
+		});
+
+		it("preserves active AudioParam override when Param promotion fails on minValue rollback", async () => {
+			// Distinct signal failing promotion on a Param with minValue > 0
+			await ConstantOutput((context) => {
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 10;
+				const carrier = new Signal({ context, value: 1 });
+				connect(carrier, nativeGain);
+				connect(nativeGain, context.destination);
+				const param = new Param({
+					context,
+					minValue: 5,
+					param: nativeGain.gain,
+					value: 10,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(
+					nativeGain.gain
+				);
+				const sigB = new Signal({ context, value: 2 });
+
+				expect(() => sigB.connect(param)).to.throw(RangeError);
+				expect(param.overridden).to.be.false;
+				expect(param.value).to.equal(10);
+				expect(sigA.disposed).to.be.false;
+			}, 1);
+
+			// Same source failing promotion keeps its AudioParam override and restores on dispose
+			await ConstantOutput((context) => {
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 10;
+				const carrier = new Signal({ context, value: 1 });
+				connect(carrier, nativeGain);
+				connect(nativeGain, context.destination);
+				const param = new Param({
+					context,
+					minValue: 5,
+					param: nativeGain.gain,
+					value: 10,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(
+					nativeGain.gain
+				);
+
+				expect(() => sigA.connect(param)).to.throw(RangeError);
+				expect(param.overridden).to.be.false;
+				expect(param.value).to.equal(10);
+			}, 1);
+
+			await ConstantOutput((context) => {
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 10;
+				const carrier = new Signal({ context, value: 1 });
+				connect(carrier, nativeGain);
+				connect(nativeGain, context.destination);
+				const param = new Param({
+					context,
+					minValue: 5,
+					param: nativeGain.gain,
+					value: 10,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(
+					nativeGain.gain
+				);
+
+				expect(() => sigA.connect(param)).to.throw(RangeError);
+				sigA.dispose();
+			}, 10);
 		});
 	});
 });
