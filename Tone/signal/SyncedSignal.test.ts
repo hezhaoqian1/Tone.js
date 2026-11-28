@@ -252,5 +252,66 @@ describe("SyncedSignal", () => {
 			expect(buffer.getValueAtTime(0)).to.be.below(0.07);
 			expect(buffer.getValueAtTime(0.3)).to.be.closeTo(1, 0.1);
 		});
+
+		it("evaluates ramps and anchors at callback time without lookahead lead", async () => {
+			const buffer = await Offline(
+				({ transport }) => {
+					const sig = new SyncedSignal(0).toDestination();
+					sig.setValueAtTime(0, 0);
+					sig.linearRampToValueAtTime(1, 1);
+					transport.start(0).pause(0.5);
+				},
+				0.8,
+				1,
+				3000
+			);
+			expect(buffer.getValueAtTime(0.1)).to.be.closeTo(0.1, 0.01);
+			expect(buffer.getValueAtTime(0.25)).to.be.closeTo(0.25, 0.01);
+			expect(buffer.getValueAtTime(0.4)).to.be.closeTo(0.4, 0.01);
+			// After pausing at 0.5s, output holds 0.5 without ~42ms lookahead overshoot
+			expect(buffer.getValueAtTime(0.65)).to.be.closeTo(0.5, 0.01);
+		});
+
+		it("forwards convert option and cleanly disposes replaced initial source", async () => {
+			const buffer = await Offline(
+				({ transport }) => {
+					const sig = new SyncedSignal({
+						value: -10,
+						units: "decibels",
+						convert: false,
+					}).toDestination();
+					sig.setValueAtTime(-5, 0.1);
+					transport.start(0);
+				},
+				0.2,
+				1
+			);
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(-10, 0.01);
+			expect(buffer.getValueAtTime(0.15)).to.be.closeTo(-5, 0.01);
+
+			const sig = new SyncedSignal(1);
+			sig.dispose();
+			expect(sig.disposed).to.be.true;
+		});
+
+		it("holds exact pre-step values without smearing setValueAtTime into a ramp", async () => {
+			const buffer = await Offline(
+				({ transport }) => {
+					const sig = new SyncedSignal(0).toDestination();
+					sig.setValueAtTime(0, 0);
+					// Mid-tick step (0.1s falls between ticks 38 and 39 at 120 BPM / 192 PPQ)
+					sig.setValueAtTime(1, 0.1);
+					// Tick-boundary step (0.5s is exact tick 192)
+					sig.setValueAtTime(2, 0.5);
+					transport.start(0);
+				},
+				0.6,
+				1
+			);
+			expect(buffer.getValueAtTime(0.0995)).to.be.closeTo(0, 0.001);
+			expect(buffer.getValueAtTime(0.1005)).to.be.closeTo(1, 0.001);
+			expect(buffer.getValueAtTime(0.499)).to.be.closeTo(1, 0.001);
+			expect(buffer.getValueAtTime(0.5005)).to.be.closeTo(2, 0.001);
+		});
 	});
 });
