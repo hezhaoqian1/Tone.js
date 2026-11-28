@@ -177,6 +177,7 @@ export class SyncedSignal<
 		this.context.transport.on("start", this._syncedCallback);
 		this.context.transport.on("pause", this._syncedCallback);
 		this.context.transport.on("stop", this._syncedCallback);
+		this.context.transport.on("ticks", this._syncedCallback);
 
 		// Dispose the un-synced ConstantSource created by Signal's constructor and
 		// keep the Transport-time automation schedule on a placeholder Param.
@@ -302,6 +303,18 @@ export class SyncedSignal<
 		this._lastScheduledEndTime = time;
 		this._constantSource.offset.cancelAndHoldAtTime(time);
 		this._constantSource.offset.setValueAtTime(val, time);
+	}
+
+	get value(): UnitMap[TypeName] {
+		return super.getValueAtTime(this.context.transport.seconds);
+	}
+	set value(value: UnitMap[TypeName]) {
+		const transportTime = this.context.transport.seconds;
+		super.cancelScheduledValues(transportTime);
+		super.setValueAtTime(value, transportTime);
+		if (this.context.transport.state !== "started") {
+			this._anchorValue(this.now());
+		}
 	}
 
 	getValueAtTime(time: TransportTime): UnitMap[TypeName] {
@@ -436,12 +449,39 @@ export class SyncedSignal<
 		return this;
 	}
 
+	exponentialApproachValueAtTime(
+		value: UnitMap[TypeName],
+		time: TransportTime,
+		rampTime: Time
+	): this {
+		const computedTime = new TransportTimeClass(
+			this.context,
+			time
+		).toSeconds();
+		super.exponentialApproachValueAtTime(value, computedTime, rampTime);
+		return this;
+	}
+
+	rampTo(
+		value: UnitMap[TypeName],
+		rampTime: Time = 0.1,
+		startTime?: TransportTime
+	): this {
+		const computedTime = new TransportTimeClass(
+			this.context,
+			startTime
+		).toSeconds();
+		super.rampTo(value, rampTime, computedTime);
+		return this;
+	}
+
 	dispose(): this {
 		super.dispose();
 		this.context.transport.clear(this._synced);
 		this.context.transport.off("start", this._syncedCallback);
 		this.context.transport.off("pause", this._syncedCallback);
 		this.context.transport.off("stop", this._syncedCallback);
+		this.context.transport.off("ticks", this._syncedCallback);
 		this._scheduleGain.disconnect();
 		return this;
 	}
