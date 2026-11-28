@@ -352,11 +352,13 @@ export abstract class Source<
 					if (
 						stateEvent &&
 						stateEvent.state === "started" &&
-						stateEvent.time !== offset
+						GT(offset, stateEvent.time)
 					) {
 						// get the offset
-						const startOffset =
-							offset - this.toSeconds(stateEvent.time);
+						const startOffset = Math.max(
+							0,
+							offset - this.toSeconds(stateEvent.time)
+						);
 						let duration: number | undefined;
 						if (stateEvent.duration) {
 							duration =

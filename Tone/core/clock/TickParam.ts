@@ -145,9 +145,9 @@ export class TickParam<
 		const computedVal = this._fromType(value);
 
 		// start from previously scheduled value
-		const prevEvent = this._events.get(computedTime) as
-			| TickAutomationEvent
-			| null;
+		const prevEvent = this._events.get(
+			computedTime
+		) as TickAutomationEvent | null;
 		if (!prevEvent || computedTime <= prevEvent.time) {
 			return this.setValueAtTime(value, computedTime);
 		}
@@ -230,10 +230,7 @@ export class TickParam<
 				next.value,
 				computedTime
 			);
-			return Math.max(
-				event.ticks + 0.5 * dt * (event.value + val1),
-				0
-			);
+			return Math.max(event.ticks + 0.5 * dt * (event.value + val1), 0);
 		}
 		return Math.max(event.ticks + dt * event.value, 0);
 	}
@@ -245,6 +242,9 @@ export class TickParam<
 	 * @return The duration of the number of ticks from the given time in seconds
 	 */
 	getDurationOfTicks(ticks: Ticks, time: Time): Seconds {
+		if (ticks === 0) {
+			return 0;
+		}
 		const computedTime = this.toSeconds(time);
 		const currentTick = this.getTicksAtTime(computedTime);
 		return this.getTimeOfTick(currentTick + ticks) - computedTime;

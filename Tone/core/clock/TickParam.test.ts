@@ -190,5 +190,27 @@ describe("TickParam", () => {
 			expect(param.getTicksAtTime(2)).to.be.closeTo(1152, 1e-6);
 			param.dispose();
 		});
+
+		it("returns 0 from getDurationOfTicks(0, time) when bpm is 0", () => {
+			const param = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			param.setValueAtTime(120, 0);
+			param.setValueAtTime(0, 1);
+
+			expect(param.getDurationOfTicks(0, 5)).to.equal(0);
+			expect(param.ticksToTime(0, 5)).to.equal(0);
+			expect(param.getDurationOfTicks(192, 5)).to.equal(Infinity);
+
+			// Temporary zero-bpm plateau [1, 3) before resuming 120 BPM
+			param.setValueAtTime(120, 3);
+			expect(param.getDurationOfTicks(0, 2)).to.equal(0);
+			expect(param.getDurationOfTicks(192, 2)).to.be.closeTo(1.5, 1e-6);
+			param.dispose();
+		});
 	});
 });

@@ -3,9 +3,47 @@ import { expect } from "chai";
 import { atTime, holdClock, Offline } from "../../test/helper/Offline.js";
 import { ToneAudioBuffer } from "../core/context/ToneAudioBuffer.js";
 import { getContext } from "../core/Global.js";
+import { Seconds, Time } from "../core/type/Units.js";
 import { noOp } from "../core/util/Interface.js";
 import { Player } from "./buffer/Player.js";
 import { Oscillator } from "./oscillator/Oscillator.js";
+import { Source, SourceOptions } from "./Source.js";
+
+class RecordingSource extends Source<SourceOptions> {
+	readonly name = "RecordingSource";
+	starts: Array<{ time: Seconds; offset?: Seconds; duration?: Seconds }> = [];
+	stops: Seconds[] = [];
+
+	constructor() {
+		super(Source.getDefaults());
+	}
+
+	protected _start(time: Time, offset?: Time, duration?: Time): void {
+		this.starts.push({
+			time: typeof time === "number" ? time : this.toSeconds(time),
+			offset:
+				offset !== undefined
+					? typeof offset === "number"
+						? offset
+						: this.toSeconds(offset)
+					: undefined,
+			duration:
+				duration !== undefined
+					? typeof duration === "number"
+						? duration
+						: this.toSeconds(duration)
+					: undefined,
+		});
+	}
+
+	protected _stop(time: Time): void {
+		this.stops.push(typeof time === "number" ? time : this.toSeconds(time));
+	}
+
+	protected _restart(time: Seconds, offset?: Time, duration?: Time): void {
+		this._start(time, offset, duration);
+	}
+}
 
 describe("Source", () => {
 	it("can be started and stopped", () => {
@@ -513,6 +551,85 @@ describe("Source", () => {
 				transport.start(0);
 			}, 0.8);
 			expect(output.isSilent()).to.be.true;
+		});
+
+		it("does not pass a negative offset on fractional-tick transport start at 0.7", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0.7);
+				const player = new Player(rampBuffer).toDestination();
+				player.sync().start(0.7);
+				transport.start(0, 0.7);
+			}, 0.2);
+			for (const call of recorded) {
+				if (call.offset !== undefined) {
+					expect(call.offset).to.be.at.least(0);
+				}
+			}
+			expect(recorded.length).to.be.at.most(1);
+		});
+
+		it("does not pass a negative offset when transport starts sub-epsilon before source start", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0.7);
+				transport.start(0, 0.6999995);
+			}, 0.2);
+			for (const call of recorded) {
+				if (call.offset !== undefined) {
+					expect(call.offset).to.be.at.least(0);
+				}
+			}
+		});
+
+		it("does not double-start on fractional-tick transport start at 0.1", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0.1);
+				transport.start(0, 0.1);
+			}, 0.2);
+			expect(recorded).to.have.lengthOf(1);
+			if (recorded[0].offset !== undefined) {
+				expect(recorded[0].offset).to.be.at.least(0);
+			}
+		});
+
+		it("still starts mid-event with exact positive offset when transport offset exceeds start time", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0.7, 0.05);
+				transport.start(0, 0.8);
+			}, 0.2);
+			expect(recorded).to.have.lengthOf(1);
+			expect(recorded[0].offset).to.be.closeTo(0.15, 1e-6);
 		});
 	});
 });
