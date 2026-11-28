@@ -273,7 +273,11 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 			} else {
 				this[name] = curveDef;
 			}
-		} else if (isArray(curve) && name !== "_decayCurve") {
+		} else if (
+			isArray(curve) &&
+			curve.length >= 2 &&
+			name !== "_decayCurve"
+		) {
 			this[name] = curve;
 		} else {
 			throw new Error("Envelope: invalid curve: " + curve);
@@ -389,7 +393,10 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 			for (let i = 1; i < curve.length; i++) {
 				// the starting index is between the two values
 				if (curve[i - 1] <= currentValue && currentValue <= curve[i]) {
-					curve = this._attackCurve.slice(i);
+					curve =
+						i < this._attackCurve.length - 1
+							? this._attackCurve.slice(i)
+							: [currentValue, this._attackCurve[i]];
 					// the first index is the current value
 					curve[0] = currentValue;
 					break;
@@ -437,6 +444,7 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 		if (currentValue > 0) {
 			const release = this.toSeconds(this.release);
 			if (release < this.sampleTime) {
+				this._sig.cancelAndHoldAtTime(time);
 				this._sig.setValueAtTime(0, time);
 			} else if (this._releaseCurve === "linear") {
 				this._sig.linearRampTo(0, release, time);

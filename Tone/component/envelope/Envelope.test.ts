@@ -694,6 +694,28 @@ describe("Envelope", () => {
 			}, 0.3);
 			expect(buffer.isSilent()).to.be.true;
 		});
+
+		it("cancels an in-progress attack when triggerRelease is called with release of 0", async () => {
+			const buffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.2,
+					decay: 0.05,
+					sustain: 0.5,
+					release: 0,
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerRelease(0.05);
+			}, 0.3);
+			expect(buffer.getValueAtTime(0.025)).to.be.closeTo(0.125, 0.01);
+			expect(buffer.getValueAtTime(0.049)).to.be.closeTo(0.245, 0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.051,
+				0.3
+			);
+		});
 	});
 
 	context("Attack/Release Curves", () => {
@@ -908,6 +930,74 @@ describe("Envelope", () => {
 			expect(buffer.getValueAtTime(0.7)).to.be.closeTo(0.78, 0.01);
 			expect(buffer.getValueAtTime(0.8)).to.be.closeTo(0.95, 0.01);
 			expect(buffer.getValueAtTime(0.9)).to.be.closeTo(1, 0.01);
+		});
+
+		it("throws when setting an array curve with fewer than 2 points", () => {
+			expect(() => {
+				new Envelope({ attackCurve: [] });
+			}).to.throw(Error);
+			expect(() => {
+				new Envelope({ attackCurve: [0.5] });
+			}).to.throw(Error);
+			const env = new Envelope();
+			expect(() => {
+				env.attackCurve = [];
+			}).to.throw(Error);
+			expect(() => {
+				env.attackCurve = [1];
+			}).to.throw(Error);
+			expect(() => {
+				env.releaseCurve = [];
+			}).to.throw(Error);
+			expect(() => {
+				env.releaseCurve = [0.5];
+			}).to.throw(Error);
+			env.dispose();
+		});
+
+		it("can retrigger attack during the final segment of a custom array curve", async () => {
+			const buffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.2,
+					attackCurve: [0, 0.2, 1],
+					decay: 0,
+					release: 0.2,
+					releaseCurve: "linear",
+					sustain: 1,
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerRelease(0.25);
+				expect(() => {
+					env.triggerAttack(0.33);
+				}).to.not.throw();
+			}, 0.5);
+			expect(buffer.getValueAtTime(0.33)).to.be.closeTo(0.6, 0.01);
+			expect(buffer.getValueAtTime(0.37)).to.be.closeTo(0.8, 0.01);
+			expect(buffer.getValueAtTime(0.41)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(0.45)).to.be.closeTo(1, 0.01);
+			let lastSample = 0;
+			buffer.forEach((sample) => {
+				expect(Number.isFinite(sample)).to.be.true;
+				expect(Math.abs(sample - lastSample)).to.be.lessThan(0.001);
+				lastSample = sample;
+			});
+		});
+
+		it("ramps properly with a 2-point custom array attackCurve", async () => {
+			const buffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: [0, 1],
+					decay: 0,
+					release: 0.1,
+					sustain: 1,
+				}).toDestination();
+				env.triggerAttack(0);
+			}, 0.2);
+			expect(buffer.getValueAtTime(0)).to.be.closeTo(0, 0.01);
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(0.5, 0.01);
+			expect(buffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
 		});
 	});
 });
