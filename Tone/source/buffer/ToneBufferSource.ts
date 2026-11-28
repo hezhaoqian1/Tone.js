@@ -266,6 +266,14 @@ export class ToneBufferSource extends OneShotSource<ToneBufferSourceOptions> {
 	dispose(): this {
 		super.dispose();
 		this._source.onended = null;
+		if (this._sourceStarted && !this._sourceStopped) {
+			this._sourceStopped = true;
+			try {
+				this._source.stop();
+			} catch {
+				// ignore if the native source is already stopped or invalid
+			}
+		}
 		this._source.disconnect();
 		this._buffer.dispose();
 		this.playbackRate.dispose();

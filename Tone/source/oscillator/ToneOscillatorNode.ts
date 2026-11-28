@@ -27,6 +27,16 @@ export class ToneOscillatorNode extends OneShotSource<ToneOscillatorNodeOptions>
 	protected _internalChannels = [this._oscillator];
 
 	/**
+	 * Whether the native oscillator was started
+	 */
+	private _sourceStarted = false;
+
+	/**
+	 * Whether the native oscillator was stopped
+	 */
+	private _sourceStopped = false;
+
+	/**
 	 * The frequency of the oscillator
 	 */
 	readonly frequency: Param<"frequency">;
@@ -88,11 +98,19 @@ export class ToneOscillatorNode extends OneShotSource<ToneOscillatorNodeOptions>
 		this.log("start", computedTime);
 		this._startGain(computedTime);
 		this._oscillator.start(computedTime);
+		this._sourceStarted = true;
 		return this;
 	}
 
 	protected _stopSource(time?: Seconds): void {
-		this._oscillator.stop(time);
+		if (this._sourceStarted && !this._sourceStopped) {
+			this._sourceStopped = true;
+			try {
+				this._oscillator.stop(time);
+			} catch {
+				// ignore if the native oscillator is already stopped or invalid
+			}
+		}
 	}
 
 	/**
@@ -119,9 +137,7 @@ export class ToneOscillatorNode extends OneShotSource<ToneOscillatorNodeOptions>
 	 */
 	dispose(): this {
 		super.dispose();
-		if (this.state === "started") {
-			this.stop();
-		}
+		this._stopSource();
 		this._oscillator.disconnect();
 		this.frequency.dispose();
 		this.detune.dispose();

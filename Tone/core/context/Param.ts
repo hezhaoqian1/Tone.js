@@ -662,6 +662,9 @@ export class Param<TypeName extends UnitName = "number">
 
 	dispose(): this {
 		super.dispose();
+		if (this._swappable) {
+			(this.input as GainNode).disconnect();
+		}
 		this._events.dispose();
 		return this;
 	}

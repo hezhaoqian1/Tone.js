@@ -248,12 +248,15 @@ export abstract class OneShotSource<
 			this._startTime + this.sampleTime
 		);
 		this.context.clearTimeout(this._timeout);
+		this._timeout = -1;
 		this._stopTime = -1;
 		return this;
 	}
 
 	dispose(): this {
 		super.dispose();
+		this.context.clearTimeout(this._timeout);
+		this._timeout = -1;
 		this._gainNode.dispose();
 		this.onended = noOp;
 		return this;

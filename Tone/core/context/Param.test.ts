@@ -378,6 +378,26 @@ describe("Param", () => {
 				}).to.throw(Error);
 			}, 0.5);
 		});
+
+		it("disconnects its internal GainNode on dispose when swappable", async () => {
+			const buffer = await Offline((context) => {
+				const constSource = context.createConstantSource();
+				constSource.offset.value = 0;
+				constSource.start(0);
+				connect(constSource, context.destination);
+				const param = new Param({
+					context,
+					swappable: true,
+					param: constSource.offset,
+				});
+				const modulator = context.createConstantSource();
+				modulator.offset.value = 0.5;
+				modulator.start(0);
+				modulator.connect(param.input as GainNode);
+				param.dispose();
+			}, 0.05);
+			expect(buffer.isSilent()).to.be.true;
+		});
 	});
 
 	context("Unit Conversions", () => {

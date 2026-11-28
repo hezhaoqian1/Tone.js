@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
@@ -189,6 +190,43 @@ describe("ToneOscillatorNode", () => {
 				osc.dispose();
 				done();
 			}, 100);
+		});
+
+		it("stops a started or future-scheduled oscillator once on dispose without scheduling timeouts", () => {
+			try {
+				const stopSpy = sinon.spy(OscillatorNode.prototype, "stop");
+				const idle = new ToneOscillatorNode();
+				idle.dispose();
+				expect(stopSpy.callCount).to.equal(0);
+
+				const osc = new ToneOscillatorNode().start();
+				const timeoutSpy = sinon.spy(osc.context, "setTimeout");
+				osc.dispose();
+				osc.dispose();
+				expect(stopSpy.callCount).to.equal(1);
+				expect(timeoutSpy.callCount).to.equal(0);
+
+				const future = new ToneOscillatorNode().start("+5");
+				future.dispose();
+				future.dispose();
+				expect(stopSpy.callCount).to.equal(2);
+				expect(timeoutSpy.callCount).to.equal(0);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("cancels pending stop timeouts on dispose so onended does not fire", async () => {
+			let ended = false;
+			await Offline(() => {
+				const osc = new ToneOscillatorNode();
+				osc.onended = () => {
+					ended = true;
+				};
+				osc.start(0).stop(0.05);
+				osc.dispose();
+			}, 0.15);
+			expect(ended).to.equal(false);
 		});
 	});
 

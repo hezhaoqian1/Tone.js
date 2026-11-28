@@ -165,6 +165,26 @@ describe("ToneConstantSource", () => {
 				done();
 			}, 100);
 		});
+
+		it("stops the native ConstantSourceNode immediately on dispose without scheduling timeouts", () => {
+			const stopSpy = sinon.spy(ConstantSourceNode.prototype, "stop");
+			const idle = new ToneConstantSource();
+			idle.dispose();
+			expect(stopSpy.callCount).to.equal(0);
+
+			const started = new ToneConstantSource().start();
+			const timeoutSpy = sinon.spy(started.context, "setTimeout");
+			started.dispose();
+			started.dispose();
+			expect(stopSpy.callCount).to.equal(1);
+			expect(timeoutSpy.callCount).to.equal(0);
+
+			const future = new ToneConstantSource().start("+5");
+			future.dispose();
+			future.dispose();
+			expect(stopSpy.callCount).to.equal(2);
+			expect(timeoutSpy.callCount).to.equal(0);
+		});
 	});
 
 	context("State", () => {
@@ -299,6 +319,57 @@ describe("ToneConstantSource", () => {
 
 			context.dispose();
 			source.dispose();
+		});
+
+		it("cancels pending stop timeouts and does not start after dispose while suspended", async () => {
+			const startSpy = sinon.spy(ConstantSourceNode.prototype, "start");
+			const context = new Context();
+			try {
+				expect(context.state).to.equal("suspended");
+				const source = new ToneConstantSource({ context });
+				let ended = false;
+				source.onended = () => {
+					ended = true;
+				};
+				source.start(0).stop(0.05);
+				const timeoutSpy = sinon.spy(context, "setTimeout");
+				source.dispose();
+				source.dispose();
+				expect(timeoutSpy.callCount).to.equal(0);
+
+				await context.resume();
+				expect(startSpy).to.not.have.been.called;
+				expect(ended).to.equal(false);
+			} finally {
+				await context.close();
+				context.dispose();
+			}
+		});
+
+		it("does not create or start a source when disposed by an earlier statechange listener", async () => {
+			const startSpy = sinon.spy(ConstantSourceNode.prototype, "start");
+			const context = new Context();
+			try {
+				expect(context.state).to.equal("suspended");
+				const disposers: Array<() => void> = [];
+				context.on("statechange", (state) => {
+					if (state === "running") {
+						disposers.forEach((fn) => fn());
+					}
+				});
+				const createSpy = sinon.spy(context, "createConstantSource");
+				const source = new ToneConstantSource({ context });
+				disposers.push(() => source.dispose());
+				source.start(0);
+
+				await context.resume();
+				expect(source.disposed).to.equal(true);
+				expect(createSpy.callCount).to.equal(0);
+				expect(startSpy).to.not.have.been.called;
+			} finally {
+				await context.close();
+				context.dispose();
+			}
 		});
 	});
 });

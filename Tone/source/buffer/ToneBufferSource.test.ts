@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
@@ -541,6 +542,44 @@ describe("ToneBufferSource", () => {
 				player.start(0).stop(0.1).stop(0.2);
 			}, 0.3);
 			expect(buff.getTimeOfLastSound()).to.be.closeTo(0.2, 0.02);
+		});
+
+		it("stops a started buffer source once on dispose without invoking onended", () => {
+			try {
+				const stopSpy = sinon.spy(
+					AudioBufferSourceNode.prototype,
+					"stop"
+				);
+				const idle = new ToneBufferSource(buffer);
+				idle.dispose();
+				expect(stopSpy.callCount).to.equal(0);
+
+				const source = new ToneBufferSource(buffer);
+				let ended = false;
+				source.onended = () => {
+					ended = true;
+				};
+				source.start();
+				source.dispose();
+				source.dispose();
+				expect(stopSpy.callCount).to.equal(1);
+				expect(ended).to.equal(false);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("cancels pending stop timeouts on dispose so onended does not fire", async () => {
+			let ended = false;
+			await Offline(() => {
+				const source = new ToneBufferSource(buffer);
+				source.onended = () => {
+					ended = true;
+				};
+				source.start(0).stop(0.05);
+				source.dispose();
+			}, 0.15);
+			expect(ended).to.equal(false);
 		});
 	});
 });

@@ -37,6 +37,11 @@ export class ToneConstantSource<
 	private _sourceStarted = false;
 
 	/**
+	 * Whether the native source was stopped
+	 */
+	private _sourceStopped = false;
+
+	/**
 	 * The offset of the signal generator
 	 */
 	readonly offset: Param<TypeName>;
@@ -83,6 +88,9 @@ export class ToneConstantSource<
 	 * Once the context is started, kick off source.
 	 */
 	private _contextStarted() {
+		if (this.disposed) {
+			return;
+		}
 		this._source = this.context.createConstantSource();
 		connect(this._source, this._gainNode);
 		this.offset?.setParam(this._source.offset);
@@ -113,16 +121,19 @@ export class ToneConstantSource<
 	protected _stopSource(time?: Seconds): void {
 		// state is already "stopped" here: OneShotSource defers this call
 		// until after _stopTime, so check the native node instead
-		if (this._sourceStarted) {
-			this._source?.stop(time);
+		if (this._sourceStarted && !this._sourceStopped) {
+			this._sourceStopped = true;
+			try {
+				this._source?.stop(time);
+			} catch {
+				// ignore if the native source is already stopped or invalid
+			}
 		}
 	}
 
 	dispose(): this {
 		super.dispose();
-		if (this.state === "started") {
-			this.stop();
-		}
+		this._stopSource();
 		this._source?.disconnect();
 		this.offset.dispose();
 		return this;
