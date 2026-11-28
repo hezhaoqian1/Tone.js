@@ -8,6 +8,7 @@ import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { Merge } from "../../component/channel/Merge.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { AMOscillator } from "./AMOscillator.js";
 import { FatOscillator } from "./FatOscillator.js";
@@ -502,6 +503,93 @@ describe("OmniOscillator", () => {
 						expect(clearTimeoutSpy.calledWith(id)).to.be.true;
 					}
 				}, 0.05);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("defers old oscillator disposal until after lookAhead + blockTime on a live context", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let omni: OmniOscillator<Oscillator> | undefined;
+			try {
+				let fakeTime = 1.0;
+				sinon.stub(ctx, "currentTime").get(() => fakeTime);
+				sinon
+					.stub(ctx, "now")
+					.callsFake(() => fakeTime + ctx.lookAhead);
+
+				const onstopSpy = sinon.spy();
+				omni = new OmniOscillator<Oscillator>({
+					context: ctx,
+					frequency: 440,
+					onstop: onstopSpy,
+					type: "sine",
+				}).start(1.0);
+				const oldOsc = (
+					omni as unknown as {
+						_oscillator: { readonly disposed: boolean };
+					}
+				)._oscillator;
+				const setTimeoutSpy = sinon.spy(ctx, "setTimeout");
+
+				omni.type = "fmsine";
+
+				expect(setTimeoutSpy.lastCall.args[1]).to.be.closeTo(
+					0.1 + omni.blockTime,
+					1e-9
+				);
+				expect(oldOsc.disposed).to.be.false;
+
+				fakeTime = 1.05;
+				ctx.emit("tick");
+				expect(oldOsc.disposed).to.be.false;
+
+				fakeTime = 1.1;
+				ctx.emit("tick");
+				expect(oldOsc.disposed).to.be.false;
+
+				fakeTime = 1.1 + omni.blockTime + 0.001;
+				ctx.emit("tick");
+				expect(oldOsc.disposed).to.be.true;
+				expect(onstopSpy.called).to.be.false;
+			} finally {
+				omni?.dispose();
+				await ctx.close();
+				ctx.dispose();
+				sinon.restore();
+			}
+		});
+
+		it("schedules disposal with blockTime delay when lookAhead is 0 in Offline", async () => {
+			let oldOsc!: { readonly disposed: boolean };
+			try {
+				await Offline((context) => {
+					const omni = new OmniOscillator<Oscillator>({
+						context,
+						frequency: 440,
+						type: "sine",
+					});
+					omni.start(0);
+					oldOsc = (
+						omni as unknown as {
+							_oscillator: { readonly disposed: boolean };
+						}
+					)._oscillator;
+
+					const setTimeoutSpy = sinon.spy(context, "setTimeout");
+					omni.type = "fmsine";
+
+					expect(context.lookAhead).to.equal(0);
+					expect(setTimeoutSpy.lastCall.args[1]).to.be.closeTo(
+						omni.blockTime,
+						1e-9
+					);
+					expect(oldOsc.disposed).to.be.false;
+				}, 0.05);
+				expect(oldOsc.disposed).to.be.true;
 			} finally {
 				sinon.restore();
 			}

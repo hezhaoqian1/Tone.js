@@ -68,6 +68,11 @@ export class FatOscillator
 	private _partialCount: number;
 
 	/**
+	 * Pending disposal timeouts for replaced oscillators
+	 */
+	private _pendingDisposals: Map<number, Oscillator[]> = new Map();
+
+	/**
 	 * @param frequency The oscillator's frequency.
 	 * @param type The type of the oscillator.
 	 * @param spread The detune spread between the oscillators.
@@ -191,8 +196,28 @@ export class FatOscillator
 	set count(count: number) {
 		assertRange(count, 1);
 		if (this._oscillators.length !== count) {
+			const now = this.now();
+			const isStarted = this.state === "started";
 			// dispose the previous oscillators
-			this._disposeOscillators();
+			if (
+				isStarted &&
+				this.context.lookAhead > 0 &&
+				this._oscillators.length > 0
+			) {
+				const oldOscillators = this._oscillators;
+				this._oscillators = [];
+				oldOscillators.forEach((osc) => {
+					osc.onstop = noOp;
+					osc.stop(now);
+				});
+				const timeoutId = this.context.setTimeout(() => {
+					this._pendingDisposals.delete(timeoutId);
+					this._disposeOscillatorList(oldOscillators);
+				}, this.context.lookAhead + this.blockTime);
+				this._pendingDisposals.set(timeoutId, oldOscillators);
+			} else {
+				this._disposeOscillators();
+			}
 			for (let i = 0; i < count; i++) {
 				const osc = new Oscillator({
 					context: this.context,
@@ -213,8 +238,8 @@ export class FatOscillator
 			}
 			// set the spread
 			this.spread = this._spread;
-			if (this.state === "started") {
-				this._forEach((osc) => osc.start());
+			if (isStarted) {
+				this._forEach((osc) => osc.start(now));
 			}
 		}
 	}
@@ -263,31 +288,46 @@ export class FatOscillator
 	}
 
 	/**
+	 * Disconnect and dispose a list of internal oscillators.
+	 */
+	private _disposeOscillatorList(oscillators: Oscillator[]): void {
+		oscillators.forEach((osc) => {
+			if (!osc.disposed) {
+				osc.onstop = noOp;
+				try {
+					this.frequency.disconnect(osc.frequency);
+				} catch {
+					// ignore if already disconnected
+				}
+				try {
+					this.detune.disconnect(osc.detune);
+				} catch {
+					// ignore if already disconnected
+				}
+				osc.dispose();
+			}
+		});
+	}
+
+	/**
 	 * Disconnect and dispose all internal oscillators.
 	 */
 	private _disposeOscillators(): void {
 		const oscillators = this._oscillators;
 		this._oscillators = [];
-		oscillators.forEach((osc) => {
-			osc.onstop = noOp;
-			try {
-				this.frequency.disconnect(osc.frequency);
-			} catch {
-				// ignore if already disconnected
-			}
-			try {
-				this.detune.disconnect(osc.detune);
-			} catch {
-				// ignore if already disconnected
-			}
-			osc.dispose();
-		});
+		this._disposeOscillatorList(oscillators);
 	}
 
 	/**
 	 * Clean up.
 	 */
 	dispose(): this {
+		const pendingDisposals = Array.from(this._pendingDisposals.entries());
+		this._pendingDisposals.clear();
+		for (const [timeoutId, oscillators] of pendingDisposals) {
+			this.context.clearTimeout(timeoutId);
+			this._disposeOscillatorList(oscillators);
+		}
 		this._disposeOscillators();
 		super.dispose();
 		this.frequency.dispose();

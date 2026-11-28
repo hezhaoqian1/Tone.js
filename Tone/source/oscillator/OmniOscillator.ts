@@ -297,7 +297,7 @@ export class OmniOscillator<OscType extends AnyOscillator>
 						if (!oldOsc.disposed) {
 							this._disposeOscillator(oldOsc);
 						}
-					}, this.blockTime);
+					}, this.context.lookAhead + this.blockTime);
 					this._pendingDisposals.set(timeoutId, oldOsc);
 				} else {
 					this._disposeOscillator(oldOsc);
