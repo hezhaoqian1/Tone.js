@@ -7,13 +7,16 @@ import {
 import { optionsFromArguments } from "../../core/util/Defaults.js";
 import { Analyser } from "./Analyser.js";
 
-export type MeterBaseOptions = ToneAudioNodeOptions;
+export interface MeterBaseOptions<ChannelCount extends number = 1>
+	extends ToneAudioNodeOptions {
+	channelCount?: ChannelCount;
+}
 
 /**
  * The base class for Metering classes.
  */
 export class MeterBase<
-	Options extends MeterBaseOptions,
+	Options extends MeterBaseOptions<ChannelCount>,
 	ChannelCount extends number,
 > extends ToneAudioNode<Options> {
 	readonly name: string = "MeterBase";
@@ -33,9 +36,13 @@ export class MeterBase<
 	 */
 	protected _analyser: Analyser<ChannelCount>;
 
-	constructor(options?: Partial<MeterBaseOptions>);
+	constructor(options?: Partial<MeterBaseOptions<number>>);
 	constructor() {
-		super(optionsFromArguments(MeterBase.getDefaults(), arguments));
+		const options = optionsFromArguments(
+			MeterBase.getDefaults(),
+			arguments
+		) as MeterBaseOptions<ChannelCount>;
+		super(options);
 
 		this.input =
 			this.output =
@@ -44,12 +51,18 @@ export class MeterBase<
 					context: this.context,
 					size: 256,
 					type: "waveform",
+					channels: (options.channelCount ?? 1) as ChannelCount,
 				});
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
-		this._analyser.dispose();
+		if (!this._analyser.disposed) {
+			this._analyser.dispose();
+		}
 		return this;
 	}
 }

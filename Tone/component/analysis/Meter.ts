@@ -2,11 +2,10 @@ import { dbToGain, gainToDb } from "../../core/type/Conversions.js";
 import { NormalRange } from "../../core/type/Units.js";
 import { warn } from "../../core/util/Debug.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { Analyser } from "./Analyser.js";
 import { MeterBase, MeterBaseOptions } from "./MeterBase.js";
 
 export interface MeterOptions<ChannelCount extends number>
-	extends MeterBaseOptions {
+	extends MeterBaseOptions<ChannelCount> {
 	smoothing: NormalRange;
 	normalRange: boolean;
 	channelCount: ChannelCount;
@@ -64,19 +63,9 @@ export class Meter<ChannelCount extends number = 1> extends MeterBase<
 		]);
 		super(options);
 
-		this.input =
-			this.output =
-			this._analyser =
-				new Analyser({
-					context: this.context,
-					size: 256,
-					type: "waveform",
-					channels: options.channelCount as ChannelCount,
-				});
-
 		this.smoothing = options.smoothing;
 		this.normalRange = options.normalRange;
-		this._rms = new Array(options.channelCount);
+		this._rms = new Array(this.channels);
 		this._rms.fill(0);
 	}
 
@@ -150,8 +139,13 @@ export class Meter<ChannelCount extends number = 1> extends MeterBase<
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
-		this._analyser.dispose();
+		if (!this._analyser.disposed) {
+			this._analyser.dispose();
+		}
 		return this;
 	}
 }
