@@ -57,12 +57,15 @@ export const singleIOProcess = /* javascript */ `
 		process(inputs, outputs, parameters) {
 			const input = inputs[0];
 			const output = outputs[0];
+			if (!output || output.length === 0) {
+				return !this.disposed;
+			}
 			// get the parameter values
-			const channelCount = Math.max(input?.length || 0, output.length);
+			const channelCount = output.length;
 			for (let sample = 0; sample < this.blockSize; sample++) {
 				this.updateParams(parameters, sample);
 				for (let channel = 0; channel < channelCount; channel++) {
-					const inputSample = input?.length ? input[channel][sample] : 0;
+					const inputSample = input && input[channel] ? input[channel][sample] : 0;
 					output[channel][sample] = this.generate(inputSample, channel, this.params);
 				}
 			}

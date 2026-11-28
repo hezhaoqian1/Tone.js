@@ -3,9 +3,15 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { ToneAudioWorkletOptions } from "../../core/worklet/ToneAudioWorklet.js";
 import { BitCrusher } from "../../effect/BitCrusher.js";
 import { Signal } from "../../signal/index.js";
-import { FeedbackCombFilter } from "./FeedbackCombFilter.js";
+import { Oscillator } from "../../source/oscillator/Oscillator.js";
+import { Merge } from "../channel/Merge.js";
+import {
+	FeedbackCombFilter,
+	FeedbackCombFilterOptions,
+} from "./FeedbackCombFilter.js";
 
 describe("FeedbackCombFilter", () => {
 	BasicTests(FeedbackCombFilter);
@@ -72,6 +78,91 @@ describe("FeedbackCombFilter", () => {
 			expect(buffer.getValueAtTime(0.101)).to.equal(1);
 			expect(buffer.getValueAtTime(0.201)).to.equal(0.5);
 			expect(buffer.getValueAtTime(0.301)).to.equal(0.25);
+		});
+
+		it("handles mono input to stereo output without processor errors", async () => {
+			const errors: string[] = [];
+			const buffer = await Offline(
+				() => {
+					const options: Partial<
+						FeedbackCombFilterOptions & ToneAudioWorkletOptions
+					> = {
+						delayTime: 0.05,
+						resonance: 0.4,
+						workletOptions: {
+							channelCount: 1,
+							channelCountMode: "explicit",
+							outputChannelCount: [2],
+						},
+					};
+					const fbcf = new FeedbackCombFilter(
+						options
+					).toDestination();
+					fbcf.onprocessorerror = (msg) => errors.push(msg);
+					const osc = new Oscillator(440, "sine").connect(fbcf);
+					osc.start(0);
+				},
+				0.2,
+				2
+			);
+			expect(errors).to.have.lengthOf(0);
+			const rmsAtDelay = buffer.getRmsAtTime(0.06);
+			const ch0RmsAtDelay = Array.isArray(rmsAtDelay)
+				? rmsAtDelay[0]
+				: rmsAtDelay;
+			expect(ch0RmsAtDelay).to.be.greaterThan(0.05);
+			const rms = buffer.getRmsAtTime(0.1);
+			const ch0Rms = Array.isArray(rms) ? rms[0] : rms;
+			expect(ch0Rms).to.be.greaterThan(0.05);
+			const channels = buffer.toArray();
+			expect(channels).to.have.lengthOf(2);
+			for (const channel of channels) {
+				for (let i = 0; i < channel.length; i++) {
+					expect(Number.isFinite(channel[i])).to.equal(true);
+				}
+			}
+		});
+
+		it("handles stereo input to mono output without processor errors", async () => {
+			const errors: string[] = [];
+			const buffer = await Offline(
+				() => {
+					const options: Partial<
+						FeedbackCombFilterOptions & ToneAudioWorkletOptions
+					> = {
+						delayTime: 0.05,
+						resonance: 0.4,
+						workletOptions: {
+							channelCount: 2,
+							channelCountMode: "explicit",
+							outputChannelCount: [1],
+						},
+					};
+					const fbcf = new FeedbackCombFilter(
+						options
+					).toDestination();
+					fbcf.onprocessorerror = (msg) => errors.push(msg);
+					const merge = new Merge(2).connect(fbcf);
+					new Oscillator(440, "sine").connect(merge, 0, 0).start(0);
+					new Oscillator(440, "sine").connect(merge, 0, 1).start(0);
+				},
+				0.2,
+				1
+			);
+			expect(errors).to.have.lengthOf(0);
+			const rmsAtDelay = buffer.getRmsAtTime(0.06);
+			const monoRmsAtDelay = Array.isArray(rmsAtDelay)
+				? rmsAtDelay[0]
+				: rmsAtDelay;
+			expect(monoRmsAtDelay).to.be.greaterThan(0.05);
+			const rms = buffer.getRmsAtTime(0.1);
+			const monoRms = Array.isArray(rms) ? rms[0] : rms;
+			expect(monoRms).to.be.greaterThan(0.05);
+			const channels = buffer.toArray();
+			expect(channels).to.have.lengthOf(1);
+			for (let i = 0; i < channels[0].length; i++) {
+				expect(Number.isFinite(channels[0][i])).to.equal(true);
+			}
 		});
 	});
 

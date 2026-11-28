@@ -19,11 +19,23 @@ const delayLine = /* javascript */ `
 		}
 
 		/**
+		 * Ensure a channel buffer and writeHead exist for the given channel index
+		 * @param channel number
+		 */
+		_ensureChannel(channel) {
+			if (!this.buffer[channel]) {
+				this.buffer[channel] = new Float32Array(this.size);
+				this.writeHead[channel] = 0;
+			}
+		}
+
+		/**
 		 * Push a value onto the end
 		 * @param channel number
 		 * @param value number
 		 */
 		push(channel, value) {
+			this._ensureChannel(channel);
 			this.writeHead[channel] += 1;
 			if (this.writeHead[channel] >= this.size) {
 				this.writeHead[channel] = 0;
@@ -37,6 +49,7 @@ const delayLine = /* javascript */ `
 		 * @param delay number delay samples
 		 */
 		get(channel, delay) {
+			this._ensureChannel(channel);
 			let readHead = this.writeHead[channel] - Math.floor(delay);
 			if (readHead < 0) {
 				readHead += this.size;
@@ -50,6 +63,7 @@ const delayLine = /* javascript */ `
 		 * @param delay number delay samples
 		 */
 		getReverse(channel, delay) {
+			this._ensureChannel(channel);
 			if (!this.size || !delay) {
 				return 0;
 			}

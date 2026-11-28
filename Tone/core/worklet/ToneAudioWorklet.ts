@@ -1,3 +1,4 @@
+import { BaseContext } from "../context/BaseContext.js";
 import {
 	ToneAudioNode,
 	ToneAudioNodeOptions,
@@ -51,18 +52,14 @@ export abstract class ToneAudioWorklet<
 	constructor(options: Options) {
 		super(options);
 
-		const blobUrl = URL.createObjectURL(
-			new Blob([getWorkletGlobalScope()], { type: "text/javascript" })
-		);
 		const name = this._audioWorkletName();
 
 		this._dummyGain = this.context.createGain();
 		this._dummyParam = this._dummyGain.gain;
 
 		// Register the processor
-		let workletPromise = ToneAudioWorklet._workletPromises.get(
-			this.context
-		);
+		const context = this.context;
+		let workletPromise = ToneAudioWorklet._workletPromises.get(context);
 
 		if (options.workletOptions) {
 			this.workletOptions = Object.assign(
@@ -73,13 +70,36 @@ export abstract class ToneAudioWorklet<
 		}
 
 		if (workletPromise === undefined) {
-			workletPromise = this.context.addAudioWorkletModule(blobUrl);
+			const blobUrl = URL.createObjectURL(
+				new Blob([getWorkletGlobalScope()], { type: "text/javascript" })
+			);
+			try {
+				workletPromise = context.addAudioWorkletModule(blobUrl);
+			} catch (err) {
+				URL.revokeObjectURL(blobUrl);
+				throw err;
+			}
 
-			ToneAudioWorklet._workletPromises.set(this.context, workletPromise);
+			const currentPromise = workletPromise;
+			ToneAudioWorklet._workletPromises.set(context, currentPromise);
+			currentPromise.then(
+				() => {
+					URL.revokeObjectURL(blobUrl);
+				},
+				() => {
+					URL.revokeObjectURL(blobUrl);
+					if (
+						ToneAudioWorklet._workletPromises.get(context) ===
+						currentPromise
+					) {
+						ToneAudioWorklet._workletPromises.delete(context);
+					}
+				}
+			);
 		}
 
 		workletPromise.then(() => {
-			// create the worklet when it's read
+			// create the worklet when it's ready
 			if (!this.disposed) {
 				this._worklet = this.context.createAudioWorkletNode(
 					name,
@@ -89,10 +109,10 @@ export abstract class ToneAudioWorklet<
 					this.onprocessorerror((e as ErrorEvent).message);
 				this.onReady(this._worklet);
 			}
-		});
+		}, noOp);
 	}
 
-	private static _workletPromises = new WeakMap<any, Promise<void>>();
+	private static _workletPromises = new WeakMap<BaseContext, Promise<void>>();
 
 	dispose(): this {
 		super.dispose();

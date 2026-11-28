@@ -383,19 +383,24 @@ export class Context extends BaseContext {
 	 * Add an AudioWorkletProcessor module
 	 * @param url The url of the module
 	 */
-	async addAudioWorkletModule(url: string): Promise<void> {
-		assert(
-			isDefined(this.rawContext.audioWorklet),
-			"AudioWorkletNode is only available in a secure context (https or localhost)"
-		);
-		const workletPromise = this.rawContext.audioWorklet.addModule(url);
+	addAudioWorkletModule(url: string): Promise<void> {
+		try {
+			assert(
+				isDefined(this.rawContext.audioWorklet),
+				"AudioWorkletNode is only available in a secure context (https or localhost)"
+			);
+			const workletPromise = this.rawContext.audioWorklet.addModule(url);
 
-		this._workletPromises.add(workletPromise);
-		workletPromise.finally(() =>
-			this._workletPromises.delete(workletPromise)
-		);
+			this._workletPromises.add(workletPromise);
+			const cleanup = () => {
+				this._workletPromises.delete(workletPromise);
+			};
+			workletPromise.then(cleanup, cleanup);
 
-		return workletPromise;
+			return workletPromise;
+		} catch (err) {
+			return Promise.reject(err);
+		}
 	}
 
 	/**
