@@ -165,7 +165,7 @@ export class Filter extends ToneAudioNode<FilterOptions> {
 
 		this._rolloff = rolloffNum;
 		this.input.disconnect();
-		this._filters.forEach((filter) => filter.disconnect());
+		this._disposeFilters();
 
 		this._filters = new Array(cascadingCount);
 		for (let count = 0; count < cascadingCount; count++) {
@@ -209,13 +209,25 @@ export class Filter extends ToneAudioNode<FilterOptions> {
 	}
 
 	/**
+	 * Disconnect and dispose all internal biquad filters.
+	 */
+	private _disposeFilters(): void {
+		this._filters.forEach((filter) => {
+			this.frequency.disconnect(filter.frequency);
+			this.detune.disconnect(filter.detune);
+			this.Q.disconnect(filter.Q);
+			this.gain.disconnect(filter.gain);
+			filter.dispose();
+		});
+		this._filters = [];
+	}
+
+	/**
 	 * Clean up.
 	 */
 	dispose(): this {
+		this._disposeFilters();
 		super.dispose();
-		this._filters.forEach((filter) => {
-			filter.dispose();
-		});
 		writable(this, ["detune", "frequency", "gain", "Q"]);
 		this.frequency.dispose();
 		this.Q.dispose();

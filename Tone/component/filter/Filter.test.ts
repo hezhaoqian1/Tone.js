@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Gain } from "../../core/context/Gain.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { Filter, FilterRollOff } from "./Filter.js";
 
@@ -120,6 +121,56 @@ describe("Filter", () => {
 			}, 0.2);
 			expect(buffer.getRmsAtTime(0.05)).to.be.within(0.37, 0.53);
 			expect(buffer.getRmsAtTime(0.1)).to.be.within(0.37, 0.53);
+		});
+
+		it("preserves external frequency signal connections across rolloff switches", async () => {
+			const buffer = await Offline(() => {
+				const filter = new Filter(500, "lowpass", -12);
+				const probe = new Gain(1).toDestination();
+				filter.frequency.connect(probe);
+				filter.rolloff = -24;
+				filter.rolloff = -48;
+				filter.rolloff = -12;
+			}, 0.05);
+			expect(buffer.getValueAtTime(0.02)).to.be.closeTo(500, 0.01);
+		});
+
+		it("updates attenuation cleanly across repeated rolloff switches", async () => {
+			const renderRolloffSequence = async (
+				sequence: FilterRollOff[]
+			): Promise<number> => {
+				const buffer = await Offline(() => {
+					const filter = new Filter(
+						700,
+						"lowpass",
+						-12
+					).toDestination();
+					filter.Q.value = 0;
+					for (const rolloff of sequence) {
+						filter.rolloff = rolloff;
+					}
+					const osc = new Oscillator(880).connect(filter);
+					osc.start(0);
+				}, 0.2);
+				const rms = buffer.getRmsAtTime(0.1);
+				return Array.isArray(rms) ? rms[0] : rms;
+			};
+			const rms12 = await renderRolloffSequence([-24, -48, -96, -12]);
+			const rms48 = await renderRolloffSequence([-24, -96, -48]);
+			expect(rms12).to.be.within(0.37, 0.53);
+			expect(rms48).to.be.lessThan(rms12);
+			expect(rms48).to.be.greaterThan(0);
+		});
+
+		it("disposes cleanly when called twice after repeated rolloff switches", () => {
+			const filter = new Filter(1000, "lowpass", -12);
+			const sequence: FilterRollOff[] = [-24, -48, -96, -12];
+			for (let i = 0; i < 8; i++) {
+				filter.rolloff = sequence[i % sequence.length];
+			}
+			filter.dispose();
+			filter.dispose();
+			expect(filter.disposed).to.be.true;
 		});
 	});
 });
