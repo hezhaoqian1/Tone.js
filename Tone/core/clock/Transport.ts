@@ -344,10 +344,14 @@ export class TransportInstance
 		callback: TransportCallback,
 		time: TransportTime | TransportTimeClass
 	): number {
+		const ticks =
+			time instanceof TicksClass
+				? time.toTicks()
+				: new TransportTimeClass(this.context, time).toTicks();
 		const event = new TransportEvent(this, {
 			callback,
 			once: true,
-			time: new TransportTimeClass(this.context, time).toTicks(),
+			time: ticks,
 		});
 		return this._addEvent(event, this._timeline);
 	}

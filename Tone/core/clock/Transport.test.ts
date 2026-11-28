@@ -1005,6 +1005,66 @@ describe("Transport", () => {
 			}, 0.3);
 			expect(invocations).to.equal(2);
 		});
+
+		it("preserves exact fractional-tick start times without doubling remainder", async () => {
+			const fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => {
+						fired.push(time);
+					},
+					"4n",
+					0.001
+				);
+				transport.start(0);
+			}, 1.6);
+			expect(fired.length).to.equal(4);
+			for (let k = 0; k < fired.length; k++) {
+				expect(fired[k]).to.be.closeTo(0.001 + k * 0.5, 1e-6);
+			}
+		});
+
+		it("fires all occurrences accurately for sub-tick intervals", async () => {
+			const fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				const tickSec = 60 / (120 * transport.PPQ);
+				transport.scheduleRepeat(
+					(time) => {
+						fired.push(time);
+					},
+					0.25 * tickSec,
+					0,
+					2 * tickSec
+				);
+				transport.start(0);
+			}, 0.05);
+			const tickSec = 60 / (120 * 192);
+			expect(fired.length).to.equal(8);
+			for (let k = 0; k < fired.length; k++) {
+				expect(fired[k]).to.be.closeTo(k * 0.25 * tickSec, 1e-6);
+			}
+		});
+
+		it("immediately halts remaining sub-tick occurrences when cleared inside its callback", async () => {
+			const fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				const tickSec = 60 / (120 * transport.PPQ);
+				const repeatId = transport.scheduleRepeat((time) => {
+					fired.push(time);
+					if (fired.length === 2) {
+						transport.clear(repeatId);
+					}
+				}, 0.25 * tickSec);
+				transport.start(0);
+			}, 0.05);
+			expect(fired.length).to.equal(2);
+		});
 	});
 
 	context("scheduleOnce", () => {

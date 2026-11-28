@@ -26,14 +26,14 @@ export class TransportRepeatEvent extends TransportEvent {
 	private _interval: Ticks;
 
 	/**
-	 * The ID of the current timeline event
+	 * Scheduled child one-shot event entries grouped by integer tick.
 	 */
-	private _currentId = -1;
+	private _scheduled: Array<{ id: number; intTick: number }> = [];
 
 	/**
-	 * The ID of the next timeline event
+	 * Integer step index from floatTime used to compute _nextTick without cumulative float drift.
 	 */
-	private _nextId = -1;
+	private _stepIndex = 0;
 
 	/**
 	 * The time of the next event
@@ -80,66 +80,107 @@ export class TransportRepeatEvent extends TransportEvent {
 	}
 
 	/**
-	 * Invoke the callback. Returns the tick time which
-	 * the next event should be scheduled at.
+	 * Invoke the callback. Child one-shot events already applied sub-tick remainder timing.
 	 * @param  time  The AudioContext time in seconds of the event
 	 */
 	invoke(time: Seconds): void {
-		// create more events if necessary
-		this._createEvents();
-		// call the super class
-		super.invoke(time);
-	}
-
-	/**
-	 * Create an event on the transport on the nextTick
-	 */
-	private _createEvent(): number {
-		if (LT(this._nextTick, this.floatTime + this.duration)) {
-			return this.transport.scheduleOnce(
-				this.invoke.bind(this),
-				new TicksClass(this.context, this._nextTick).toSeconds()
-			);
+		if (!this.callback) {
+			return;
 		}
-		return -1;
+		this._fillScheduled();
+		this.callback(time);
 	}
 
 	/**
-	 * Push more events onto the timeline to keep up with the position of the timeline
+	 * Invoke a specific scheduled child occurrence, pruning it before queuing ahead.
 	 */
-	private _createEvents(): void {
-		// if the next tick is within the bounds set by "duration"
-		if (
-			LT(this._nextTick + this._interval, this.floatTime + this.duration)
+	private _invokeEntry(
+		entry: { id: number; intTick: number },
+		time: Seconds
+	): void {
+		if (!this.callback) {
+			return;
+		}
+		const idx = this._scheduled.indexOf(entry);
+		if (idx !== -1) {
+			this._scheduled.splice(idx, 1);
+		}
+		this._fillScheduled();
+		this.callback?.(time);
+	}
+
+	/**
+	 * Count distinct integer ticks currently queued in `_scheduled`.
+	 */
+	private _distinctScheduledTickCount(): number {
+		let count = 0;
+		let prevTick = NaN;
+		for (const entry of this._scheduled) {
+			if (entry.intTick !== prevTick) {
+				count++;
+				prevTick = entry.intTick;
+			}
+		}
+		return count;
+	}
+
+	/**
+	 * Queue upcoming integer-tick groups until two distinct integer ticks are scheduled ahead.
+	 */
+	private _fillScheduled(): void {
+		if (this._interval <= 0) {
+			return;
+		}
+		const endTick = this.floatTime + this.duration;
+		while (
+			this._distinctScheduledTickCount() < 2 &&
+			LT(this._nextTick, endTick)
 		) {
-			this._nextTick += this._interval;
-			this._currentId = this._nextId;
-			this._nextId = this.transport.scheduleOnce(
-				this.invoke.bind(this),
-				new TicksClass(this.context, this._nextTick).toSeconds()
-			);
+			const groupTick = Math.floor(this._nextTick);
+			while (
+				LT(this._nextTick, endTick) &&
+				Math.floor(this._nextTick) === groupTick
+			) {
+				const scheduledTick = this._nextTick;
+				this._stepIndex++;
+				this._nextTick =
+					this.floatTime + this._stepIndex * this._interval;
+				const entry = { id: -1, intTick: groupTick };
+				entry.id = this.transport.scheduleOnce(
+					(time) => this._invokeEntry(entry, time),
+					new TicksClass(this.context, scheduledTick)
+				);
+				this._scheduled.push(entry);
+			}
 		}
+	}
+
+	/**
+	 * Clear all currently queued child one-shot events from the transport.
+	 */
+	private _clearScheduled(): void {
+		for (const entry of this._scheduled) {
+			this.transport.clear(entry.id);
+		}
+		this._scheduled = [];
 	}
 
 	/**
 	 * Re-compute the events when the transport time has changed from a start/ticks/loopStart event
 	 */
 	private _restart(time?: Time): void {
-		this.transport.clear(this._currentId);
-		this.transport.clear(this._nextId);
-		// start at the first event
-		this._nextTick = this.floatTime;
+		this._clearScheduled();
 		const ticks = this.transport.getTicksAtTime(time);
-		if (GT(ticks, this.time)) {
+		if (GT(ticks, this.floatTime) && this._interval > 0) {
 			// the event is not being scheduled from the beginning and should be offset
-			this._nextTick =
-				this.floatTime +
-				Math.ceil((ticks - this.floatTime) / this._interval) *
-					this._interval;
+			this._stepIndex = Math.ceil(
+				(ticks - this.floatTime) / this._interval
+			);
+		} else {
+			this._stepIndex = 0;
 		}
-		this._currentId = this._createEvent();
-		this._nextTick += this._interval;
-		this._nextId = this._createEvent();
+		this._nextTick = this.floatTime + this._stepIndex * this._interval;
+		this._fillScheduled();
 	}
 
 	/**
@@ -147,8 +188,7 @@ export class TransportRepeatEvent extends TransportEvent {
 	 */
 	dispose(): this {
 		super.dispose();
-		this.transport.clear(this._currentId);
-		this.transport.clear(this._nextId);
+		this._clearScheduled();
 		this.transport.off("start", this._boundRestart);
 		this.transport.off("loopStart", this._boundRestart);
 		this.transport.off("ticks", this._boundRestart);

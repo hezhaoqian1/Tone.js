@@ -32,7 +32,7 @@ export class TransportEvent {
 	/**
 	 * The callback to invoke
 	 */
-	private callback?: (time: Seconds) => void;
+	protected callback?: (time: Seconds) => void;
 
 	/**
 	 * If the event should be removed after being invoked.
