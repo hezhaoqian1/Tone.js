@@ -492,5 +492,27 @@ describe("Source", () => {
 
 			expect(onStopCount).to.equal(1);
 		});
+
+		it("clears superseded future stop events when stopped earlier and restarted", async () => {
+			const output = await Offline(({ transport }) => {
+				const source = new Oscillator(440).toDestination();
+				source.sync().start(0).stop(1.0).stop(0.5).start(0.75);
+				transport.start(0);
+			}, 1.3);
+			expect(output.getRmsAtTime(0.25)).to.be.greaterThan(0.1);
+			expect(output.getRmsAtTime(0.6)).to.equal(0);
+			expect(output.getRmsAtTime(0.85)).to.be.greaterThan(0.1);
+			// Must remain audible past the canceled 1.0s stop
+			expect(output.getRmsAtTime(1.15)).to.be.greaterThan(0.1);
+		});
+
+		it("clears a superseded future start event when stopped before it", async () => {
+			const output = await Offline(({ transport }) => {
+				const source = new Oscillator(440).toDestination();
+				source.sync().start(0.5).stop(0.2);
+				transport.start(0);
+			}, 0.8);
+			expect(output.isSilent()).to.be.true;
+		});
 	});
 });

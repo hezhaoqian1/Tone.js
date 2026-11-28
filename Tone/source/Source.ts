@@ -12,7 +12,7 @@ import { Decibels, Seconds, Time } from "../core/type/Units.js";
 import { assert, assertContextRunning } from "../core/util/Debug.js";
 import { defaultArg } from "../core/util/Defaults.js";
 import { noOp, readOnly } from "../core/util/Interface.js";
-import { GT } from "../core/util/Math.js";
+import { GT, GTE } from "../core/util/Math.js";
 import {
 	BasicPlaybackState,
 	StateTimeline,
@@ -95,9 +95,9 @@ export abstract class Source<
 	protected _synced = false;
 
 	/**
-	 * Keep track of all of the scheduled event ids
+	 * Keep track of all of the scheduled transport event ids and their scheduled times
 	 */
-	private _scheduled: number[] = [];
+	private _scheduled: Array<{ id: number; time: Seconds }> = [];
 
 	/**
 	 * Placeholder functions for syncing/unsyncing to transport
@@ -187,6 +187,19 @@ export abstract class Source<
 	}
 
 	/**
+	 * Clear any scheduled transport events at or after the given transport time.
+	 */
+	private _clearScheduledAfter(time: Seconds): void {
+		this._scheduled = this._scheduled.filter((entry) => {
+			if (GTE(entry.time, time)) {
+				this.context.transport.clear(entry.id);
+				return false;
+			}
+			return true;
+		});
+	}
+
+	/**
 	 * Ensure that the scheduled time is not before the current time.
 	 * Should only be used when scheduled unsynced.
 	 */
@@ -243,7 +256,7 @@ export abstract class Source<
 				const sched = this.context.transport.schedule((t) => {
 					this._start(t, offset, duration);
 				}, computedTime);
-				this._scheduled.push(sched);
+				this._scheduled.push({ id: sched, time: computedTime });
 
 				// if the transport is already started
 				// and the time is greater than where the transport is
@@ -288,11 +301,12 @@ export abstract class Source<
 			if (!this._synced) {
 				this._stop(computedTime);
 			} else {
+				this._clearScheduledAfter(computedTime);
 				const sched = this.context.transport.schedule(
 					this._stop.bind(this),
 					computedTime
 				);
-				this._scheduled.push(sched);
+				this._scheduled.push({ id: sched, time: computedTime });
 			}
 			this._state.cancel(computedTime);
 			this._state.setStateAtTime("stopped", computedTime);
@@ -394,7 +408,7 @@ export abstract class Source<
 		}
 		this._synced = false;
 		// clear all of the scheduled ids
-		this._scheduled.forEach((id) => this.context.transport.clear(id));
+		this._scheduled.forEach(({ id }) => this.context.transport.clear(id));
 		this._scheduled = [];
 		this._state.cancel(0);
 		// stop it also
