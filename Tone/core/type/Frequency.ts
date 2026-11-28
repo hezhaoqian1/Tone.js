@@ -167,10 +167,17 @@ export class FrequencyClass<Type extends number = Hertz> extends TimeClass<
 	}
 
 	/**
+	 * Return the value of the frequency in hertz.
+	 */
+	toFrequency(): Hertz {
+		return this.valueOf();
+	}
+
+	/**
 	 * Return the duration of one cycle in seconds.
 	 */
 	toSeconds(): Seconds {
-		return 1 / super.toSeconds();
+		return 1 / this.toFrequency();
 	}
 
 	/**

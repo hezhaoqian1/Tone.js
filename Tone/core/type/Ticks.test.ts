@@ -142,6 +142,40 @@ describe("TicksClass", () => {
 				44100
 			);
 		});
+
+		it("preserves fractional tick values with explicit 'i' unit and decimal 'i' strings", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				expect(Ticks(4.8, "i").valueOf()).to.equal(4.8);
+				expect(Ticks("4.8i").valueOf()).to.equal(4.8);
+				expect(Time(4.8, "i").toSeconds()).to.be.closeTo(
+					(4.8 / transport.PPQ) * 0.5,
+					1e-12
+				);
+				expect(Time("4.8i").toSeconds()).to.be.closeTo(
+					(4.8 / transport.PPQ) * 0.5,
+					1e-12
+				);
+				transport.loopEnd = 0.2;
+				expect(transport.loopEnd).to.be.closeTo(0.2, 1e-12);
+			});
+		});
+
+		it("does not drop a tick on exact integer tick counts at repeating-decimal BPMs", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 124;
+				expect(Ticks("5s").valueOf()).to.equal(1984);
+				transport.bpm.value = 113;
+				expect(Ticks("45s").valueOf()).to.equal(16272);
+				transport.bpm.value = 140;
+				expect(Ticks("3s").valueOf()).to.equal(1344);
+				// non-integer tick counts still floor properly
+				transport.bpm.value = 120;
+				expect(Ticks("0.499999s").valueOf()).to.equal(191);
+				expect(Ticks(Infinity, "s").valueOf()).to.equal(Infinity);
+				expect(Ticks(-Infinity, "s").valueOf()).to.equal(-Infinity);
+			});
+		});
 	});
 
 	context("Quantizes values", () => {
@@ -167,6 +201,60 @@ describe("TicksClass", () => {
 					).to.be.closeTo(transport.PPQ * 2, 1);
 				});
 			}, 0.6);
+		});
+
+		it("computes @-quantized ticks accurately after a BPM change and returns 0 when not started", async () => {
+			let atBoundary4n = -1;
+			let atBoundary1m = -1;
+			let midBeat4n = -1;
+			let midBeat1m = -1;
+			let stoppedQuant = -1;
+			let pausedQuant = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					stoppedQuant = new TicksClass(context, "@4n").valueOf();
+					transport.start(0);
+					return [
+						atTime(2.0, () => {
+							transport.bpm.value = 120;
+							atBoundary4n = new TicksClass(
+								context,
+								"@4n"
+							).valueOf();
+							atBoundary1m = new TicksClass(
+								context,
+								"@1m"
+							).toTicks();
+						}),
+						atTime(2.125, () => {
+							midBeat4n = new TicksClass(
+								context,
+								"@4n"
+							).valueOf();
+							midBeat1m = new TicksClass(
+								context,
+								"@1m"
+							).valueOf();
+							transport.pause(2.125);
+							pausedQuant = new TicksClass(
+								context,
+								"@4n"
+							).valueOf();
+						}),
+					];
+				},
+				2.5,
+				1,
+				16384
+			);
+			expect(stoppedQuant).to.equal(0);
+			expect(atBoundary4n).to.equal(576);
+			expect(atBoundary1m).to.equal(768);
+			expect(midBeat4n).to.equal(576);
+			expect(midBeat1m).to.equal(768);
+			expect(pausedQuant).to.equal(0);
 		});
 	});
 

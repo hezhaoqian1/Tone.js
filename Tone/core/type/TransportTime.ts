@@ -1,6 +1,6 @@
 import { getContext } from "../Global.js";
 import { Seconds, Ticks } from "../type/Units.js";
-import { isDefined } from "../util/TypeCheck.js";
+import { isString, isUndef } from "../util/TypeCheck.js";
 import { TimeClass } from "./Time.js";
 import { TimeBaseUnit, TimeExpression, TimeValue } from "./TimeBase.js";
 
@@ -24,18 +24,66 @@ export class TransportTimeClass<
 	}
 
 	/**
+	 * Compute the Transport's tick position at the next subdivision matching `capture`.
+	 */
+	protected _nextSubdivisionTicks(capture: string): Ticks {
+		const transport = this.context.transport;
+		if (transport.state !== "started") {
+			return 0;
+		}
+		const quantTo = new TimeClass(this.context, capture).valueOf();
+		const nextSubdivisionAudioTime = transport.nextSubdivision(quantTo);
+		const ticks = transport.getTicksAtTime(nextSubdivisionAudioTime);
+		const rounded = Math.round(ticks);
+		return Math.abs(ticks - rounded) <
+			Math.max(1e-11, Math.abs(ticks) * 1e-12)
+			? rounded
+			: ticks;
+	}
+
+	/**
 	 * Return the time in ticks.
 	 */
 	toTicks(): Ticks {
-		if (isDefined(this._val)) {
-			return super.toTicks();
+		if (this._val instanceof TransportTimeClass) {
+			return this._val.toTicks();
 		}
-		// read the transport's actual current tick instead of re-deriving it
-		// from elapsed seconds at the current bpm, which ignores tempo changes.
-		// round up to the next tick since the current one may already be
-		// in the middle of being processed by the clock.
 		const transport = this.context.transport;
-		return Math.ceil(transport.getTicksAtTime(transport.now()));
+		if (isUndef(this._val)) {
+			// read the transport's actual current tick instead of re-deriving it
+			// from elapsed seconds at the current bpm, which ignores tempo changes.
+			// round up to the next tick since the current one may already be
+			// in the middle of being processed by the clock.
+			return Math.ceil(transport.getTicksAtTime(transport.now()));
+		}
+		if (isString(this._val)) {
+			const trimmed = this._val.trim();
+			const unit: string | undefined = this._units;
+			if (isUndef(unit) || unit === "now") {
+				const nowMatch = trimmed.match(this._expressions.now.regexp);
+				if (nowMatch) {
+					const currentTicks = Math.ceil(
+						transport.getTicksAtTime(transport.now())
+					);
+					return (
+						currentTicks +
+						new TransportTimeClass(
+							this.context,
+							nowMatch[1]
+						).toTicks()
+					);
+				}
+			}
+			if (isUndef(unit) || unit === "quantize") {
+				const quantizeMatch = trimmed.match(
+					this._expressions.quantize.regexp
+				);
+				if (quantizeMatch) {
+					return this._nextSubdivisionTicks(quantizeMatch[1]);
+				}
+			}
+		}
+		return super.toTicks();
 	}
 
 	protected _getExpressions(): TimeExpression<Type> {
@@ -44,13 +92,15 @@ export class TransportTimeClass<
 		// instead of AudioContext time.
 		expressions.quantize = {
 			method: (capture: string): Type => {
+				const transport = this.context.transport;
+				if (transport.state !== "started") {
+					return 0 as Type;
+				}
 				const quantTo = new TimeClass(this.context, capture).valueOf();
 				const nextSubdivisionAudioTime =
-					this.context.transport.nextSubdivision(quantTo);
+					transport.nextSubdivision(quantTo);
 				return this._secondsToUnits(
-					this.context.transport.getSecondsAtTime(
-						nextSubdivisionAudioTime
-					)
+					transport.getSecondsAtTime(nextSubdivisionAudioTime)
 				);
 			},
 			regexp: /^@(.+)/,

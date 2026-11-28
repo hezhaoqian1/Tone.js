@@ -338,6 +338,49 @@ describe("Sequence", () => {
 				transport.start();
 			}, 0.5);
 		});
+
+		it("schedules fractional-tick quintuplet subdivisions without parseInt truncation", async () => {
+			const cases = [
+				{
+					ppq: 192,
+					subdivision: "8n" as const,
+					subdivTicks: 96,
+					duration: 0.35,
+				},
+				{
+					ppq: 24,
+					subdivision: "4n" as const,
+					subdivTicks: 24,
+					duration: 0.6,
+				},
+			];
+			for (const { ppq, subdivision, subdivTicks, duration } of cases) {
+				const hits: Array<{ time: number; value: number }> = [];
+				await Offline(({ transport }) => {
+					transport.PPQ = ppq;
+					transport.bpm.value = 120;
+					const seq = new Sequence(
+						(time, value) => {
+							hits.push({ time, value });
+						},
+						[[0, 1, 2, 3, 4]],
+						subdivision
+					).start(0);
+					seq.loop = false;
+					transport.start(0);
+				}, duration);
+				const ticksPerSecond = 2 * ppq;
+				expect(hits.length).to.equal(5);
+				for (let i = 0; i < 5; i++) {
+					expect(hits[i].value).to.equal(i);
+					const expectedTick = Math.round((i * subdivTicks) / 5);
+					expect(hits[i].time).to.be.closeTo(
+						expectedTick / ticksPerSecond,
+						1e-6
+					);
+				}
+			}
+		});
 	});
 
 	context("Looping", () => {

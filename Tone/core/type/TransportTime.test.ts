@@ -5,7 +5,7 @@ import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { getContext } from "../Global.js";
 import { Frequency } from "./Frequency.js";
 import { Ticks } from "./Ticks.js";
-import { Time } from "./Time.js";
+import { Time, TimeClass } from "./Time.js";
 import { TransportTime, TransportTimeClass } from "./TransportTime.js";
 
 describe("TransportTimeClass", () => {
@@ -211,6 +211,196 @@ describe("TransportTimeClass", () => {
 					"1:0:0"
 				);
 			});
+		});
+
+		it("computes accurate ticks for +relative and @quantized expressions after a BPM change", async () => {
+			let plusZeroTicks = -1;
+			let plusQuarterTicks = -1;
+			let plusQuarterAfterSecondsTicks = -1;
+			let plusQuarterSeconds = -1;
+			let wrappedPlusQuarterTicks = -1;
+			let quantQuarterTicks = -1;
+			let quantQuarterAfterSecondsTicks = -1;
+			let quantQuarterSeconds = -1;
+			let quantMeasureTicks = -1;
+			let wrappedQuantQuarterTicks = -1;
+			let midBeatPlusZeroTicks = -1;
+			let midBeatPlusQuarterTicks = -1;
+			let midBeatQuantQuarterTicks = -1;
+			let stoppedQuantTicks = -1;
+			let stoppedQuantSeconds = -1;
+			let pausedPlusQuarterTicks = -1;
+			let pausedQuantTicks = -1;
+			let scheduledPlusTime = -1;
+			let scheduledQuantTime = -1;
+
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					stoppedQuantTicks = new TransportTimeClass(
+						context,
+						"@4n"
+					).toTicks();
+					stoppedQuantSeconds = new TransportTimeClass(
+						context,
+						"@4n"
+					).valueOf();
+					transport.start(0);
+					return [
+						atTime(2.0, () => {
+							transport.bpm.value = 120;
+							plusZeroTicks = new TransportTimeClass(
+								context,
+								"+0"
+							).toTicks();
+							plusQuarterTicks = new TransportTimeClass(
+								context,
+								"+4n"
+							).toTicks();
+							const plusQuarter = new TransportTimeClass(
+								context,
+								"+4n"
+							);
+							plusQuarterSeconds = plusQuarter.toSeconds();
+							plusQuarterAfterSecondsTicks =
+								plusQuarter.toTicks();
+							wrappedPlusQuarterTicks = new TransportTimeClass(
+								context,
+								new TransportTimeClass(context, "+4n")
+							).toTicks();
+
+							quantQuarterTicks = new TransportTimeClass(
+								context,
+								"@4n"
+							).toTicks();
+							const quantQuarter = new TransportTimeClass(
+								context,
+								"@4n"
+							);
+							quantQuarterSeconds = quantQuarter.toSeconds();
+							quantQuarterAfterSecondsTicks =
+								quantQuarter.toTicks();
+							quantMeasureTicks = new TransportTimeClass(
+								context,
+								"@1m"
+							).toTicks();
+							wrappedQuantQuarterTicks = new TransportTimeClass(
+								context,
+								new TransportTimeClass(context, "@4n")
+							).toTicks();
+
+							transport.schedule((time) => {
+								scheduledPlusTime = time;
+							}, "+4n");
+							transport.schedule((time) => {
+								scheduledQuantTime = time;
+							}, "@4n");
+						}),
+						atTime(2.125, () => {
+							midBeatPlusZeroTicks = new TransportTimeClass(
+								context,
+								"+0"
+							).toTicks();
+							midBeatPlusQuarterTicks = new TransportTimeClass(
+								context,
+								"+4n"
+							).toTicks();
+							midBeatQuantQuarterTicks = new TransportTimeClass(
+								context,
+								"@4n"
+							).toTicks();
+						}),
+						atTime(2.625, () => {
+							transport.pause(2.625);
+							pausedPlusQuarterTicks = new TransportTimeClass(
+								context,
+								"+4n"
+							).toTicks();
+							pausedQuantTicks = new TransportTimeClass(
+								context,
+								"@4n"
+							).toTicks();
+						}),
+					];
+				},
+				2.8,
+				1,
+				16384
+			);
+
+			expect(stoppedQuantTicks).to.equal(0);
+			expect(stoppedQuantSeconds).to.equal(0);
+			expect(plusZeroTicks).to.equal(384);
+			expect(plusQuarterTicks).to.equal(576);
+			expect(plusQuarterSeconds).to.be.closeTo(2.5, 1e-9);
+			expect(plusQuarterAfterSecondsTicks).to.equal(576);
+			expect(wrappedPlusQuarterTicks).to.equal(576);
+			expect(quantQuarterTicks).to.equal(576);
+			expect(quantQuarterSeconds).to.be.closeTo(2.5, 1e-9);
+			expect(quantQuarterAfterSecondsTicks).to.equal(576);
+			expect(quantMeasureTicks).to.equal(768);
+			expect(wrappedQuantQuarterTicks).to.equal(576);
+			expect(scheduledPlusTime).to.be.closeTo(2.5, 1e-6);
+			expect(scheduledQuantTime).to.be.closeTo(2.5, 1e-6);
+			expect(midBeatPlusZeroTicks).to.equal(432);
+			expect(midBeatPlusQuarterTicks).to.equal(624);
+			expect(midBeatQuantQuarterTicks).to.equal(576);
+			expect(pausedPlusQuarterTicks).to.equal(624 + 192);
+			expect(pausedQuantTicks).to.equal(0);
+		});
+
+		it("snaps @-quantized ticks to exact integer boundaries past 65536 ticks at repeating-decimal BPMs", async () => {
+			for (const { bpm, queryTime, expectedTicks } of [
+				{
+					bpm: 191 * 1024,
+					queryTime: 0.125,
+					expectedTicks: 78336,
+				},
+				{
+					bpm: 113 * 1024,
+					queryTime: 0.25,
+					expectedTicks: 92736,
+				},
+			]) {
+				let rawTicks = -1;
+				let quantTicks = -1;
+				let fired = false;
+				await Offline(
+					(context) => {
+						const transport = context.transport;
+						transport.bpm.value = bpm;
+						const ticksPerSecond = 1 / (60 / bpm / transport.PPQ);
+						const startTicks = queryTime * ticksPerSecond;
+						transport
+							.start(queryTime, `${startTicks}i`)
+							.stop(queryTime + 0.005);
+						return atTime(queryTime, () => {
+							const nextSubdivisionTime =
+								transport.nextSubdivision(
+									new TimeClass(context, "4n").valueOf()
+								);
+							rawTicks =
+								transport.getTicksAtTime(nextSubdivisionTime);
+							quantTicks = new TransportTimeClass(
+								context,
+								"@4n"
+							).toTicks();
+							transport.schedule(() => {
+								fired = true;
+							}, "@4n");
+						});
+					},
+					queryTime + 0.01,
+					1,
+					16384
+				);
+				expect(Math.abs(rawTicks - expectedTicks)).to.be.greaterThan(
+					1e-11
+				);
+				expect(quantTicks).to.equal(expectedTicks);
+				expect(fired).to.be.true;
+			}
 		});
 	});
 });

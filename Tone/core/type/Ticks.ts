@@ -1,5 +1,5 @@
 import { getContext } from "../Global.js";
-import { TimeBaseUnit, TimeValue } from "./TimeBase.js";
+import { TimeBaseUnit, TimeExpression, TimeValue } from "./TimeBase.js";
 import { TransportTimeClass } from "./TransportTime.js";
 import { Seconds, Ticks } from "./Units.js";
 
@@ -15,6 +15,17 @@ export class TicksClass extends TransportTimeClass<Ticks> {
 	readonly name: string = "Ticks";
 
 	readonly defaultUnits: TimeBaseUnit = "i";
+
+	protected _getExpressions(): TimeExpression<Ticks> {
+		const expressions = super._getExpressions();
+		expressions.quantize = {
+			method: (capture: string): Ticks => {
+				return this._nextSubdivisionTicks(capture);
+			},
+			regexp: /^@(.+)/,
+		};
+		return expressions;
+	}
 
 	/**
 	 * Get the current time in the given units
@@ -34,7 +45,11 @@ export class TicksClass extends TransportTimeClass<Ticks> {
 	 * Returns the value of a second in the current units
 	 */
 	protected _secondsToUnits(seconds: Seconds): Ticks {
-		return Math.floor((seconds / (60 / this._getBpm())) * this._getPPQ());
+		const ticks = (seconds / (60 / this._getBpm())) * this._getPPQ();
+		if (!isFinite(ticks)) {
+			return ticks;
+		}
+		return Math.floor(ticks + Math.max(1e-12, Math.abs(ticks) * 1e-12));
 	}
 
 	/**

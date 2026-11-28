@@ -90,6 +90,20 @@ describe("MidiClass", () => {
 				expect(Midi(Ticks("4n")).valueOf()).to.equal(-24);
 			});
 		});
+
+		it("evaluates dotted note notation using scaled beat durations", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.timeSignature = 4;
+				expect(Midi("4n.").toMidi()).to.equal(-31);
+				expect(Midi("4n.").toMidi()).to.equal(
+					Midi(Time("4n.")).toMidi()
+				);
+				expect(Midi("8n.").toMidi()).to.equal(-19);
+				expect(Midi("128n.").toMidi()).to.equal(29);
+				expect(Midi("1n.").toMidi()).to.equal(-55);
+			});
+		});
 	});
 
 	context("Conversions", () => {
@@ -111,6 +125,21 @@ describe("MidiClass", () => {
 			expect(Midi(60).toFrequency()).to.equal(TonalMidi.midiToFreq(60));
 			expect(Midi(25).toFrequency()).to.equal(TonalMidi.midiToFreq(25));
 			expect(Midi(108).toFrequency()).to.equal(TonalMidi.midiToFreq(108));
+		});
+
+		it("converts midi notes to cycle duration in seconds via frequency", () => {
+			expect(Midi("A4").toSeconds()).to.be.closeTo(1 / 440, 1e-12);
+			expect(Midi(69).toSeconds()).to.be.closeTo(1 / 440, 1e-12);
+			expect(Midi(60).toSeconds()).to.be.closeTo(
+				1 / (TonalMidi.midiToFreq(60) as number),
+				1e-12
+			);
+			expect(Midi(0).toSeconds()).to.be.closeTo(
+				1 / (TonalMidi.midiToFreq(0) as number),
+				1e-12
+			);
+			expect(Midi("A4").toMilliseconds()).to.be.closeTo(1000 / 440, 1e-9);
+			expect(Time(Midi("A4")).toSeconds()).to.be.closeTo(1 / 440, 1e-12);
 		});
 	});
 

@@ -237,8 +237,7 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 			} else {
 				const startTime = new TicksClass(
 					this.context,
-					eventOffset,
-					"i"
+					eventOffset
 				).toSeconds();
 				this._part.add(startTime, value);
 			}

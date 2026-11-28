@@ -105,9 +105,9 @@ export abstract class TimeBaseClass<
 			},
 			i: {
 				method: (value) => {
-					return this._ticksToUnits(parseInt(value, 10));
+					return this._ticksToUnits(parseFloat(value));
 				},
-				regexp: /^(\d+)i$/i,
+				regexp: /^(\d+(?:\.\d+)?)i$/i,
 			},
 			m: {
 				method: (value) => {
@@ -122,11 +122,11 @@ export abstract class TimeBaseClass<
 					const numericValue = parseInt(value, 10);
 					const scalar = dot === "." ? 1.5 : 1;
 					if (numericValue === 1) {
-						return (this._beatsToUnits(this._getTimeSignature()) *
-							scalar) as Type;
+						return this._beatsToUnits(
+							this._getTimeSignature() * scalar
+						);
 					} else {
-						return (this._beatsToUnits(4 / numericValue) *
-							scalar) as Type;
+						return this._beatsToUnits((4 / numericValue) * scalar);
 					}
 				},
 				regexp: /^(\d+)n(\.?)$/i,

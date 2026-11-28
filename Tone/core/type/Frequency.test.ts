@@ -113,6 +113,46 @@ describe("FrequencyClass", () => {
 			});
 		});
 
+		it("evaluates dotted note notation without inverting the dot scalar", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.timeSignature = 4;
+				expect(Frequency("4n.").toFrequency()).to.be.closeTo(
+					4 / 3,
+					1e-12
+				);
+				expect(Frequency("4n.").toSeconds()).to.be.closeTo(0.75, 1e-12);
+				expect(Frequency("4n.").toTicks()).to.equal(
+					transport.PPQ * 1.5
+				);
+				expect(Frequency("4n.").valueOf()).to.be.closeTo(
+					Frequency(Time("4n.")).valueOf(),
+					1e-12
+				);
+				expect(Frequency("8n.").toFrequency()).to.be.closeTo(
+					8 / 3,
+					1e-12
+				);
+				expect(Frequency("8n.").toSeconds()).to.be.closeTo(
+					0.375,
+					1e-12
+				);
+				expect(Frequency("1n.").toFrequency()).to.be.closeTo(
+					1 / 3,
+					1e-12
+				);
+				expect(Frequency("1n.").toSeconds()).to.be.closeTo(3, 1e-12);
+
+				transport.bpm.value = 60;
+				transport.timeSignature = [5, 4];
+				expect(Frequency("1n.").toFrequency()).to.be.closeTo(
+					1 / 7.5,
+					1e-12
+				);
+				expect(Frequency("1n.").toSeconds()).to.be.closeTo(7.5, 1e-12);
+			});
+		});
+
 		it("evaluates hertz", () => {
 			expect(Frequency("1hz").valueOf()).to.equal(1);
 			expect(Frequency("2hz").valueOf()).to.equal(2);
@@ -313,6 +353,14 @@ describe("FrequencyClass", () => {
 		it("can convert hertz to seconds", () => {
 			expect(Frequency(4).toSeconds()).to.equal(0.25);
 			expect(Frequency("2hz").toSeconds()).to.equal(0.5);
+		});
+
+		it("returns exact hertz from toFrequency and reciprocal seconds from toSeconds", () => {
+			expect(Frequency(49).toFrequency()).to.equal(49);
+			expect(Frequency(440).toFrequency()).to.equal(440);
+			expect(Frequency(0).toFrequency()).to.equal(0);
+			expect(Frequency("A4").toSeconds()).to.equal(1 / 440);
+			expect(Frequency(0).toSeconds()).to.equal(Infinity);
 		});
 
 		it("can convert frequencies, samples, and midi to ticks", () => {
