@@ -153,5 +153,64 @@ describe("Solo", () => {
 				0.01
 			);
 		});
+
+		it("unmutes sibling instances when a soloed instance is disposed", () => {
+			const solA = new Solo();
+			const solB = new Solo();
+			solA.solo = true;
+			expect(solA.muted).to.be.false;
+			expect(solB.muted).to.be.true;
+			solA.dispose();
+			expect(solB.muted).to.be.false;
+			solB.dispose();
+		});
+
+		it("keeps unsoloed siblings muted until the last soloed instance is disposed", () => {
+			const solA = new Solo();
+			const solB = new Solo();
+			const solC = new Solo();
+			solA.solo = true;
+			solB.solo = true;
+			expect(solC.muted).to.be.true;
+			solA.dispose();
+			expect(solB.muted).to.be.false;
+			expect(solC.muted).to.be.true;
+			solB.dispose();
+			expect(solC.muted).to.be.false;
+			solC.dispose();
+		});
+
+		it("passes sibling audio after a soloed instance is disposed", () => {
+			return ConstantOutput(
+				() => {
+					const soloA = new Solo().toDestination();
+					const soloB = new Solo().toDestination();
+					new Signal(10).connect(soloA);
+					new Signal(20).connect(soloB);
+					soloA.solo = true;
+					soloA.dispose();
+				},
+				20,
+				0.01
+			);
+		});
+
+		it("handles double dispose and post-dispose solo writes safely", () => {
+			const solA = new Solo(true);
+			const solB = new Solo();
+			expect(solB.muted).to.be.true;
+			solA.dispose();
+			solA.dispose();
+			expect(solB.muted).to.be.false;
+			solA.solo = true;
+			expect(solA.solo).to.be.false;
+			expect(solB.muted).to.be.false;
+			solA.solo = false;
+			solB.dispose();
+			solB.dispose();
+			const solC = new Solo();
+			expect(solC.muted).to.be.false;
+			solC.dispose();
+		});
 	});
 });

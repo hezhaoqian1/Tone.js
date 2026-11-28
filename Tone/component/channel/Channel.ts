@@ -1,3 +1,4 @@
+import { BaseContext } from "../../core/context/BaseContext.js";
 import { Gain } from "../../core/context/Gain.js";
 import { Param } from "../../core/context/Param.js";
 import {
@@ -11,6 +12,11 @@ import { optionsFromArguments } from "../../core/util/Defaults.js";
 import { readOnly } from "../../core/util/Interface.js";
 import { PanVol } from "./PanVol.js";
 import { Solo } from "./Solo.js";
+
+interface ChannelBusEntry {
+	bus: Gain;
+	refs: number;
+}
 
 export interface ChannelOptions extends ToneAudioNodeOptions {
 	pan: AudioRange;
@@ -126,20 +132,75 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	}
 
 	/**
-	 * Store the send/receive channels by name.
+	 * Store the send/receive channels by context and name.
 	 */
-	private static buses: Map<string, Gain> = new Map();
+	private static buses: WeakMap<BaseContext, Map<string, ChannelBusEntry>> =
+		new WeakMap();
 
 	/**
-	 * Get the gain node belonging to the bus name. Create it if
+	 * The gain nodes created by {@link send} on this channel.
+	 */
+	private _sendKnobs: Set<Gain<"decibels">> = new Set();
+
+	/**
+	 * The bus gain nodes currently connected to this channel via {@link receive}.
+	 */
+	private _receivedBuses: Map<string, Gain> = new Map();
+
+	/**
+	 * The bus names currently referenced by this channel via {@link send} or {@link receive}.
+	 */
+	private _referencedBuses: Set<string> = new Set();
+
+	/**
+	 * Get the gain node belonging to the bus name for this context. Create it if
 	 * it doesn't exist
 	 * @param name The bus name
 	 */
 	private _getBus(name: string): Gain {
-		if (!Channel.buses.has(name)) {
-			Channel.buses.set(name, new Gain({ context: this.context }));
+		let contextBuses = Channel.buses.get(this.context);
+		if (!contextBuses) {
+			contextBuses = new Map();
+			Channel.buses.set(this.context, contextBuses);
 		}
-		return Channel.buses.get(name) as Gain;
+		let entry = contextBuses.get(name);
+		if (!entry) {
+			entry = {
+				bus: new Gain({ context: this.context }),
+				refs: 0,
+			};
+			contextBuses.set(name, entry);
+		}
+		if (!this._referencedBuses.has(name)) {
+			this._referencedBuses.add(name);
+			entry.refs++;
+		}
+		return entry.bus;
+	}
+
+	/**
+	 * Release this channel's bus references and prune buses with no remaining channels.
+	 */
+	private _releaseBuses(): void {
+		const contextBuses = Channel.buses.get(this.context);
+		if (contextBuses) {
+			this._referencedBuses.forEach((name) => {
+				const entry = contextBuses.get(name);
+				if (entry) {
+					entry.refs--;
+					if (entry.refs <= 0) {
+						contextBuses.delete(name);
+						if (!entry.bus.disposed) {
+							entry.bus.dispose();
+						}
+					}
+				}
+			});
+			if (contextBuses.size === 0) {
+				Channel.buses.delete(this.context);
+			}
+		}
+		this._referencedBuses.clear();
 	}
 
 	/**
@@ -161,6 +222,7 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 		});
 		this.connect(sendKnob);
 		sendKnob.connect(bus);
+		this._sendKnobs.add(sendKnob);
 		return sendKnob;
 	}
 
@@ -171,10 +233,26 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	receive(name: string): this {
 		const bus = this._getBus(name);
 		bus.connect(this);
+		this._receivedBuses.set(name, bus);
 		return this;
 	}
 
 	dispose(): this {
+		this._receivedBuses.forEach((bus) => {
+			try {
+				bus.disconnect(this);
+			} catch {
+				// ignore if already disconnected
+			}
+		});
+		this._receivedBuses.clear();
+		this._sendKnobs.forEach((knob) => {
+			if (!knob.disposed) {
+				knob.dispose();
+			}
+		});
+		this._sendKnobs.clear();
+		this._releaseBuses();
 		super.dispose();
 		this._panVol.dispose();
 		this.pan.dispose();

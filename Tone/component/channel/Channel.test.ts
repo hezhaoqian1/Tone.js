@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Channel } from "./Channel.js";
 
@@ -70,6 +71,125 @@ describe("Channel", () => {
 					recvChannel.receive("test");
 				});
 			});
+
+			it("can reuse the same bus name across sequential offline contexts", async () => {
+				const busName = "cross-context-bus";
+				await PassAudio((input) => {
+					const sendChannel = new Channel();
+					input.connect(sendChannel);
+					sendChannel.send(busName);
+					const recvChannel = new Channel().toDestination();
+					recvChannel.receive(busName);
+				});
+				await PassAudio((input) => {
+					const sendChannel = new Channel();
+					input.connect(sendChannel);
+					sendChannel.send(busName);
+					const recvChannel = new Channel().toDestination();
+					recvChannel.receive(busName);
+				});
+			});
+
+			it("isolates buses with the same name across concurrent contexts", async () => {
+				const busName = "concurrent-bus";
+				const ctxA = new OfflineContext(1, 0.05, 8000);
+				const ctxB = new OfflineContext(1, 0.05, 8000);
+				try {
+					const sigA = new Signal({ value: 1, context: ctxA });
+					const sendA = new Channel({ context: ctxA });
+					const recvA = new Channel({
+						context: ctxA,
+					}).toDestination();
+					sigA.connect(sendA);
+					sendA.send(busName);
+					recvA.receive(busName);
+
+					const sigB = new Signal({ value: 0.4, context: ctxB });
+					const sendB = new Channel({ context: ctxB });
+					const recvB = new Channel({
+						context: ctxB,
+					}).toDestination();
+					sigB.connect(sendB);
+					sendB.send(busName);
+					recvB.receive(busName);
+
+					const [bufA, bufB] = await Promise.all([
+						ctxA.render(false),
+						ctxB.render(false),
+					]);
+					try {
+						expect(bufA.getChannelData(0)[100]).to.be.closeTo(
+							0.5,
+							0.01
+						);
+						expect(bufB.getChannelData(0)[100]).to.be.closeTo(
+							0.2,
+							0.01
+						);
+					} finally {
+						bufA.dispose();
+						bufB.dispose();
+					}
+					sigA.dispose();
+					sendA.dispose();
+					recvA.dispose();
+					sigB.dispose();
+					sendB.dispose();
+					recvB.dispose();
+				} finally {
+					await ctxA.close();
+					ctxA.dispose();
+					await ctxB.close();
+					ctxB.dispose();
+				}
+			});
+
+			it("tears down send knobs and received bus connections cleanly on dispose", () => {
+				const busName = "teardown-live-bus";
+				const sendChannel = new Channel();
+				const recvChannel = new Channel();
+				const knobA = sendChannel.send(busName);
+				const knobB = sendChannel.send(busName, -6);
+				recvChannel.receive(busName);
+				recvChannel.receive(busName);
+
+				knobB.dispose();
+				expect(knobA.disposed).to.be.false;
+				expect(knobB.disposed).to.be.true;
+
+				sendChannel.dispose();
+				sendChannel.dispose();
+				expect(knobA.disposed).to.be.true;
+
+				recvChannel.dispose();
+				recvChannel.dispose();
+			});
+
+			it("keeps sibling receivers connected when one receiver is disposed", () => {
+				return PassAudio((input) => {
+					const busName = "sibling-receiver-bus";
+					const sendChannel = new Channel();
+					input.connect(sendChannel);
+					sendChannel.send(busName);
+					const recvA = new Channel().toDestination();
+					const recvB = new Channel().toDestination();
+					recvA.receive(busName);
+					recvA.receive(busName);
+					recvB.receive(busName);
+					recvA.dispose();
+					recvA.dispose();
+				});
+			});
+		});
+
+		it("unmutes sibling channels when a soloed channel is disposed", () => {
+			const channelA = new Channel({ solo: true });
+			const channelB = new Channel();
+			expect(channelB.muted).to.be.true;
+			channelA.dispose();
+			channelA.dispose();
+			expect(channelB.muted).to.be.false;
+			channelB.dispose();
 		});
 	});
 });
