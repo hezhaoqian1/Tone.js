@@ -16,7 +16,7 @@ import {
 } from "../core/type/Units.js";
 import { defaultArg, optionsFromArguments } from "../core/util/Defaults.js";
 import { noOp } from "../core/util/Interface.js";
-import { clamp } from "../core/util/Math.js";
+import { clamp, EQ, GTE } from "../core/util/Math.js";
 import {
 	BasicPlaybackState,
 	StateTimeline,
@@ -91,6 +91,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 */
 	protected _state: StateTimeline<{
 		id: number;
+		offset: Ticks;
 	}> = new StateTimeline("stopped");
 
 	/**
@@ -170,26 +171,42 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	private _rescheduleEvents(after: Ticks = -Infinity): void {
 		// if no argument is given, schedules all of the events
 		this._state.forEachFrom(after, (event) => {
-			let duration;
 			if (event.state === "started") {
 				if (event.id !== -1) {
 					this.context.transport.clear(event.id);
+					event.id = -1;
+				}
+				const isLooping =
+					this._loop === true ||
+					(isNumber(this._loop) && this._loop > 1);
+				let delta = this.startOffset - (event.offset ?? 0);
+				if (delta < 0) {
+					if (isLooping) {
+						const loopTicks = this._loopEnd - this._loopStart;
+						if (loopTicks <= 0) {
+							return;
+						}
+						const rem =
+							((delta % loopTicks) + loopTicks) % loopTicks;
+						delta = EQ(rem, 0) || EQ(rem, loopTicks) ? 0 : rem;
+					} else {
+						return;
+					}
 				}
 				const startTick =
-					event.time +
-					Math.round(this.startOffset / this._playbackRate);
-				if (
-					this._loop === true ||
-					(isNumber(this._loop) && this._loop > 1)
-				) {
-					duration = Infinity;
+					event.time + Math.round(delta / this._playbackRate);
+				// look up the next boundary in the same (unshifted) frame as
+				// event.time; startOffset can push startTick past it entirely,
+				// in which case this segment shouldn't schedule anything
+				const nextEvent = this._state.getAfter(event.time);
+				if (nextEvent !== null && GTE(startTick, nextEvent.time)) {
+					return;
+				}
+				if (isLooping) {
+					let duration: Ticks = Infinity;
 					if (isNumber(this._loop)) {
 						duration = this._loop * this._getLoopDuration();
 					}
-					// look up the next boundary in the same (unshifted) frame as
-					// event.time; startOffset can push startTick past it entirely,
-					// in which case this segment shouldn't schedule anything
-					const nextEvent = this._state.getAfter(event.time);
 					if (nextEvent !== null) {
 						duration = clamp(
 							nextEvent.time - startTick,
@@ -197,9 +214,10 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 							duration
 						);
 					}
-					if (duration !== Infinity) {
-						duration = new TicksClass(this.context, duration);
-					}
+					const scheduleDuration: Time =
+						duration !== Infinity
+							? new TicksClass(this.context, duration).toSeconds()
+							: Infinity;
 					const interval = new TicksClass(
 						this.context,
 						this._getLoopDuration()
@@ -208,7 +226,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 						this._tick.bind(this),
 						interval,
 						new TicksClass(this.context, startTick),
-						duration
+						scheduleDuration
 					);
 				} else {
 					event.id = this.context.transport.schedule(
@@ -270,10 +288,23 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 * @param  time  When the event should start.
 	 */
 	start(time?: TransportTime | TransportTimeClass): this {
+		return this._startWithOffset(time, 0);
+	}
+
+	/**
+	 * Start the note at an unshifted Transport tick while storing the
+	 * playback offset (in unscaled ticks) on the state entry.
+	 * @hidden
+	 */
+	_startWithOffset(
+		time?: TransportTime | TransportTimeClass,
+		offset: Ticks = 0
+	): this {
 		const ticks = this.toTicks(time);
 		if (this._state.getValueAtTime(ticks) === "stopped") {
 			this._state.add({
 				id: -1,
+				offset,
 				state: "started",
 				time: ticks,
 			});
@@ -287,10 +318,13 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 * @param  time  When the event should stop.
 	 */
 	stop(time?: TransportTime | TransportTimeClass): this {
-		this.cancel(time);
 		const ticks = this.toTicks(time);
+		this._cancelFrom(ticks);
 		if (this._state.getValueAtTime(ticks) === "started") {
-			this._state.setStateAtTime("stopped", ticks, { id: -1 });
+			this._state.setStateAtTime("stopped", ticks, {
+				id: -1,
+				offset: 0,
+			});
 			const previousEvent = this._state.getBefore(ticks);
 			let rescheduleTime = ticks;
 			if (previousEvent !== null) {
@@ -308,11 +342,28 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	cancel(time?: TransportTime | TransportTimeClass): this {
 		time = defaultArg(time, -Infinity);
 		const ticks = this.toTicks(time);
+		if (this._cancelFrom(ticks)) {
+			const previousEvent = this._state.get(ticks);
+			if (previousEvent !== null && previousEvent.state === "started") {
+				this._rescheduleEvents(previousEvent.time);
+			}
+		}
+		return this;
+	}
+
+	/**
+	 * Clear and remove all state timeline entries at or after `ticks`.
+	 * Returns true if any entry was removed.
+	 */
+	private _cancelFrom(ticks: Ticks): boolean {
+		const prevLength = this._state.length;
 		this._state.forEachFrom(ticks, (event) => {
-			this.context.transport.clear(event.id);
+			if (event.id !== -1) {
+				this.context.transport.clear(event.id);
+			}
 		});
 		this._state.cancel(ticks);
-		return this;
+		return this._state.length !== prevLength;
 	}
 
 	/**

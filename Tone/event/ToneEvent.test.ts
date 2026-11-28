@@ -222,6 +222,38 @@ describe("ToneEvent", () => {
 				};
 			}, 0.5);
 		});
+
+		it("restores a looping segment when a scheduled stop is cancelled", async () => {
+			let count = 0;
+			await Offline(({ transport }) => {
+				const note = new ToneEvent({
+					callback(): void {
+						count++;
+					},
+					loop: true,
+					loopEnd: 0.1,
+				})
+					.start(0)
+					.stop(0.15);
+				note.cancel(0.15);
+				transport.start(0);
+			}, 0.45);
+			expect(count).to.equal(5);
+		});
+
+		it("does not fire a non-looping event from a segment stopped before startOffset", async () => {
+			const calls: number[] = [];
+			await Offline(({ transport }) => {
+				const note = new ToneEvent((time) => {
+					calls.push(time);
+				});
+				note.startOffset = note.toTicks(0.2);
+				note.start(0).stop(0.1).start(0.15);
+				transport.start(0);
+			}, 0.5);
+			expect(calls.length).to.equal(1);
+			expect(calls[0]).to.be.closeTo(0.35, 0.01);
+		});
 	});
 
 	context("Looping", () => {

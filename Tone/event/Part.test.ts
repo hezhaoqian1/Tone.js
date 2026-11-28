@@ -1063,5 +1063,204 @@ describe("Part", () => {
 				part.dispose();
 			});
 		});
+
+		it("cancels offset-started notes with cancel(0) and cancel(startTime)", async () => {
+			const callsA: Array<[number, string]> = [];
+			const callsB: Array<[number, string]> = [];
+			let stateA = "";
+			let stateB = "";
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const partA = new Part<[number | string, string]>(
+					(time, value) => {
+						callsA.push([time, value]);
+					},
+					[
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					]
+				).start(0, "4n");
+				partA.cancel(0);
+				stateA = partA.state;
+
+				const partB = new Part<[number | string, string]>({
+					events: [
+						[0, "X"],
+						["4n", "Y"],
+					],
+					loop: true,
+					loopEnd: "2n",
+					callback(time, value) {
+						callsB.push([time, value]);
+					},
+				}).start("4n", "2n");
+				partB.cancel("4n");
+				stateB = partB.state;
+
+				transport.start(0);
+			}, 1.2);
+			expect(stateA).to.equal("stopped");
+			expect(stateB).to.equal("stopped");
+			expect(callsA).to.deep.equal([]);
+			expect(callsB).to.deep.equal([]);
+		});
+
+		it("preserves start time when playbackRate is changed after starting with an offset", async () => {
+			const oneShotCalls: Array<[number, string]> = [];
+			const loopCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const part = new Part<[number | string, string]>(
+					(time, value) => {
+						oneShotCalls.push([time, value]);
+					},
+					[
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					]
+				).start("4n", "4n");
+				part.playbackRate = 2;
+
+				const loopPart = new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+						["2n.", "D"],
+					],
+					loop: true,
+					loopStart: 0,
+					loopEnd: "1m",
+					callback(time, value) {
+						loopCalls.push([time, value]);
+					},
+				}).start("4n", "4n");
+				loopPart.playbackRate = 2;
+
+				transport.start(0);
+			}, 1.6);
+
+			expect(oneShotCalls.length).to.equal(2);
+			expect(oneShotCalls[0][1]).to.equal("B");
+			expect(oneShotCalls[0][0]).to.be.closeTo(0.5, 0.005);
+			expect(oneShotCalls[1][1]).to.equal("C");
+			expect(oneShotCalls[1][0]).to.be.closeTo(0.75, 0.005);
+
+			const expectedLoop: Array<[number, string]> = [
+				[0.5, "B"],
+				[0.75, "C"],
+				[1.0, "D"],
+				[1.25, "A"],
+				[1.5, "B"],
+			];
+			expect(loopCalls.length).to.equal(expectedLoop.length);
+			for (let i = 0; i < expectedLoop.length; i++) {
+				expect(loopCalls[i][1]).to.equal(expectedLoop[i][1]);
+				expect(loopCalls[i][0]).to.be.closeTo(
+					expectedLoop[i][0],
+					0.005
+				);
+			}
+		});
+
+		it("cancels notes before loopStart when loopStart increases after an offset start", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const part = new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					],
+					loop: true,
+					loopStart: 0,
+					loopEnd: "1m",
+					callback(time, value) {
+						calls.push([time, value]);
+					},
+				}).start(0, "4n");
+				part.loopStart = "2n";
+				transport.start(0);
+			}, 1.8);
+
+			expect(calls.length).to.equal(2);
+			expect(calls[0][1]).to.equal("C");
+			expect(calls[0][0]).to.be.closeTo(0.5, 0.005);
+			expect(calls[1][1]).to.equal("C");
+			expect(calls[1][0]).to.be.closeTo(1.5, 0.005);
+		});
+
+		it("supports stop() followed by start() with an offset without throwing or duplicating stopped notes", async () => {
+			const oneShotCalls: Array<[number, string]> = [];
+			const loopCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				new Part<[number | string, string]>(
+					(time, value) => {
+						oneShotCalls.push([time, value]);
+					},
+					[
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					]
+				)
+					.start(0)
+					.stop("8n")
+					.start("8n", "4n");
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+					],
+					loop: true,
+					loopStart: 0,
+					loopEnd: "1m",
+					callback(time, value) {
+						loopCalls.push([time, value]);
+					},
+				})
+					.start(0)
+					.stop("8n")
+					.start("8n", "4n");
+
+				transport.start(0);
+			}, 2.4);
+
+			const expectedOneShot: Array<[number, string]> = [
+				[0, "A"],
+				[0.25, "B"],
+				[0.75, "C"],
+			];
+			expect(oneShotCalls.length).to.equal(expectedOneShot.length);
+			for (let i = 0; i < expectedOneShot.length; i++) {
+				expect(oneShotCalls[i][1]).to.equal(expectedOneShot[i][1]);
+				expect(oneShotCalls[i][0]).to.be.closeTo(
+					expectedOneShot[i][0],
+					0.005
+				);
+			}
+
+			const expectedLoop: Array<[number, string]> = [
+				[0, "A"],
+				[0.25, "B"],
+				[0.75, "C"],
+				[1.75, "A"],
+				[2.25, "B"],
+			];
+			expect(loopCalls.length).to.equal(expectedLoop.length);
+			for (let i = 0; i < expectedLoop.length; i++) {
+				expect(loopCalls[i][1]).to.equal(expectedLoop[i][1]);
+				expect(loopCalls[i][0]).to.be.closeTo(
+					expectedLoop[i][0],
+					0.005
+				);
+			}
+		});
 	});
 });

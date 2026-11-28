@@ -8,7 +8,7 @@ import {
 	Time,
 	TransportTime,
 } from "../core/type/Units.js";
-import { optionsFromArguments } from "../core/util/Defaults.js";
+import { defaultArg, optionsFromArguments } from "../core/util/Defaults.js";
 import { EQ } from "../core/util/Math.js";
 import { StateTimeline } from "../core/util/StateTimeline.js";
 import {
@@ -136,6 +136,20 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	}
 
 	/**
+	 * Start a child event at the unshifted Transport tick while preserving the
+	 * part-frame playback offset on plain ToneEvent instances.
+	 */
+	private _startEvent(event: ToneEvent, ticks: Ticks, offset: Ticks): void {
+		if (event.start === ToneEvent.prototype.start) {
+			event._startWithOffset(new TicksClass(this.context, ticks), offset);
+		} else {
+			const shiftedTicks =
+				ticks - Math.round(offset / this._playbackRate);
+			event.start(new TicksClass(this.context, shiftedTicks));
+		}
+	}
+
+	/**
 	 * Start the event in the given event at the correct time given
 	 * the ticks and offset and looping.
 	 * @param  event
@@ -143,26 +157,31 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 * @param  offset
 	 */
 	private _startNote(event: ToneEvent, ticks: Ticks, offset: Ticks): void {
-		ticks -= Math.round(offset / this._playbackRate);
 		if (this._loop) {
 			if (
 				event.startOffset >= this._loopStart &&
 				event.startOffset < this._loopEnd
 			) {
-				if (event.startOffset < offset) {
+				if (event.loop !== this._loop) {
+					event.loop = this._loop;
+				}
+				if (
+					event.start !== ToneEvent.prototype.start &&
+					event.startOffset < offset
+				) {
 					// start it on the next loop
 					ticks += this._getLoopDuration();
 				}
-				event.start(new TicksClass(this.context, ticks));
+				this._startEvent(event, ticks, offset);
 			} else if (
 				event.startOffset < this._loopStart &&
 				event.startOffset >= offset
 			) {
 				event.loop = false;
-				event.start(new TicksClass(this.context, ticks));
+				this._startEvent(event, ticks, offset);
 			}
 		} else if (event.startOffset >= offset) {
-			event.start(new TicksClass(this.context, ticks));
+			this._startEvent(event, ticks, offset);
 		}
 	}
 
@@ -338,6 +357,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 * @param after The time after which to cancel the scheduled events.
 	 */
 	cancel(after?: TransportTime | TransportTimeClass): this {
+		after = defaultArg(after, -Infinity);
 		this._forEach((event) => event.cancel(after));
 		this._state.cancel(this.toTicks(after));
 		return this;
@@ -391,10 +411,15 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 			(event.startOffset < this._loopStart ||
 				event.startOffset >= this._loopEnd)
 		) {
-			event.cancel(0);
-		} else if (event.state === "stopped") {
-			// reschedule it if it's stopped
-			this._restartEvent(event);
+			event.cancel();
+		} else {
+			if (event.loop !== this._loop) {
+				event.loop = this._loop;
+			}
+			if (event.state === "stopped") {
+				// reschedule it if it's stopped
+				this._restartEvent(event);
+			}
 		}
 	}
 
