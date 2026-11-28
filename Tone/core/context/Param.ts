@@ -290,69 +290,101 @@ export class Param<TypeName extends UnitName = "number">
 	}
 
 	getValueAtTime(time: Time): UnitMap[TypeName] {
+		return this._toType(this._getRawValueAtTime(time));
+	}
+
+	/**
+	 * Compute the raw (native AudioParam space) value at the given time.
+	 */
+	private _getRawValueAtTime(time: Time): number {
 		const computedTime = Math.max(this.toSeconds(time), 0);
 		const after = this._events.getAfter(computedTime);
 		const before = this._events.get(computedTime);
-		let value = this._initialValue;
-		// if it was set by
-		if (before === null) {
-			value = this._initialValue;
-		} else if (
-			before.type === "setTargetAtTime" &&
-			(after === null || after.type === "setValueAtTime")
-		) {
-			const previous = this._events.getBefore(before.time);
-			let previousVal;
-			if (previous === null) {
-				previousVal = this._initialValue;
-			} else {
-				previousVal = previous.value;
-			}
-			if (before.type === "setTargetAtTime") {
-				value = this._exponentialApproach(
-					before.time,
-					previousVal,
-					before.value,
-					before.constant,
-					computedTime
-				);
-			}
-		} else if (after === null) {
-			value = before.value;
-		} else if (
-			after.type === "linearRampToValueAtTime" ||
-			after.type === "exponentialRampToValueAtTime"
-		) {
-			let beforeValue = before.value;
-			if (before.type === "setTargetAtTime") {
-				const previous = this._events.getBefore(before.time);
-				if (previous === null) {
-					beforeValue = this._initialValue;
-				} else {
-					beforeValue = previous.value;
-				}
-			}
-			if (after.type === "linearRampToValueAtTime") {
-				value = this._linearInterpolate(
-					before.time,
-					beforeValue,
-					after.time,
-					after.value,
-					computedTime
-				);
-			} else {
-				value = this._exponentialInterpolate(
-					before.time,
-					beforeValue,
-					after.time,
-					after.value,
-					computedTime
-				);
-			}
-		} else {
-			value = before.value;
+		return this._getValueAtEvents(before, after, computedTime);
+	}
+
+	/**
+	 * Compute the raw (native AudioParam space) value immediately before
+	 * the given timeline event takes effect, iteratively resolving any
+	 * chain of preceding `setTargetAtTime` events.
+	 */
+	private _getValueBeforeEvent(event: AutomationEvent): number {
+		const targetChain: TargetAutomationEvent[] = [];
+		let current: AutomationEvent | null = this._events.previousEvent(event);
+		while (current !== null && current.type === "setTargetAtTime") {
+			targetChain.push(current);
+			current = this._events.previousEvent(current);
 		}
-		return this._toType(value);
+		let value = current === null ? this._initialValue : current.value;
+		for (let i = targetChain.length - 1; i >= 0; i--) {
+			const targetEvent = targetChain[i];
+			const nextTime = i > 0 ? targetChain[i - 1].time : event.time;
+			if (nextTime > targetEvent.time) {
+				value = this._exponentialApproach(
+					targetEvent.time,
+					value,
+					targetEvent.value,
+					targetEvent.constant,
+					nextTime
+				);
+			}
+		}
+		return value;
+	}
+
+	/**
+	 * Compute the raw (native AudioParam space) value given the surrounding
+	 * timeline events at `computedTime`.
+	 */
+	private _getValueAtEvents(
+		before: AutomationEvent | null,
+		after: AutomationEvent | null,
+		computedTime: number
+	): number {
+		if (before === null) {
+			return this._initialValue;
+		} else if (
+			after !== null &&
+			(after.type === "linearRampToValueAtTime" ||
+				after.type === "exponentialRampToValueAtTime")
+		) {
+			const beforeValue =
+				before.type === "setTargetAtTime"
+					? this._getValueBeforeEvent(before)
+					: before.value;
+			if (computedTime <= before.time) {
+				return beforeValue;
+			} else if (after.type === "linearRampToValueAtTime") {
+				return this._linearInterpolate(
+					before.time,
+					beforeValue,
+					after.time,
+					after.value,
+					computedTime
+				);
+			} else {
+				return this._exponentialInterpolate(
+					before.time,
+					beforeValue,
+					after.time,
+					after.value,
+					computedTime
+				);
+			}
+		} else if (before.type === "setTargetAtTime") {
+			const previousVal = this._getValueBeforeEvent(before);
+			return computedTime <= before.time
+				? previousVal
+				: this._exponentialApproach(
+						before.time,
+						previousVal,
+						before.value,
+						before.constant,
+						computedTime
+					);
+		} else {
+			return before.value;
+		}
 	}
 
 	setRampPoint(time: Time): this {
@@ -507,17 +539,23 @@ export class Param<TypeName extends UnitName = "number">
 		duration: Time,
 		scaling = 1
 	): this {
+		assert(
+			values.length > 0,
+			"setValueCurveAtTime requires at least one value"
+		);
 		duration = this.toSeconds(duration);
 		startTime = this.toSeconds(startTime);
 		const startingValue = this._fromType(values[0]) * scaling;
 		this.setValueAtTime(this._toType(startingValue), startTime);
-		const segTime = duration / (values.length - 1);
-		for (let i = 1; i < values.length; i++) {
-			const numericValue = this._fromType(values[i]) * scaling;
-			this.linearRampToValueAtTime(
-				this._toType(numericValue),
-				startTime + i * segTime
-			);
+		if (values.length > 1) {
+			const segTime = duration / (values.length - 1);
+			for (let i = 1; i < values.length; i++) {
+				const numericValue = this._fromType(values[i]) * scaling;
+				this.linearRampToValueAtTime(
+					this._toType(numericValue),
+					startTime + i * segTime
+				);
+			}
 		}
 		return this;
 	}
@@ -536,12 +574,24 @@ export class Param<TypeName extends UnitName = "number">
 
 	cancelAndHoldAtTime(time: Time): this {
 		const computedTime = this.toSeconds(time);
-		const valueAtTime = this._fromType(this.getValueAtTime(computedTime));
 		// remove the schedule events
 		assert(
 			isFinite(computedTime),
 			`Invalid argument to cancelAndHoldAtTime: ${JSON.stringify(time)}`
 		);
+
+		let before = this._events.get(computedTime);
+		let after = this._events.getAfter(computedTime);
+		// Rewind past any strictly-future events matched only via EPSILON tolerance
+		// (e.g. IEEE-754 0.1 * 0.9 > 0.09) so they are cancelled rather than resurrected.
+		while (before && before.time > computedTime) {
+			after = before;
+			before = this._events.previousEvent(before);
+		}
+
+		const valueAtTime = this.overridden
+			? 0
+			: this._getValueAtEvents(before, after, Math.max(computedTime, 0));
 
 		this.log(
 			this.units,
@@ -550,15 +600,19 @@ export class Param<TypeName extends UnitName = "number">
 			"value=" + valueAtTime
 		);
 
-		// if there is an event at the given computedTime
-		// and that even is not a "set"
-		const before = this._events.get(computedTime);
-		const after = this._events.getAfter(computedTime);
 		if (before && EQ(before.time, computedTime)) {
-			// remove everything after
+			// remove everything strictly after computedTime
 			if (after) {
 				this._param.cancelScheduledValues(after.time);
-				this._events.cancel(after.time);
+				if (EQ(before.time, after.time)) {
+					this._events.forEachFrom(after.time, (event) => {
+						if (event.time > computedTime) {
+							this._events.remove(event);
+						}
+					});
+				} else {
+					this._events.cancel(after.time);
+				}
 			} else {
 				this._param.cancelAndHoldAtTime(computedTime);
 				this._events.cancel(computedTime + this.sampleTime);
@@ -612,32 +666,67 @@ export class Param<TypeName extends UnitName = "number">
 	 * The applied values will start at the context's current time and schedule
 	 * all of the events which are scheduled on this Param onto the passed in param.
 	 */
-	apply(param: Param | AudioParam): this {
+	apply<TargetType extends UnitName = "number">(
+		param: Param<TargetType> | AudioParam
+	): this {
 		const now = this.context.currentTime;
+		const schedule = (
+			type: Exclude<
+				AutomationType,
+				"setTargetAtTime" | "cancelScheduledValues"
+			>,
+			rawValue: number,
+			time: number
+		): void => {
+			if (param instanceof Param) {
+				param[type](param._toType(rawValue), time);
+			} else {
+				param[type](rawValue, time);
+			}
+		};
 		// set the param's value at the current time and schedule everything else
-		param.setValueAtTime(this.getValueAtTime(now) as number, now);
+		schedule("setValueAtTime", this._getRawValueAtTime(now), now);
 		// if the previous event was a curve, then set the rest of it
 		const previousEvent = this._events.get(now);
 		if (previousEvent?.type === "setTargetAtTime") {
 			// approx it until the next event with linear ramps
-			const nextEvent = this._events.getAfter(previousEvent.time);
+			const nextEvent = this._events.getAfter(now);
 			// or for 2 seconds if there is no event
 			const endTime = nextEvent ? nextEvent.time : now + 2;
 			const subdivisions = (endTime - now) / 10;
-			for (let i = now; i < endTime; i += subdivisions) {
-				param.linearRampToValueAtTime(
-					this.getValueAtTime(i) as number,
-					i
-				);
+			if (subdivisions > 0) {
+				for (let step = 0; step < 10; step++) {
+					const i = now + step * subdivisions;
+					if (i >= endTime) {
+						break;
+					}
+					schedule(
+						"linearRampToValueAtTime",
+						this._getRawValueAtTime(i),
+						i
+					);
+				}
 			}
 		}
-		this._events.forEachAfter(this.context.currentTime, (event) => {
+		this._events.forEachAfter(now, (event) => {
 			if (event.type === "cancelScheduledValues") {
 				param.cancelScheduledValues(event.time);
 			} else if (event.type === "setTargetAtTime") {
-				param.setTargetAtTime(event.value, event.time, event.constant);
+				if (param instanceof Param) {
+					param.setTargetAtTime(
+						param._toType(event.value),
+						event.time,
+						event.constant
+					);
+				} else {
+					param.setTargetAtTime(
+						event.value,
+						event.time,
+						event.constant
+					);
+				}
 			} else {
-				param[event.type](event.value, event.time);
+				schedule(event.type, event.value, event.time);
 			}
 		});
 		return this;

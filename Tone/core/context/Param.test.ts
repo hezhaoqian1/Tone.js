@@ -5,6 +5,7 @@ import { Plot } from "../../../test/helper/compare/index.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { Signal } from "../../signal/Signal.js";
 import { getContext } from "../Global.js";
+import { dbToGain } from "../type/Conversions.js";
 import { UnitName } from "../type/Units.js";
 import { Gain } from "./Gain.js";
 import { Param } from "./Param.js";
@@ -196,6 +197,305 @@ describe("Param", () => {
 				sampleRate
 			);
 			matchesOutputCurve(param, testBuffer);
+		});
+
+		it("accurately evaluates chained setTargetAtTime events", async () => {
+			let param!: Param<"number">;
+			const testBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					param = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					param.setValueAtTime(0, 0);
+					param.setTargetAtTime(1, 0, 0.2);
+					param.setTargetAtTime(0, 0.2, 0.2);
+					param.setTargetAtTime(0.8, 0.35, 0.1);
+				},
+				0.5,
+				1,
+				sampleRate
+			);
+			const expectedAt01 = 1 - Math.exp(-0.1 / 0.2);
+			const at02 = 1 - Math.exp(-0.2 / 0.2);
+			const expectedAt03 = at02 * Math.exp(-0.1 / 0.2);
+			const at035 = at02 * Math.exp(-0.15 / 0.2);
+			const expectedAt045 = 0.8 + (at035 - 0.8) * Math.exp(-0.1 / 0.1);
+
+			expect(param.getValueAtTime(0.1)).to.be.closeTo(
+				expectedAt01,
+				0.001
+			);
+			expect(testBuffer.getValueAtTime(0.1)).to.be.closeTo(
+				expectedAt01,
+				0.015
+			);
+			expect(param.getValueAtTime(0.3)).to.be.closeTo(
+				expectedAt03,
+				0.001
+			);
+			expect(testBuffer.getValueAtTime(0.3)).to.be.closeTo(
+				expectedAt03,
+				0.015
+			);
+			expect(param.getValueAtTime(0.45)).to.be.closeTo(
+				expectedAt045,
+				0.001
+			);
+			expect(testBuffer.getValueAtTime(0.45)).to.be.closeTo(
+				expectedAt045,
+				0.015
+			);
+			matchesOutputCurve(param, testBuffer);
+		});
+
+		it("accurately evaluates chained setTargetAtTime followed by linearRampToValueAtTime", async () => {
+			let param!: Param<"number">;
+			const testBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					param = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					param.setValueAtTime(0, 0);
+					param.setTargetAtTime(1, 0, 0.2);
+					param.setTargetAtTime(2, 0.2, 0.1);
+					param.linearRampToValueAtTime(0.2, 0.4);
+				},
+				0.5,
+				1,
+				sampleRate
+			);
+			const at02 = 1 - Math.exp(-0.2 / 0.2);
+			const expectedMidpoint = (at02 + 0.2) / 2;
+
+			expect(param.getValueAtTime(0.3)).to.be.closeTo(
+				expectedMidpoint,
+				0.001
+			);
+			expect(testBuffer.getValueAtTime(0.3)).to.be.closeTo(
+				expectedMidpoint,
+				0.015
+			);
+			matchesOutputCurve(param, testBuffer);
+		});
+
+		it("handles same-timestamp setTargetAtTime events without drift", async () => {
+			let param!: Param<"number">;
+			const testBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					param = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					param.setValueAtTime(0, 0);
+					param.setTargetAtTime(1, 0, 0.2);
+					param.setTargetAtTime(0.5, 0, 0.1);
+				},
+				0.2,
+				1,
+				sampleRate
+			);
+			const expectedAt01 = 0.5 * (1 - Math.exp(-0.1 / 0.1));
+
+			expect(param.getValueAtTime(0.1)).to.be.closeTo(
+				expectedAt01,
+				0.001
+			);
+			expect(testBuffer.getValueAtTime(0.1)).to.be.closeTo(
+				expectedAt01,
+				0.015
+			);
+		});
+
+		it("cancelAndHoldAtTime cancels IEEE-754 strict-future events without resurrection", async () => {
+			let holdParam!: Param<"normalRange">;
+			const holdBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					holdParam = new Param<"normalRange">({
+						context,
+						param: source.offset,
+						units: "normalRange",
+						value: 0,
+					});
+					holdParam.setValueAtTime(0, 0);
+					// 0.1 * 0.9 === 0.09000000000000001 > 0.09
+					holdParam.linearRampToValueAtTime(1, 0.1 * 0.9);
+					holdParam.linearRampToValueAtTime(0.2, 0.2);
+					holdParam.cancelAndHoldAtTime(0.09);
+				},
+				0.3,
+				1,
+				sampleRate
+			);
+			expect(holdParam.getValueAtTime(0.045)).to.be.closeTo(0.5, 0.01);
+			expect(holdParam.getValueAtTime(0.09)).to.be.closeTo(1, 0.001);
+			expect(holdParam.getValueAtTime(0.15)).to.be.closeTo(1, 0.001);
+			expect(holdParam.getValueAtTime(0.25)).to.be.closeTo(1, 0.001);
+			expect(holdBuffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
+			expect(holdBuffer.getValueAtTime(0.25)).to.be.closeTo(1, 0.01);
+
+			let dropParam!: Param<"number">;
+			const dropBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					dropParam = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					dropParam.setValueAtTime(0, 0);
+					dropParam.linearRampToValueAtTime(1, 0.1 * 0.9);
+					dropParam.linearRampToValueAtTime(0.2, 0.2);
+					dropParam.cancelAndHoldAtTime(0.09);
+					dropParam.setValueAtTime(0, 0.09);
+				},
+				0.3,
+				1,
+				sampleRate
+			);
+			expect(dropParam.getValueAtTime(0.15)).to.be.closeTo(0, 0.001);
+			expect(dropBuffer.getValueAtTime(0.15)).to.be.closeTo(0, 0.005);
+			expect(dropBuffer.getValueAtTime(0.25)).to.be.closeTo(0, 0.005);
+		});
+
+		it("cancelAndHoldAtTime preserves events at computedTime when cancelling strict-future EQ events", async () => {
+			let param!: Param<"number">;
+			const testBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					param = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					param.setValueAtTime(0, 0);
+					param.linearRampToValueAtTime(0.5, 0.09);
+					param.linearRampToValueAtTime(1, 0.1 * 0.9);
+					param.linearRampToValueAtTime(0.2, 0.2);
+					param.cancelAndHoldAtTime(0.09);
+				},
+				0.3,
+				1,
+				sampleRate
+			);
+			expect(param.getValueAtTime(0.045)).to.be.closeTo(0.25, 0.01);
+			expect(testBuffer.getValueAtTime(0.045)).to.be.closeTo(0.25, 0.015);
+			expect(param.getValueAtTime(0.09)).to.be.closeTo(0.5, 0.001);
+			expect(param.getValueAtTime(0.15)).to.be.closeTo(0.5, 0.001);
+			expect(testBuffer.getValueAtTime(0.15)).to.be.closeTo(0.5, 0.01);
+			expect(testBuffer.getValueAtTime(0.25)).to.be.closeTo(0.5, 0.01);
+		});
+
+		it("cancelAndHoldAtTime holds chained setTargetAtTime and mid-curve values flat", async () => {
+			let targetParam!: Param<"number">;
+			const targetBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					targetParam = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					targetParam.setValueAtTime(0, 0);
+					targetParam.setTargetAtTime(1, 0, 0.2);
+					targetParam.setTargetAtTime(0, 0.2, 0.2);
+					targetParam.cancelAndHoldAtTime(0.3);
+				},
+				0.5,
+				1,
+				sampleRate
+			);
+			const expectedHold =
+				(1 - Math.exp(-0.2 / 0.2)) * Math.exp(-0.1 / 0.2);
+			expect(targetParam.getValueAtTime(0.4)).to.be.closeTo(
+				expectedHold,
+				0.001
+			);
+			expect(targetBuffer.getValueAtTime(0.4)).to.be.closeTo(
+				expectedHold,
+				0.015
+			);
+
+			let curveParam!: Param<"number">;
+			const curveBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					curveParam = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					curveParam.setValueCurveAtTime([0, 1, 0], 0, 0.2);
+					curveParam.cancelAndHoldAtTime(0.05);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(curveParam.getValueAtTime(0.15)).to.be.closeTo(0.5, 0.001);
+			expect(curveBuffer.getValueAtTime(0.15)).to.be.closeTo(0.5, 0.015);
+		});
+
+		it("handles single-value and rejects empty setValueCurveAtTime curves", async () => {
+			const testBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					const param = new Param({
+						context,
+						param: source.offset,
+						value: 0,
+					});
+					expect(() => {
+						param.setValueCurveAtTime([], 0, 0.1);
+					}).to.throw(Error, /setValueCurveAtTime/);
+					const overriddenSource = context.createConstantSource();
+					const overriddenParam = new Param({
+						context,
+						param: overriddenSource.offset,
+						value: 0,
+					});
+					overriddenParam.overridden = true;
+					expect(() => {
+						overriddenParam.setValueCurveAtTime([], 0, 0.1);
+					}).to.throw(Error, /setValueCurveAtTime/);
+					overriddenParam.dispose();
+					param.setValueCurveAtTime([0.5], 0.05, 0.1);
+					expect(param.getValueAtTime(0.06)).to.be.closeTo(
+						0.5,
+						0.001
+					);
+				},
+				0.1,
+				1,
+				sampleRate
+			);
+			expect(testBuffer.getValueAtTime(0.06)).to.be.closeTo(0.5, 0.01);
 		});
 	});
 
@@ -397,6 +697,199 @@ describe("Param", () => {
 				param.dispose();
 			}, 0.05);
 			expect(buffer.isSilent()).to.be.true;
+		});
+
+		it("applies decibels Param automation to a native AudioParam without unit corruption", async () => {
+			const buffer = await Offline((context) => {
+				const dummy = context.createGain();
+				const srcParam = new Param<"decibels">({
+					context,
+					param: dummy.gain,
+					units: "decibels",
+					value: -12,
+				});
+				srcParam.setValueAtTime(-12, 0);
+				srcParam.linearRampToValueAtTime(-6, 0.1);
+				srcParam.setTargetAtTime(-20, 0.15, 0.05);
+
+				const source = context.createConstantSource();
+				source.offset.setValueAtTime(1, 0);
+				const nativeGain = context.createGain();
+				srcParam.apply(nativeGain.gain);
+				source.connect(nativeGain);
+				nativeGain.connect(context.rawContext.destination);
+				source.start(0);
+			}, 0.3);
+
+			const gain12 = dbToGain(-12);
+			const gain6 = dbToGain(-6);
+			const gain20 = dbToGain(-20);
+			const expectedMidRamp = (gain12 + gain6) / 2;
+			const expectedTarget =
+				gain20 + (gain6 - gain20) * Math.exp(-0.1 / 0.05);
+
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(
+				expectedMidRamp,
+				0.02
+			);
+			expect(buffer.getValueAtTime(0.12)).to.be.closeTo(gain6, 0.015);
+			expect(buffer.getValueAtTime(0.25)).to.be.closeTo(
+				expectedTarget,
+				0.015
+			);
+		});
+
+		it("applies decibels Param automation to another decibels Param without double-conversion", async () => {
+			let dstParam!: Param<"decibels">;
+			const buffer = await Offline((context) => {
+				const srcGain = context.createGain();
+				const srcParam = new Param<"decibels">({
+					context,
+					param: srcGain.gain,
+					units: "decibels",
+					value: -12,
+				});
+				srcParam.setValueAtTime(-12, 0);
+				srcParam.linearRampToValueAtTime(-6, 0.1);
+				srcParam.setTargetAtTime(-20, 0.15, 0.05);
+				srcParam.setValueCurveAtTime([-20, -6, -12], 0.3, 0.2);
+
+				const source = context.createConstantSource();
+				source.offset.setValueAtTime(1, 0);
+				const dstGain = context.createGain();
+				dstParam = new Param<"decibels">({
+					context,
+					param: dstGain.gain,
+					units: "decibels",
+					value: 0,
+				});
+				srcParam.apply(dstParam);
+				source.connect(dstGain);
+				dstGain.connect(context.rawContext.destination);
+				source.start(0);
+			}, 0.6);
+
+			const gain12 = dbToGain(-12);
+			const gain6 = dbToGain(-6);
+			const gain20 = dbToGain(-20);
+			const expectedTarget =
+				gain20 + (gain6 - gain20) * Math.exp(-0.1 / 0.05);
+
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(
+				(gain12 + gain6) / 2,
+				0.02
+			);
+			expect(buffer.getValueAtTime(0.12)).to.be.closeTo(gain6, 0.015);
+			expect(dstParam.getValueAtTime(0.12)).to.be.closeTo(-6, 0.1);
+			expect(buffer.getValueAtTime(0.25)).to.be.closeTo(
+				expectedTarget,
+				0.015
+			);
+			expect(buffer.getValueAtTime(0.4)).to.be.closeTo(gain6, 0.015);
+			expect(buffer.getValueAtTime(0.55)).to.be.closeTo(gain12, 0.015);
+		});
+
+		it("applies mid-setTargetAtTime decibels curves cleanly to both native AudioParam and Param", async () => {
+			let srcParam!: Param<"decibels">;
+			const nativeBuffer = await Offline((context) => {
+				const dummy = context.createGain();
+				srcParam = new Param<"decibels">({
+					context,
+					param: dummy.gain,
+					units: "decibels",
+					value: -12,
+				});
+				srcParam.setValueAtTime(-12, 0);
+				srcParam.setTargetAtTime(-6, 0, 0.2);
+
+				const source = context.createConstantSource();
+				source.offset.setValueAtTime(1, 0);
+				const nativeGain = context.createGain();
+				source.connect(nativeGain);
+				nativeGain.connect(context.rawContext.destination);
+				source.start(0);
+				return atTime(0.1, () => {
+					srcParam.apply(nativeGain.gain);
+				});
+			}, 0.5);
+
+			expect(nativeBuffer.getValueAtTime(0.25)).to.be.closeTo(
+				dbToGain(srcParam.getValueAtTime(0.25)),
+				0.03
+			);
+
+			let dbSrc!: Param<"decibels">;
+			const paramBuffer = await Offline((context) => {
+				const dummy = context.createGain();
+				dbSrc = new Param<"decibels">({
+					context,
+					param: dummy.gain,
+					units: "decibels",
+					value: -12,
+				});
+				dbSrc.setValueAtTime(-12, 0);
+				dbSrc.setTargetAtTime(-6, 0, 0.2);
+				dbSrc.setValueAtTime(-18, 0.2);
+
+				const source = context.createConstantSource();
+				source.offset.setValueAtTime(1, 0);
+				const dstGain = context.createGain();
+				const dstParam = new Param<"decibels">({
+					context,
+					param: dstGain.gain,
+					units: "decibels",
+					value: 0,
+				});
+				source.connect(dstGain);
+				dstGain.connect(context.rawContext.destination);
+				source.start(0);
+				return atTime(0.1, () => {
+					dbSrc.apply(dstParam);
+				});
+			}, 0.25);
+
+			expect(paramBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				dbToGain(dbSrc.getValueAtTime(0.15)),
+				0.03
+			);
+			expect(paramBuffer.getValueAtTime(0.22)).to.be.closeTo(
+				dbToGain(-18),
+				0.015
+			);
+
+			const tinyIntervalBuffer = await Offline((context) => {
+				const dummy = context.createGain();
+				const tinySrc = new Param<"decibels">({
+					context,
+					param: dummy.gain,
+					units: "decibels",
+					value: -12,
+				});
+				tinySrc.setValueAtTime(-12, 0);
+				tinySrc.setTargetAtTime(-6, 0, 0.2);
+
+				const source = context.createConstantSource();
+				source.offset.setValueAtTime(1, 0);
+				const dstGain = context.createGain();
+				const dstParam = new Param<"decibels">({
+					context,
+					param: dstGain.gain,
+					units: "decibels",
+					value: 0,
+				});
+				source.connect(dstGain);
+				dstGain.connect(context.rawContext.destination);
+				source.start(0);
+				return atTime(0.1, () => {
+					tinySrc.setValueAtTime(-18, context.currentTime + 2e-6);
+					tinySrc.apply(dstParam);
+				});
+			}, 0.2);
+
+			expect(tinyIntervalBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				dbToGain(-18),
+				0.015
+			);
 		});
 	});
 
