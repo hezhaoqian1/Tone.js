@@ -51,18 +51,25 @@ export async function Offline(
 	const context = new OfflineContext(channels, duration, sampleRate);
 	setContext(context);
 
-	// invoke the callback/scheduling
-	await callback(context);
+	let bufferPromise: Promise<ToneAudioBuffer>;
+	try {
+		try {
+			// invoke the callback/scheduling
+			await callback(context);
 
-	// then render the audio
-	const bufferPromise = context.render();
+			// then render the audio
+			bufferPromise = context.render();
+		} finally {
+			// return the original AudioContext before awaiting rendering
+			setContext(originalContext);
+		}
 
-	// return the original AudioContext
-	setContext(originalContext);
+		// await the rendering
+		const buffer = await bufferPromise;
 
-	// await the rendering
-	const buffer = await bufferPromise;
-
-	// return the audio
-	return new ToneAudioBuffer(buffer);
+		// return the audio
+		return new ToneAudioBuffer(buffer);
+	} finally {
+		context.dispose();
+	}
 }

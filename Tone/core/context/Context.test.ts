@@ -317,6 +317,17 @@ describe("Context", () => {
 			}, 0.051);
 			expect(numberOfInvocations).to.equal(4);
 		});
+
+		it("does not reschedule when clearInterval is called inside its callback", async () => {
+			let invocationCount = 0;
+			await Offline((context) => {
+				const id = context.setInterval(() => {
+					invocationCount++;
+					context.clearInterval(id);
+				}, 0.01);
+			}, 0.1);
+			expect(invocationCount).to.equal(1);
+		});
 	});
 
 	context("get/set", () => {
@@ -352,6 +363,31 @@ describe("Context", () => {
 			const bufferA = ctx.getConstant(2);
 			const bufferB = ctx.getConstant(2);
 			expect(bufferA).to.equal(bufferB);
+		});
+
+		it("stops and disconnects cached constants, clears onstatechange, and is double-dispose safe", async () => {
+			const testCtx = new Context();
+			const constant = testCtx.getConstant(1);
+			let stopped = false;
+			let disconnected = false;
+			const origStop = constant.stop.bind(constant);
+			const origDisconnect = constant.disconnect.bind(constant);
+			constant.stop = (...args: Parameters<typeof constant.stop>) => {
+				stopped = true;
+				return origStop(...args);
+			};
+			constant.disconnect = () => {
+				disconnected = true;
+				origDisconnect();
+			};
+			expect(testCtx.rawContext.onstatechange).to.be.a("function");
+			testCtx.dispose();
+			expect(stopped).to.be.true;
+			expect(disconnected).to.be.true;
+			expect(testCtx.rawContext.onstatechange).to.equal(null);
+			// Double dispose and subsequent close must be idempotent no-ops
+			testCtx.dispose();
+			await testCtx.close();
 		});
 	});
 

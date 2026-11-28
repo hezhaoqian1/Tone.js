@@ -4,8 +4,12 @@ import { expect } from "chai";
 
 import { TestAudioBuffer } from "../../../test/helper/compare/TestAudioBuffer.js";
 import { ToneOscillatorNode } from "../../source/oscillator/ToneOscillatorNode.js";
+import type { TransportInstance } from "../clock/Transport.js";
+import { getContext } from "../Global.js";
 import { noOp } from "../util/Interface.js";
+import type { BaseContext } from "./BaseContext.js";
 import { Offline } from "./Offline.js";
+import type { OfflineContext } from "./OfflineContext.js";
 import { ToneAudioBuffer } from "./ToneAudioBuffer.js";
 
 describe("Offline", () => {
@@ -77,5 +81,48 @@ describe("Offline", () => {
 		);
 		const testBuff = new TestAudioBuffer(buffer.get() as AudioBuffer);
 		expect(testBuff.isSilent()).to.equal(false);
+	});
+
+	it("restores original context before rendering completes and disposes OfflineContext afterward", async () => {
+		const original = getContext();
+		let offlineCtx!: OfflineContext;
+		let transport!: TransportInstance;
+		let ctxWhileRendering: BaseContext | undefined;
+		await Offline((ctx) => {
+			offlineCtx = ctx;
+			transport = ctx.transport;
+			expect(getContext()).to.equal(ctx);
+			const origRender = ctx.render.bind(ctx);
+			ctx.render = async (asynchronous) => {
+				const check = Promise.resolve().then(() => {
+					ctxWhileRendering = getContext();
+				});
+				const res = await origRender(asynchronous);
+				await check;
+				return res;
+			};
+		}, 0.05);
+		expect(ctxWhileRendering).to.equal(original);
+		expect(getContext()).to.equal(original);
+		expect(offlineCtx.disposed).to.be.true;
+		expect(transport.disposed).to.be.true;
+	});
+
+	it("restores original context and disposes OfflineContext when callback rejects", async () => {
+		const original = getContext();
+		let offlineCtx!: OfflineContext;
+		let threw = false;
+		try {
+			await Offline(async (ctx) => {
+				offlineCtx = ctx;
+				ctx.transport;
+				throw new Error("callback failure");
+			}, 0.05);
+		} catch {
+			threw = true;
+		}
+		expect(threw).to.be.true;
+		expect(getContext()).to.equal(original);
+		expect(offlineCtx.disposed).to.be.true;
 	});
 });

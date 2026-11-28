@@ -1,3 +1,6 @@
+import "../clock/Transport.js";
+import "./Destination.js";
+
 import { expect } from "chai";
 
 import { OfflineContext } from "./OfflineContext.js";
@@ -58,5 +61,22 @@ context("OfflineContext", () => {
 				break;
 			}
 		}
+	});
+
+	it("disposes initialized submodules and clears onstatechange safely on dispose", async () => {
+		const ctx = new OfflineContext(1, 0.05, 44100);
+		const transport = ctx.transport;
+		const destination = ctx.destination;
+		expect(ctx.rawContext.onstatechange).to.be.a("function");
+		expect(transport.disposed).to.be.false;
+		expect(destination.disposed).to.be.false;
+		ctx.dispose();
+		expect(ctx.disposed).to.be.true;
+		expect(ctx.rawContext.onstatechange).to.equal(null);
+		expect(transport.disposed).to.be.true;
+		expect(destination.disposed).to.be.true;
+		// Double dispose and close are safe idempotent no-ops
+		ctx.dispose();
+		await ctx.close();
 	});
 });

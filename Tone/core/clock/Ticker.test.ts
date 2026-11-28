@@ -94,5 +94,37 @@ describe("Ticker", () => {
 			);
 			ticker.updateInterval = 0.1;
 		});
+
+		it("revokes worker blob URL on type switch and dispose without double-revoking", () => {
+			const created: string[] = [];
+			const revoked: string[] = [];
+			const origCreate = URL.createObjectURL.bind(URL);
+			const origRevoke = URL.revokeObjectURL.bind(URL);
+			URL.createObjectURL = (obj) => {
+				const url = origCreate(obj);
+				created.push(url);
+				return url;
+			};
+			URL.revokeObjectURL = (url) => {
+				revoked.push(url);
+				return origRevoke(url);
+			};
+			try {
+				const ticker = new Ticker(empty, "worker", 0.1);
+				expect(created.length).to.equal(1);
+				expect(revoked.length).to.equal(0);
+				ticker.type = "timeout";
+				expect(revoked).to.deep.equal([created[0]]);
+				ticker.type = "worker";
+				expect(created.length).to.equal(2);
+				ticker.dispose();
+				// Double-dispose must be a safe no-op without revoking again
+				ticker.dispose();
+				expect(revoked).to.deep.equal([created[0], created[1]]);
+			} finally {
+				URL.createObjectURL = origCreate;
+				URL.revokeObjectURL = origRevoke;
+			}
+		});
 	});
 });

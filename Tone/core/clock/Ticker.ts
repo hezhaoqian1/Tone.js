@@ -30,12 +30,17 @@ export class Ticker {
 	/**
 	 * track the callback interval
 	 */
-	private _timeout!: ReturnType<typeof setTimeout>;
+	private _timeout?: ReturnType<typeof setTimeout>;
 
 	/**
 	 * private reference to the worker
 	 */
-	private _worker!: Worker;
+	private _worker?: Worker;
+
+	/**
+	 * Object URL created for the worker blob, revoked when disposed.
+	 */
+	private _blobUrl?: string;
 
 	constructor(
 		callback: () => void,
@@ -81,8 +86,15 @@ export class Ticker {
 			{ type: "text/javascript" }
 		);
 		const blobUrl = URL.createObjectURL(blob);
-		const worker = new Worker(blobUrl);
+		let worker: Worker;
+		try {
+			worker = new Worker(blobUrl);
+		} catch (e) {
+			URL.revokeObjectURL(blobUrl);
+			throw e;
+		}
 
+		this._blobUrl = blobUrl;
 		worker.onmessage = this._callback.bind(this);
 
 		this._worker = worker;
@@ -122,10 +134,16 @@ export class Ticker {
 	private _disposeClock(): void {
 		if (this._timeout) {
 			clearTimeout(this._timeout);
+			this._timeout = undefined;
 		}
-		this._worker?.terminate();
 		if (this._worker) {
+			this._worker.terminate();
 			this._worker.onmessage = null;
+			this._worker = undefined;
+		}
+		if (this._blobUrl) {
+			URL.revokeObjectURL(this._blobUrl);
+			this._blobUrl = undefined;
 		}
 	}
 

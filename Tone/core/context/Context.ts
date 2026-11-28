@@ -100,6 +100,11 @@ export class Context extends BaseContext {
 	private _initialized = false;
 
 	/**
+	 * Indicator if context submodules have already been closed.
+	 */
+	protected _closed = false;
+
+	/**
 	 * Private indicator if a close() has been called on the context, since close is async
 	 */
 	private _closeStarted = false;
@@ -507,6 +512,16 @@ export class Context extends BaseContext {
 	}
 
 	/**
+	 * Safely close any initialized context submodules (transport, destination, draw, listener) at most once.
+	 */
+	protected _closeSubmodules(): void {
+		if (this._initialized && !this._closed) {
+			this._closed = true;
+			closeContext(this);
+		}
+	}
+
+	/**
 	 * Close the context. Once closed, the context can no longer be used and
 	 * any AudioNodes created from the context will be silent.
 	 */
@@ -519,9 +534,7 @@ export class Context extends BaseContext {
 			this._closeStarted = true;
 			await this._context.close();
 		}
-		if (this._initialized) {
-			closeContext(this);
-		}
+		this._closeSubmodules();
 	}
 
 	/**
@@ -557,12 +570,19 @@ export class Context extends BaseContext {
 	 */
 	dispose(): this {
 		super.dispose();
+		this._context.onstatechange = null;
 		this._ticker.dispose();
 		this._timeouts.dispose();
 		this._timeoutMap.clear();
-		Object.keys(this._constants).map((val) =>
-			this._constants[val].disconnect()
-		);
+		this._constants.forEach((constant) => {
+			try {
+				constant.stop();
+			} catch {
+				// ignore if already stopped or context is closed
+			}
+			constant.disconnect();
+		});
+		this._constants.clear();
 		this.close();
 		return this;
 	}
@@ -656,16 +676,19 @@ export class Context extends BaseContext {
 		const id = ++this._timeoutIds;
 		const intervalFn = () => {
 			const now = this.now();
-			this._addTimeoutEvent({
+			const event: ContextTimeoutEvent = {
 				callback: () => {
 					// invoke the callback
 					fn();
-					// invoke the event to repeat it
-					intervalFn();
+					// repeat only if not cleared or disposed during fn()
+					if (!this.disposed && this._timeoutMap.get(id) === event) {
+						intervalFn();
+					}
 				},
 				id,
 				time: now + interval,
-			});
+			};
+			this._addTimeoutEvent(event);
 		};
 		// kick it off
 		intervalFn();
