@@ -123,6 +123,11 @@ export class PolySynth<
 	private _gcTimeout = -1;
 
 	/**
+	 * Pending context.setTimeout IDs scheduled for future attacks/releases, cleared on dispose.
+	 */
+	private _scheduledTimeouts: Set<number> = new Set();
+
+	/**
 	 * A moving average of the number of active voices
 	 */
 	private _averageActiveVoices = 0;
@@ -190,12 +195,17 @@ export class PolySynth<
 	 * re-added to the pool of available voices
 	 */
 	private _makeVoiceAvailable(voice: Voice): void {
-		this._availableVoices.push(voice);
+		if (this.disposed) {
+			return;
+		}
 		// remove the midi note from 'active voices'
 		const activeVoiceIndex = this._activeVoices.findIndex(
 			(e) => e.voice === voice
 		);
-		this._activeVoices.splice(activeVoiceIndex, 1);
+		if (activeVoiceIndex !== -1) {
+			this._activeVoices.splice(activeVoiceIndex, 1);
+			this._availableVoices.push(voice);
+		}
 	}
 
 	/**
@@ -231,6 +241,9 @@ export class PolySynth<
 	 * Occasionally check if there are any allocated voices which can be cleaned up.
 	 */
 	private _collectGarbage(): void {
+		if (this.context.isOffline) {
+			return;
+		}
 		this._averageActiveVoices = Math.max(
 			this._averageActiveVoices * 0.95,
 			this.activeVoices
@@ -242,10 +255,10 @@ export class PolySynth<
 			// take off an available note
 			const firstAvail = this._availableVoices.shift() as Voice;
 			const index = this._voices.indexOf(firstAvail);
-			this._voices.splice(index, 1);
-			if (!this.context.isOffline) {
-				firstAvail.dispose();
+			if (index !== -1) {
+				this._voices.splice(index, 1);
 			}
+			firstAvail.dispose();
 		}
 	}
 
@@ -312,11 +325,14 @@ export class PolySynth<
 			}
 		} else {
 			// schedule it to start in the future
-			this.context.setTimeout(() => {
+			let timeoutId = -1;
+			timeoutId = this.context.setTimeout(() => {
+				this._scheduledTimeouts.delete(timeoutId);
 				if (!this.disposed) {
 					this._scheduleEvent(type, notes, time, velocity);
 				}
 			}, time - this.now());
+			this._scheduledTimeouts.add(timeoutId);
 		}
 	}
 
@@ -459,16 +475,20 @@ export class PolySynth<
 	 */
 	releaseAll(time?: Time): this {
 		const computedTime = this.toSeconds(time);
-		this._activeVoices.forEach(({ voice }) => {
-			voice.triggerRelease(computedTime);
+		this._activeVoices.forEach((entry) => {
+			entry.voice.triggerRelease(computedTime);
+			entry.released = true;
 		});
 		return this;
 	}
 
 	dispose(): this {
 		super.dispose();
+		this._scheduledTimeouts.forEach((id) => this.context.clearTimeout(id));
+		this._scheduledTimeouts.clear();
 		this._dummyVoice.dispose();
 		this._voices.forEach((v) => v.dispose());
+		this._voices = [];
 		this._activeVoices = [];
 		this._availableVoices = [];
 		this.context.clearInterval(this._gcTimeout);

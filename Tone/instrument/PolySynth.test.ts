@@ -372,5 +372,61 @@ describe("PolySynth", () => {
 			expect(polySynth.get().envelope.decay).to.equal(3);
 			polySynth.dispose();
 		});
+
+		it("clears pending scheduled timeouts when disposed", async () => {
+			await Offline((context) => {
+				const scheduled = new Set<number>();
+				const cleared = new Set<number>();
+				const origSetTimeout = context.setTimeout.bind(context);
+				const origClearTimeout = context.clearTimeout.bind(context);
+				const poly = new PolySynth({ context });
+				context.setTimeout = (cb, delay) => {
+					const id = origSetTimeout(cb, delay);
+					scheduled.add(id);
+					return id;
+				};
+				context.clearTimeout = (id) => {
+					cleared.add(id);
+					return origClearTimeout(id);
+				};
+				try {
+					poly.triggerAttackRelease("C4", 5, "+1");
+					poly.triggerAttackRelease("E4", 5, "+2");
+					expect(scheduled.size).to.equal(4);
+					// Restore setTimeout before dispose so child ToneConstantSource teardown is not mixed in
+					context.setTimeout = origSetTimeout;
+					poly.dispose();
+					for (const id of scheduled) {
+						expect(cleared.has(id)).to.be.true;
+					}
+					expect(poly.activeVoices).to.equal(0);
+				} finally {
+					context.setTimeout = origSetTimeout;
+					context.clearTimeout = origClearTimeout;
+				}
+			}, 0.1);
+		});
+
+		it("marks voices released on releaseAll so re-triggered notes release cleanly", async () => {
+			let poly!: PolySynth;
+			const buffer = await Offline(() => {
+				poly = new PolySynth(Synth, {
+					envelope: { release: 0.2 },
+				}).toDestination();
+				poly.triggerAttack("C4", 0);
+				poly.releaseAll(0.1);
+				// Re-trigger same pitch before first voice finishes its 0.2s release tail
+				poly.triggerAttack("C4", 0.12);
+				poly.triggerRelease("C4", 0.2);
+			}, 1.5);
+			// Audible during the re-triggered note
+			expect(buffer.getRmsAtTime(0.16)).to.be.greaterThan(0.05);
+			// Silent after 0.2s release of the second note (would ring forever without entry.released = true)
+			expect(buffer.getRmsAtTime(0.6)).to.be.below(0.001);
+			// Render lasted 1.5s (past 1s GC tick); disposing after Offline cleans up all voices cleanly
+			poly.dispose();
+			expect(poly.disposed).to.be.true;
+			expect(poly.activeVoices).to.equal(0);
+		});
 	});
 });
