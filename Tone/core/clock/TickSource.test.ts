@@ -823,6 +823,98 @@ describe("TickSource", () => {
 			expect(fired).to.deep.equal([0]);
 			source.dispose();
 		});
+
+		it("halts immediately when stop(time) is called inside forEachTickBetween", () => {
+			const source = new TickSource(384);
+			source.start(0);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0, 0.1, (time, ticks) => {
+				fired.push({ time, ticks });
+				source.stop(time);
+			});
+			expect(fired).to.deep.equal([{ time: 0, ticks: 0 }]);
+			source.dispose();
+		});
+
+		it("halts immediately when pause(time) is called inside forEachTickBetween", () => {
+			const source = new TickSource(10);
+			source.start(0);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0, 1, (time, ticks) => {
+				fired.push({ time, ticks });
+				if (ticks === 2) {
+					source.pause(time);
+				}
+			});
+			expect(fired.map((e) => e.ticks)).to.deep.equal([0, 1, 2]);
+			expect(fired[2].time).to.be.closeTo(0.2, 1e-6);
+			source.dispose();
+		});
+
+		it("delivers ticks for a re-entrant future start scheduled later in the same window", () => {
+			const source = new TickSource(10);
+			source.start(0);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0, 0.5, (time, ticks) => {
+				fired.push({ time, ticks });
+				if (fired.length === 1) {
+					source.pause(time);
+					source.start(0.3);
+				}
+			});
+			expect(fired).to.have.lengthOf(3);
+			expect(fired.map((e) => e.ticks)).to.deep.equal([0, 0, 1]);
+			expect(fired[0].time).to.be.closeTo(0, 1e-6);
+			expect(fired[1].time).to.be.closeTo(0.3, 1e-6);
+			expect(fired[2].time).to.be.closeTo(0.4, 1e-6);
+			source.dispose();
+		});
+
+		it("advances strictly forward without infinite loop on re-entrant stop(time) and start(time)", () => {
+			const source = new TickSource(10);
+			source.start(0);
+			const fired: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0, 0.35, (time, ticks) => {
+				fired.push({ time, ticks });
+				source.stop(time);
+				source.start(time);
+			});
+			expect(fired).to.have.lengthOf(4);
+			expect(fired[0].time).to.be.closeTo(0, 1e-6);
+			expect(fired[1].time).to.be.closeTo(0.1, 1e-6);
+			expect(fired[2].time).to.be.closeTo(0.2, 1e-6);
+			expect(fired[3].time).to.be.closeTo(0.3, 1e-6);
+			source.dispose();
+		});
+
+		it("continues delivering ticks when a future stop is canceled inside the same window", () => {
+			const source = new TickSource(10);
+			source.start(0).stop(0.25);
+			const fired: number[] = [];
+			source.forEachTickBetween(0, 0.45, (_time, ticks) => {
+				fired.push(ticks);
+				if (ticks === 1) {
+					source.cancel(0.2);
+				}
+			});
+			expect(fired).to.deep.equal([0, 1, 2, 3, 4]);
+			source.dispose();
+		});
+
+		it("continues seamlessly when setTicksAtTime wraps ticks inside a callback", () => {
+			const source = new TickSource(10);
+			source.start(0);
+			const fired: number[] = [];
+			source.forEachTickBetween(0, 0.55, (time, ticks) => {
+				if (ticks >= 2) {
+					source.setTicksAtTime(0, time);
+					ticks = 0;
+				}
+				fired.push(ticks);
+			});
+			expect(fired).to.deep.equal([0, 1, 0, 1, 0, 1]);
+			source.dispose();
+		});
 	});
 
 	context("Seconds", () => {
@@ -919,6 +1011,21 @@ describe("TickSource", () => {
 			expect(source.getSecondsAtTime(3)).to.be.closeTo(1, 0.01);
 			expect(source.getSecondsAtTime(4)).to.be.closeTo(2, 0.01);
 			expect(source.getSecondsAtTime(5)).to.be.closeTo(3, 0.01);
+			source.dispose();
+		});
+
+		it("returns 0 seconds at stop when frequency drops to 0 before stop", () => {
+			const source = new TickSource({
+				frequency: 120,
+				units: "bpm",
+			});
+			source.frequency.multiplier = 192;
+			source.frequency.setValueAtTime(120, 0);
+			source.frequency.setValueAtTime(0, 1);
+			source.start(0).stop(5);
+			expect(source.getSecondsAtTime(5)).to.equal(0);
+			expect(source.getSecondsAtTime(6)).to.equal(0);
+			expect(source.getTicksAtTime(5)).to.equal(0);
 			source.dispose();
 		});
 	});

@@ -5,7 +5,7 @@ import {
 import { Seconds, Ticks, Time } from "../type/Units.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { readOnly } from "../util/Interface.js";
-import { GTE } from "../util/Math.js";
+import { GT, GTE } from "../util/Math.js";
 import {
 	PlaybackState,
 	StateTimeline,
@@ -79,6 +79,11 @@ export class TickSource<
 	private _frequencyVersion = -1;
 
 	/**
+	 * Monotonically incremented whenever `this._state` is mutated.
+	 */
+	private _stateVersion = 0;
+
+	/**
 	 * @param frequency The initial frequency that the signal ticks at
 	 */
 	constructor(frequency?: number);
@@ -136,6 +141,7 @@ export class TickSource<
 			}
 			this._ticksAtTime.cancel(computedTime);
 			this._secondsAtTime.cancel(computedTime);
+			this._stateVersion++;
 		}
 		return this;
 	}
@@ -161,6 +167,7 @@ export class TickSource<
 		this.setTicksAtTime(0, computedTime);
 		this._ticksAtTime.cancel(computedTime);
 		this._secondsAtTime.cancel(computedTime);
+		this._stateVersion++;
 		return this;
 	}
 
@@ -174,6 +181,7 @@ export class TickSource<
 			this._state.setStateAtTime("paused", computedTime);
 			this._ticksAtTime.cancel(computedTime);
 			this._secondsAtTime.cancel(computedTime);
+			this._stateVersion++;
 		}
 		return this;
 	}
@@ -188,6 +196,7 @@ export class TickSource<
 		this._tickOffset.cancel(time);
 		this._ticksAtTime.cancel(time);
 		this._secondsAtTime.cancel(time);
+		this._stateVersion++;
 		return this;
 	}
 
@@ -257,33 +266,29 @@ export class TickSource<
 		let eventToMemoize: TickSourceTicksAtTimeEvent | null = null;
 
 		// iterate through all the events since the last stop or memo without mutating _state
-		this._state.forEachBetween(
-			lastState.time,
-			computedTime + 1e-5,
-			(e) => {
-				if (e.time < lastState.time || e.time > computedTime) {
-					return;
-				}
-				let periodStartTime = lastState.time;
-				// if there is an offset event in this period use that
-				const offsetEvent = this._getOffsetAtOrBefore(e.time);
-				if (offsetEvent && offsetEvent.time >= lastState.time) {
-					elapsedTicks = offsetEvent.ticks;
-					periodStartTime = offsetEvent.time;
-				}
-				if (lastState.state === "started" && e.state !== "started") {
-					elapsedTicks +=
-						this.frequency.getTicksAtTime(e.time) -
-						this.frequency.getTicksAtTime(periodStartTime);
-					eventToMemoize = {
-						state: e.state,
-						time: e.time,
-						ticks: elapsedTicks,
-					};
-				}
-				lastState = e;
+		this._state.forEachBetween(lastState.time, computedTime + 1e-5, (e) => {
+			if (e.time < lastState.time || e.time > computedTime) {
+				return;
 			}
-		);
+			let periodStartTime = lastState.time;
+			// if there is an offset event in this period use that
+			const offsetEvent = this._getOffsetAtOrBefore(e.time);
+			if (offsetEvent && offsetEvent.time >= lastState.time) {
+				elapsedTicks = offsetEvent.ticks;
+				periodStartTime = offsetEvent.time;
+			}
+			if (lastState.state === "started" && e.state !== "started") {
+				elapsedTicks +=
+					this.frequency.getTicksAtTime(e.time) -
+					this.frequency.getTicksAtTime(periodStartTime);
+				eventToMemoize = {
+					state: e.state,
+					time: e.time,
+					ticks: elapsedTicks,
+				};
+			}
+			lastState = e;
+		});
 
 		// handle the final interval [lastState.time, computedTime]
 		let periodStartTime = lastState.time;
@@ -357,31 +362,27 @@ export class TickSource<
 		let eventToMemoize: TickSourceSecondsAtTimeEvent | null = null;
 
 		// iterate through all the events since the last stop or memo without mutating _state
-		this._state.forEachBetween(
-			lastState.time,
-			computedTime + 1e-5,
-			(e) => {
-				if (e.time < lastState.time || e.time > computedTime) {
-					return;
-				}
-				let periodStartTime = lastState.time;
-				// if there is an offset event in this period use that
-				const offsetEvent = this._getOffsetAtOrBefore(e.time);
-				if (offsetEvent && offsetEvent.time >= lastState.time) {
-					elapsedSeconds = offsetEvent.seconds;
-					periodStartTime = offsetEvent.time;
-				}
-				if (lastState.state === "started" && e.state !== "started") {
-					elapsedSeconds += e.time - periodStartTime;
-					eventToMemoize = {
-						state: e.state,
-						time: e.time,
-						seconds: elapsedSeconds,
-					};
-				}
-				lastState = e;
+		this._state.forEachBetween(lastState.time, computedTime + 1e-5, (e) => {
+			if (e.time < lastState.time || e.time > computedTime) {
+				return;
 			}
-		);
+			let periodStartTime = lastState.time;
+			// if there is an offset event in this period use that
+			const offsetEvent = this._getOffsetAtOrBefore(e.time);
+			if (offsetEvent && offsetEvent.time >= lastState.time) {
+				elapsedSeconds = offsetEvent.seconds;
+				periodStartTime = offsetEvent.time;
+			}
+			if (lastState.state === "started" && e.state !== "started") {
+				elapsedSeconds += e.time - periodStartTime;
+				eventToMemoize = {
+					state: e.state,
+					time: e.time,
+					seconds: elapsedSeconds,
+				};
+			}
+			lastState = e;
+		});
 
 		// handle the final interval [lastState.time, computedTime]
 		let periodStartTime = lastState.time;
@@ -449,20 +450,18 @@ export class TickSource<
 	}
 
 	/**
-	 * Invoke the callback event at all scheduled ticks between the
-	 * start time and the end time
-	 * @param  startTime  The beginning of the search range
-	 * @param  endTime    The end of the search range
-	 * @param  callback   The callback to invoke with each tick
+	 * Partition [startTime, endTime) into exact half-open "started" segments
+	 * [segStart, segEnd) using exact timestamps rather than Timeline EPSILON.
 	 */
-	forEachTickBetween(
-		startTime: number,
-		endTime: number,
-		callback: (when: Seconds, ticks: Ticks) => void
-	): this {
-		if (endTime <= startTime) {
-			return this;
-		}
+	private _getStartedSegments(
+		startTime: Seconds,
+		endTime: Seconds
+	): Array<{
+		originTime: Seconds;
+		segStart: Seconds;
+		segEnd: Seconds;
+		stopTime?: Seconds;
+	}> {
 		// Find the active state at exact startTime (walking back past any events
 		// with event.time > startTime that _state.get matched within EPSILON).
 		let lastStateEvent = this._state.get(startTime);
@@ -470,8 +469,6 @@ export class TickSource<
 			lastStateEvent = this._state.previousEvent(lastStateEvent);
 		}
 
-		// Partition [startTime, endTime) into exact half-open "started" segments
-		// [segStart, segEnd) using exact timestamps rather than Timeline EPSILON.
 		const segments: Array<{
 			originTime: Seconds;
 			segStart: Seconds;
@@ -510,49 +507,90 @@ export class TickSource<
 				stopTime: nextStopTime,
 			});
 		}
+		return segments;
+	}
 
+	/**
+	 * Invoke the callback event at all scheduled ticks between the
+	 * start time and the end time
+	 * @param  startTime  The beginning of the search range
+	 * @param  endTime    The end of the search range
+	 * @param  callback   The callback to invoke with each tick
+	 */
+	forEachTickBetween(
+		startTime: number,
+		endTime: number,
+		callback: (when: Seconds, ticks: Ticks) => void
+	): this {
+		if (endTime <= startTime) {
+			return this;
+		}
+
+		let cursor = startTime;
+		let minNextTime: Seconds | null = null;
 		let error: Error | null = null;
 
-		for (const { originTime, segStart, segEnd, stopTime } of segments) {
-			const origin = this.frequency.getTicksAtTime(originTime);
-			const freqAtOrigin = this.frequency.getValueAtTime(originTime);
-			if (
-				freqAtOrigin === 0 &&
-				this.frequency.getTicksAtTime(segEnd) <= origin
-			) {
-				continue;
-			}
-			let t = Math.max(
-				0,
-				Math.floor(this.frequency.getTicksAtTime(segStart) - origin) - 1
-			);
-			while (true) {
-				const time =
-					t === 0 && freqAtOrigin > 0
-						? originTime
-						: this.frequency.getTimeOfTick(origin + t);
-				t++;
+		while (cursor < endTime && !this.disposed && !error) {
+			const stateVersion = this._stateVersion;
+			const segments = this._getStartedSegments(cursor, endTime);
+			let restarted = false;
+
+			for (const { originTime, segStart, segEnd, stopTime } of segments) {
+				const origin = this.frequency.getTicksAtTime(originTime);
+				const freqAtOrigin = this.frequency.getValueAtTime(originTime);
 				if (
-					!isFinite(time) ||
-					time >= segEnd ||
-					(stopTime !== undefined && GTE(time, stopTime))
+					freqAtOrigin === 0 &&
+					this.frequency.getTicksAtTime(segEnd) <= origin
 				) {
-					break;
-				}
-				if (time < segStart) {
 					continue;
 				}
-				try {
-					callback(time, Math.round(this.getTicksAtTime(time)));
-				} catch (e) {
-					error = e as Error;
-					break;
+				let t = Math.max(
+					0,
+					Math.floor(
+						this.frequency.getTicksAtTime(segStart) - origin
+					) - 1
+				);
+				while (true) {
+					const time =
+						t === 0 && freqAtOrigin > 0
+							? originTime
+							: this.frequency.getTimeOfTick(origin + t);
+					t++;
+					if (
+						!isFinite(time) ||
+						time >= segEnd ||
+						(stopTime !== undefined && GTE(time, stopTime))
+					) {
+						break;
+					}
+					if (
+						time < segStart ||
+						(minNextTime !== null && !GT(time, minNextTime))
+					) {
+						continue;
+					}
+					try {
+						callback(time, Math.round(this.getTicksAtTime(time)));
+					} catch (e) {
+						error = e as Error;
+						break;
+					}
+					if (this.disposed) {
+						break;
+					}
+					if (this._stateVersion !== stateVersion) {
+						cursor = time;
+						minNextTime = time;
+						restarted = true;
+						break;
+					}
 				}
-				if (this.disposed) {
+				if (error || this.disposed || restarted) {
 					break;
 				}
 			}
-			if (error || this.disposed) {
+
+			if (!restarted) {
 				break;
 			}
 		}

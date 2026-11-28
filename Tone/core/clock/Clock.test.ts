@@ -489,6 +489,102 @@ describe("Clock", () => {
 				["stop", 3.0],
 			]);
 		});
+
+		it("halts immediately without phantom ticks or duplicate stop events when stop(time) is called inside the callback", async () => {
+			const ticksFired: Array<{
+				time: number;
+				ticks: number | undefined;
+			}> = [];
+			const stopEvents: number[] = [];
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					ticksFired.push({ time, ticks });
+					clock.stop(time);
+				}, 384);
+				clock.on("stop", (time) => stopEvents.push(time));
+				clock.start(0);
+				// Hold the clock loop until 0.1s so a single _processRange covers ~39 ticks
+				return atTime(0.1, holdClock(clock, noOp));
+			}, 0.15);
+			expect(ticksFired).to.deep.equal([{ time: 0, ticks: 0 }]);
+			expect(stopEvents).to.deep.equal([0]);
+		});
+
+		it("halts immediately and emits pause once when pause(time) is called inside the callback", async () => {
+			const ticksFired: Array<number | undefined> = [];
+			const pauseEvents: number[] = [];
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					ticksFired.push(ticks);
+					if (ticks === 2) {
+						clock.pause(time);
+					}
+				}, 100);
+				clock.on("pause", (time) => pauseEvents.push(time));
+				clock.start(0);
+				return atTime(0.1, holdClock(clock, noOp));
+			}, 0.15);
+			expect(ticksFired).to.deep.equal([0, 1, 2]);
+			expect(pauseEvents).to.have.lengthOf(1);
+			expect(pauseEvents[0]).to.be.closeTo(0.02, 1e-6);
+		});
+
+		it("does not emit a canceled future stop when stop(time) is called earlier in the same window", async () => {
+			const ticksFired: Array<number | undefined> = [];
+			const stopEvents: number[] = [];
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					ticksFired.push(ticks);
+					if (ticks === 1) {
+						clock.stop(time);
+					}
+				}, 100);
+				clock.on("stop", (time) => stopEvents.push(time));
+				clock.start(0).stop(0.05);
+				return atTime(0.1, holdClock(clock, noOp));
+			}, 0.15);
+			expect(ticksFired).to.deep.equal([0, 1]);
+			expect(stopEvents).to.have.lengthOf(1);
+			expect(stopEvents[0]).to.be.closeTo(0.01, 1e-6);
+		});
+
+		it("delivers ticks and events in chronological order for re-entrant pause and future resume in the same window", async () => {
+			const events: Array<[string, number]> = [];
+			await Offline(() => {
+				let pausedOnce = false;
+				const clock = new Clock((time, ticks) => {
+					events.push(["tick " + ticks, time]);
+					if (!pausedOnce && ticks === 1) {
+						pausedOnce = true;
+						clock.pause(time);
+						clock.start(0.04);
+					}
+				}, 100);
+				clock.on("start", (time) => events.push(["start", time]));
+				clock.on("pause", (time) => events.push(["pause", time]));
+				clock.on("stop", (time) => events.push(["stop", time]));
+				clock.start(0).stop(0.06);
+				return atTime(0.1, holdClock(clock, noOp));
+			}, 0.15);
+			expect(events.map(([name]) => name)).to.deep.equal([
+				"start",
+				"tick 0",
+				"tick 1",
+				"pause",
+				"start",
+				"tick 1",
+				"tick 2",
+				"stop",
+			]);
+			expect(events[0][1]).to.be.closeTo(0, 1e-6);
+			expect(events[1][1]).to.be.closeTo(0, 1e-6);
+			expect(events[2][1]).to.be.closeTo(0.01, 1e-6);
+			expect(events[3][1]).to.be.closeTo(0.01, 1e-6);
+			expect(events[4][1]).to.be.closeTo(0.04, 1e-6);
+			expect(events[5][1]).to.be.closeTo(0.04, 1e-6);
+			expect(events[6][1]).to.be.closeTo(0.05, 1e-6);
+			expect(events[7][1]).to.be.closeTo(0.06, 1e-6);
+		});
 	});
 
 	context("Events", () => {
@@ -597,6 +693,27 @@ describe("Clock", () => {
 			setTimeout(() => {
 				clock.pause(0);
 			}, 200);
+		});
+
+		it("clears all mixed-in Emitter listeners on dispose", () => {
+			const clock = new Clock(noOp, 10);
+			let calls = 0;
+			clock.on("start", () => {
+				calls++;
+			});
+			clock.on("stop", () => {
+				calls++;
+			});
+			clock.on("pause", () => {
+				calls++;
+			});
+			clock.dispose();
+			clock.emit("start", 0, 0);
+			clock.emit("stop", 0);
+			clock.emit("pause", 0);
+			expect(calls).to.equal(0);
+			expect((clock as unknown as { _events?: unknown })._events).to.be
+				.undefined;
 		});
 	});
 

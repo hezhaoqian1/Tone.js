@@ -70,6 +70,19 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	private _state: StateTimeline = new StateTimeline("stopped");
 
 	/**
+	 * Monotonically incremented whenever `this._state` is mutated.
+	 */
+	private _stateVersion = 0;
+
+	/**
+	 * Active range metadata while `_processRange` is executing, used to
+	 * synchronize re-entrant state mutations with live event delivery.
+	 */
+	private _activeRangeEnd: Seconds | null = null;
+	private _activeRangeCursor: Seconds = 0;
+	private _activeRangeEmitted: Set<StateTimelineEvent> | null = null;
+
+	/**
 	 * Context bound reference to the _loop method
 	 * This is necessary to remove the event in the end.
 	 */
@@ -137,7 +150,11 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 		const computedTime = this.toSeconds(time);
 		this.log("start", computedTime);
 		if (this._state.getValueAtTime(computedTime) !== "started") {
-			if (this._lastUpdate < computedTime && computedTime <= this.now()) {
+			if (
+				this._activeRangeEnd === null &&
+				this._lastUpdate < computedTime &&
+				computedTime <= this.now()
+			) {
 				// _lastUpdate has not yet caught up to this restart (e.g.
 				// rapid stop/start cycles outrunning the tick loop's
 				// cadence). Flush the state-transition events (e.g. a
@@ -149,8 +166,14 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 				this._processRange(this._lastUpdate, computedTime);
 			}
 			this._state.setStateAtTime("started", computedTime);
+			const stateEvent =
+				this._activeRangeEnd !== null
+					? this._state.get(computedTime)
+					: null;
+			this._stateVersion++;
 			this._tickSource.start(computedTime, offset);
-			if (computedTime < this._lastUpdate) {
+			if (this._shouldEmitImmediately(computedTime)) {
+				this._markActiveRangeEventEmitted(stateEvent);
 				this.emit("start", computedTime, offset);
 			}
 		}
@@ -171,7 +194,11 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	stop(time?: Time): this {
 		const computedTime = this.toSeconds(time);
 		this.log("stop", computedTime);
-		if (this._lastUpdate < computedTime && computedTime <= this.now()) {
+		if (
+			this._activeRangeEnd === null &&
+			this._lastUpdate < computedTime &&
+			computedTime <= this.now()
+		) {
 			// Deliver the ticks still pending before the stop against the
 			// events scheduled so far, so they aren't replayed against events
 			// scheduled for the next run between stop() and start().
@@ -179,8 +206,14 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 		}
 		this._state.cancel(computedTime);
 		this._state.setStateAtTime("stopped", computedTime);
+		const stateEvent =
+			this._activeRangeEnd !== null
+				? this._state.get(computedTime)
+				: null;
+		this._stateVersion++;
 		this._tickSource.stop(computedTime);
-		if (computedTime < this._lastUpdate) {
+		if (this._shouldEmitImmediately(computedTime)) {
+			this._markActiveRangeEventEmitted(stateEvent);
 			this.emit("stop", computedTime);
 		}
 		return this;
@@ -194,8 +227,14 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 		const computedTime = this.toSeconds(time);
 		if (this._state.getValueAtTime(computedTime) === "started") {
 			this._state.setStateAtTime("paused", computedTime);
+			const stateEvent =
+				this._activeRangeEnd !== null
+					? this._state.get(computedTime)
+					: null;
+			this._stateVersion++;
 			this._tickSource.pause(computedTime);
-			if (computedTime < this._lastUpdate) {
+			if (this._shouldEmitImmediately(computedTime)) {
+				this._markActiveRangeEventEmitted(stateEvent);
 				this.emit("pause", computedTime);
 			}
 		}
@@ -293,6 +332,52 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	}
 
 	/**
+	 * Returns true if a state transition at `computedTime` should emit its
+	 * event synchronously during `start`/`stop`/`pause`.
+	 */
+	private _shouldEmitImmediately(computedTime: Seconds): boolean {
+		if (this._activeRangeEnd !== null) {
+			return computedTime <= this._activeRangeCursor;
+		}
+		return computedTime < this._lastUpdate;
+	}
+
+	/**
+	 * Record a state event that was already emitted synchronously during the
+	 * active `_processRange` pass so it is not emitted a second time.
+	 */
+	private _markActiveRangeEventEmitted(
+		event: StateTimelineEvent | null
+	): void {
+		if (event && this._activeRangeEnd !== null) {
+			if (this._activeRangeEmitted === null) {
+				this._activeRangeEmitted = new Set();
+			}
+			this._activeRangeEmitted.add(event);
+		}
+	}
+
+	/**
+	 * Record an emitted event into `_activeRangeEmitted` if tracking is active.
+	 */
+	private _recordActiveRangeEventIfTracking(event: StateTimelineEvent): void {
+		if (this._activeRangeEmitted !== null) {
+			this._activeRangeEmitted.add(event);
+		}
+	}
+
+	/**
+	 * Return the exact state at `time` without Timeline's EPSILON lookahead.
+	 */
+	private _getExactStateAtTime(time: Seconds): PlaybackState {
+		let event = this._state.get(time);
+		while (event && event.time > time) {
+			event = this._state.previousEvent(event);
+		}
+		return event?.state ?? "stopped";
+	}
+
+	/**
 	 * Invoke the state-transition events (start/stop/pause) and tick
 	 * callbacks scheduled between startTime and endTime in time order,
 	 * and advance _lastUpdate to endTime.
@@ -301,39 +386,126 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	 */
 	private _processRange(startTime: number, endTime: number): void {
 		this._lastUpdate = endTime;
-		if (endTime > startTime) {
+		if (endTime <= startTime) {
+			return;
+		}
+		this._activeRangeEnd = endTime;
+		this._activeRangeCursor = startTime;
+		this._activeRangeEmitted = null;
+
+		try {
 			// the state change events, interleaved with the tick callbacks
 			// so that e.g. a tick just before a pause is delivered before
 			// the pause event, not after it
-			const stateEvents: StateTimelineEvent[] = [];
-			// Pad endTime past Timeline's EPSILON and filter to exact [startTime, endTime)
-			// so state events stay synchronized with TickSource.forEachTickBetween.
-			this._state.forEachBetween(startTime, endTime + 1e-5, (e) => {
-				if (e.time >= startTime && e.time < endTime) {
-					stateEvents.push(e);
-				}
-			});
+			let stateVersion = this._stateVersion;
+			let stateEvents: StateTimelineEvent[] = [];
 			let nextStateEvent = 0;
-			const emitStateEventsUpTo = (time: Seconds) => {
-				// a callback may have disposed the clock
-				while (
-					!this.disposed &&
-					nextStateEvent < stateEvents.length &&
-					stateEvents[nextStateEvent].time <= time
-				) {
-					this._emitStateEvent(stateEvents[nextStateEvent]);
-					nextStateEvent++;
+
+			const collectStateEvents = () => {
+				const emitted = this._activeRangeEmitted;
+				stateEvents = [];
+				// Pad endTime past Timeline's EPSILON and filter to exact [startTime, endTime)
+				// so state events stay synchronized with TickSource.forEachTickBetween.
+				this._state.forEachBetween(startTime, endTime + 1e-5, (e) => {
+					if (
+						e.time >= startTime &&
+						e.time < endTime &&
+						(!emitted || !emitted.has(e))
+					) {
+						stateEvents.push(e);
+					}
+				});
+				nextStateEvent = 0;
+				stateVersion = this._stateVersion;
+			};
+
+			const syncStateEvents = () => {
+				if (stateVersion !== this._stateVersion) {
+					if (nextStateEvent > 0) {
+						if (this._activeRangeEmitted === null) {
+							this._activeRangeEmitted = new Set();
+						}
+						for (let i = 0; i < nextStateEvent; i++) {
+							this._activeRangeEmitted.add(stateEvents[i]);
+						}
+					}
+					collectStateEvents();
 				}
 			};
-			this._tickSource.forEachTickBetween(
-				startTime,
-				endTime,
-				(time, ticks) => {
-					emitStateEventsUpTo(time);
-					this.callback(time, ticks);
+
+			const emitStateEventsUpTo = (time: Seconds) => {
+				// a callback may have disposed the clock or mutated _state
+				while (!this.disposed) {
+					syncStateEvents();
+					if (
+						nextStateEvent >= stateEvents.length ||
+						stateEvents[nextStateEvent].time > time
+					) {
+						break;
+					}
+					const event = stateEvents[nextStateEvent];
+					nextStateEvent++;
+					this._recordActiveRangeEventIfTracking(event);
+					this._activeRangeCursor = Math.max(
+						this._activeRangeCursor,
+						event.time
+					);
+					this._emitStateEvent(event);
 				}
-			);
-			emitStateEventsUpTo(endTime);
+			};
+
+			collectStateEvents();
+
+			let tickStart = startTime;
+			while (!this.disposed && tickStart < endTime) {
+				this._tickSource.forEachTickBetween(
+					tickStart,
+					endTime,
+					(time, ticks) => {
+						emitStateEventsUpTo(time);
+						this._activeRangeCursor = Math.max(
+							this._activeRangeCursor,
+							time
+						);
+						if (
+							this.disposed ||
+							this._getExactStateAtTime(time) !== "started"
+						) {
+							return;
+						}
+						this.callback(time, ticks);
+					}
+				);
+
+				let restartedFromStateEvent = false;
+				while (!this.disposed) {
+					syncStateEvents();
+					if (nextStateEvent >= stateEvents.length) {
+						break;
+					}
+					const event = stateEvents[nextStateEvent];
+					nextStateEvent++;
+					this._recordActiveRangeEventIfTracking(event);
+					this._activeRangeCursor = Math.max(
+						this._activeRangeCursor,
+						event.time
+					);
+					const versionBeforeEmit = this._stateVersion;
+					this._emitStateEvent(event);
+					if (this._stateVersion !== versionBeforeEmit) {
+						tickStart = Math.max(tickStart, event.time);
+						restartedFromStateEvent = true;
+						break;
+					}
+				}
+				if (!restartedFromStateEvent) {
+					break;
+				}
+			}
+		} finally {
+			this._activeRangeEnd = null;
+			this._activeRangeCursor = 0;
+			this._activeRangeEmitted = null;
 		}
 	}
 
@@ -376,7 +548,9 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	 */
 	dispose(): this {
 		super.dispose();
+		Emitter.prototype.dispose.call(this);
 		this.context.off("tick", this._boundLoop);
+		this.callback = noOp;
 		this._tickSource.dispose();
 		this._state.dispose();
 		return this;
