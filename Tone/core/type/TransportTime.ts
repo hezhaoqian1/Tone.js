@@ -42,19 +42,35 @@ export class TransportTimeClass<
 	}
 
 	/**
+	 * Read the Transport's current tick position, snapping values within
+	 * floating-point ULP noise of an integer tick before rounding up.
+	 */
+	protected _currentCeilingTicks(): Ticks {
+		const transport = this.context.transport;
+		const rawTicks = transport.getTicksAtTime(transport.now());
+		const rounded = Math.round(rawTicks);
+		if (
+			Math.abs(rawTicks - rounded) <
+			Math.max(1e-11, Math.abs(rawTicks) * 1e-12)
+		) {
+			return rounded;
+		}
+		return Math.ceil(rawTicks);
+	}
+
+	/**
 	 * Return the time in ticks.
 	 */
 	toTicks(): Ticks {
 		if (this._val instanceof TransportTimeClass) {
 			return this._val.toTicks();
 		}
-		const transport = this.context.transport;
 		if (isUndef(this._val)) {
 			// read the transport's actual current tick instead of re-deriving it
 			// from elapsed seconds at the current bpm, which ignores tempo changes.
 			// round up to the next tick since the current one may already be
 			// in the middle of being processed by the clock.
-			return Math.ceil(transport.getTicksAtTime(transport.now()));
+			return this._currentCeilingTicks();
 		}
 		if (isString(this._val)) {
 			const trimmed = this._val.trim();
@@ -62,9 +78,7 @@ export class TransportTimeClass<
 			if (isUndef(unit) || unit === "now") {
 				const nowMatch = trimmed.match(this._expressions.now.regexp);
 				if (nowMatch) {
-					const currentTicks = Math.ceil(
-						transport.getTicksAtTime(transport.now())
-					);
+					const currentTicks = this._currentCeilingTicks();
 					return (
 						currentTicks +
 						new TransportTimeClass(

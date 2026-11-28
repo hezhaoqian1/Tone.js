@@ -402,5 +402,132 @@ describe("TransportTimeClass", () => {
 				expect(fired).to.be.true;
 			}
 		});
+
+		it("does not mutate wrapped TransportTime instances on valueOf/toSeconds while fromType still snapshots", async () => {
+			let wrappedPlusSeconds = -1;
+			let wrappedPlusTicks = -1;
+			let wrappedPlusLaterSeconds = -1;
+			let wrappedPlusLaterTicks = -1;
+			let wrappedQuantSeconds = -1;
+			let wrappedQuantTicks = -1;
+			let snapshottedSeconds = -1;
+			let snapshottedLaterSeconds = -1;
+
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					transport.start(0);
+					let wrappedPlus: TransportTimeClass | undefined;
+					let snapshotted: TransportTimeClass | undefined;
+					return [
+						atTime(2.0, () => {
+							transport.bpm.value = 120;
+							wrappedPlus = new TransportTimeClass(
+								context,
+								new TransportTimeClass(context, "+4n")
+							);
+							wrappedPlusSeconds = wrappedPlus.toSeconds();
+							wrappedPlusTicks = wrappedPlus.toTicks();
+
+							const wrappedQuant = new TransportTimeClass(
+								context,
+								new TransportTimeClass(context, "@4n")
+							);
+							wrappedQuantSeconds = wrappedQuant.toSeconds();
+							wrappedQuantTicks = wrappedQuant.toTicks();
+
+							snapshotted = new TransportTimeClass(
+								context
+							).fromType(new TransportTimeClass(context, "+4n"));
+							snapshottedSeconds = snapshotted.toSeconds();
+						}),
+						atTime(2.125, () => {
+							wrappedPlusLaterSeconds = wrappedPlus
+								? wrappedPlus.toSeconds()
+								: -1;
+							wrappedPlusLaterTicks = wrappedPlus
+								? wrappedPlus.toTicks()
+								: -1;
+							snapshottedLaterSeconds = snapshotted
+								? snapshotted.toSeconds()
+								: -1;
+						}),
+					];
+				},
+				2.2,
+				1,
+				16384
+			);
+
+			expect(wrappedPlusSeconds).to.be.closeTo(2.5, 1e-9);
+			expect(wrappedPlusTicks).to.equal(576);
+			expect(wrappedPlusLaterSeconds).to.be.closeTo(2.625, 1e-9);
+			expect(wrappedPlusLaterTicks).to.equal(624);
+			expect(wrappedQuantSeconds).to.be.closeTo(2.5, 1e-9);
+			expect(wrappedQuantTicks).to.equal(576);
+			expect(snapshottedSeconds).to.be.closeTo(2.5, 1e-9);
+			expect(snapshottedLaterSeconds).to.be.closeTo(2.5, 1e-9);
+		});
+
+		it("snaps exact-tick ULP overshoot in current/relative toTicks while still ceiling mid-tick offsets", async () => {
+			let noArgTicks = -1;
+			let plusZeroTicks = -1;
+			let plusQuarterTicks = -1;
+			let rawMidTicks = -1;
+			let midNoArgTicks = -1;
+			let midPlusZeroTicks = -1;
+			let midPlusQuarterTicks = -1;
+
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 92;
+					transport.start(0);
+					return [
+						atTime(1.25, () => {
+							noArgTicks = new TransportTimeClass(
+								context
+							).toTicks();
+							plusZeroTicks = new TransportTimeClass(
+								context,
+								"+0"
+							).toTicks();
+							plusQuarterTicks = new TransportTimeClass(
+								context,
+								"+4n"
+							).toTicks();
+						}),
+						atTime(1.25 + 1 / 128, () => {
+							rawMidTicks = transport.getTicksAtTime(
+								transport.now()
+							);
+							midNoArgTicks = new TransportTimeClass(
+								context
+							).toTicks();
+							midPlusZeroTicks = new TransportTimeClass(
+								context,
+								"+0"
+							).toTicks();
+							midPlusQuarterTicks = new TransportTimeClass(
+								context,
+								"+4n"
+							).toTicks();
+						}),
+					];
+				},
+				1.3,
+				1,
+				16384
+			);
+
+			expect(noArgTicks).to.equal(368);
+			expect(plusZeroTicks).to.equal(368);
+			expect(plusQuarterTicks).to.equal(560);
+			expect(rawMidTicks).to.be.closeTo(370.3, 1e-9);
+			expect(midNoArgTicks).to.equal(371);
+			expect(midPlusZeroTicks).to.equal(371);
+			expect(midPlusQuarterTicks).to.equal(563);
+		});
 	});
 });

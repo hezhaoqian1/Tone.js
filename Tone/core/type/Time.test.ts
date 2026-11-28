@@ -6,7 +6,7 @@ import { getContext } from "../Global.js";
 import { Frequency } from "./Frequency.js";
 import { Ticks } from "./Ticks.js";
 import { Time, TimeClass } from "./Time.js";
-import { TransportTime } from "./TransportTime.js";
+import { TransportTime, TransportTimeClass } from "./TransportTime.js";
 
 describe("TimeClass", () => {
 	BasicTests(TimeClass);
@@ -170,6 +170,35 @@ describe("TimeClass", () => {
 					0.1
 				);
 				transport.bpm.value = bpmOrig;
+			});
+		});
+
+		it("snaps exact integer ticks under repeating-decimal BPMs while preserving fractional and non-finite ticks", () => {
+			return Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 124;
+				expect(new TimeClass(context, "5s").toTicks()).to.equal(1984);
+				expect(
+					new TransportTimeClass(context, "5s").toTicks()
+				).to.equal(1984);
+
+				transport.bpm.value = 113;
+				expect(new TimeClass(context, "45s").toTicks()).to.equal(16272);
+
+				transport.bpm.value = 120;
+				const tenthTicks = new TimeClass(context, 0.1).toTicks();
+				expect(tenthTicks).to.be.closeTo(38.4, 1e-12);
+				expect(tenthTicks).to.not.equal(38);
+
+				const quintupletTicks = new TimeClass(context, 0.4).toTicks();
+				expect(quintupletTicks).to.be.closeTo(153.6, 1e-12);
+				expect(quintupletTicks).to.not.equal(154);
+
+				expect(new TimeClass(context, Infinity).toTicks()).to.equal(
+					Infinity
+				);
+				expect(Number.isNaN(new TimeClass(context, NaN).toTicks())).to
+					.be.true;
 			});
 		});
 

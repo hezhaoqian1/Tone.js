@@ -158,7 +158,15 @@ export class TimeClass<
 	toTicks(): Ticks {
 		const quarterTime = this._beatsToUnits(1);
 		const quarters = this.valueOf() / quarterTime;
-		return quarters * this._getPPQ();
+		const ticks = quarters * this._getPPQ();
+		if (!isFinite(ticks)) {
+			return ticks;
+		}
+		const rounded = Math.round(ticks);
+		return Math.abs(ticks - rounded) <
+			Math.max(1e-12, Math.abs(ticks) * 1e-12)
+			? rounded
+			: ticks;
 	}
 
 	/**

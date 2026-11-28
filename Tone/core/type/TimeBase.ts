@@ -193,7 +193,7 @@ export abstract class TimeBaseClass<
 	 */
 	valueOf(): Type {
 		if (this._val instanceof TimeBaseClass) {
-			this.fromType(this._val);
+			return this._coerceFromType(this._val);
 		}
 		if (isUndef(this._val)) {
 			return this._noArg();
@@ -310,25 +310,31 @@ export abstract class TimeBaseClass<
 	//-------------------------------------
 
 	/**
+	 * Coerce a time type into this instance's default units without mutating `this`.
+	 * @param type Any time type units
+	 */
+	protected _coerceFromType(type: TimeBaseClass<number, string>): Type {
+		switch (this.defaultUnits) {
+			case "s":
+				return type.toSeconds() as Type;
+			case "i":
+				return type.toTicks() as Type;
+			case "hz":
+				return type.toFrequency() as Type;
+			case "midi":
+				return type.toMidi() as Type;
+			default:
+				return type.valueOf() as Type;
+		}
+	}
+
+	/**
 	 * Coerce a time type into this units type.
 	 * @param type Any time type units
 	 */
 	fromType(type: TimeBaseClass<any, any>): this {
 		this._units = undefined;
-		switch (this.defaultUnits) {
-			case "s":
-				this._val = type.toSeconds();
-				break;
-			case "i":
-				this._val = type.toTicks();
-				break;
-			case "hz":
-				this._val = type.toFrequency();
-				break;
-			case "midi":
-				this._val = type.toMidi();
-				break;
-		}
+		this._val = this._coerceFromType(type);
 		return this;
 	}
 
