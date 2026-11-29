@@ -12,8 +12,9 @@ import {
 } from "../../../test/helper/Offline.js";
 import { Synth } from "../../instrument/Synth.js";
 import { Signal } from "../../signal/Signal.js";
+import { SyncedSignal } from "../../signal/SyncedSignal.js";
 import { Time } from "../type/Time.js";
-import { TransportTime } from "../type/TransportTime.js";
+import { TransportTime, TransportTimeClass } from "../type/TransportTime.js";
 import { noOp } from "../util/Interface.js";
 import { TransportInstance } from "./Transport.js";
 
@@ -108,6 +109,172 @@ describe("Transport", () => {
 			}, 0.4);
 			expect(looped).to.equal(true);
 		});
+
+		it("handles fractional-tick start offsets and loopStart points accurately", async () => {
+			// Fractional start(0, 0.1) (38.4 ticks at 120 BPM, 192 PPQ)
+			const fired01: Record<string, number[]> = {
+				atOffset: [],
+				before: [],
+				nextInt: [],
+				subsequent: [],
+			};
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					fired01.before.push(time);
+				}, "38.2i");
+				transport.schedule((time) => {
+					fired01.atOffset.push(time);
+				}, 0.1);
+				transport.schedule((time) => {
+					fired01.nextInt.push(time);
+				}, "39i");
+				transport.schedule((time) => {
+					fired01.subsequent.push(time);
+				}, 0.25);
+				transport.start(0, 0.1);
+			}, 0.3);
+			expect(fired01.before).to.have.length(0);
+			expect(fired01.atOffset).to.have.length(1);
+			expect(fired01.atOffset[0]).to.be.closeTo(0, 1e-4);
+			expect(fired01.nextInt).to.have.length(1);
+			expect(fired01.nextInt[0]).to.be.closeTo(0.6 / 384, 1e-4);
+			expect(fired01.subsequent).to.have.length(1);
+			expect(fired01.subsequent[0]).to.be.closeTo(0.15, 1e-4);
+
+			// Fractional start(0, 0.15) (57.6 ticks) including scheduleRepeat(cb, 0.15, 0)
+			const fired015: Record<string, number[]> = {
+				atOffset: [],
+				before: [],
+				repeat: [],
+				subsequent: [],
+			};
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					fired015.before.push(time);
+				}, "57.2i");
+				transport.schedule((time) => {
+					fired015.atOffset.push(time);
+				}, 0.15);
+				transport.schedule((time) => {
+					fired015.subsequent.push(time);
+				}, 0.3);
+				transport.scheduleRepeat(
+					(time) => {
+						fired015.repeat.push(time);
+					},
+					0.15,
+					0
+				);
+				transport.start(0, 0.15);
+			}, 0.35);
+			expect(fired015.before).to.have.length(0);
+			expect(fired015.atOffset).to.have.length(1);
+			expect(fired015.atOffset[0]).to.be.closeTo(0, 1e-4);
+			expect(fired015.subsequent).to.have.length(1);
+			expect(fired015.subsequent[0]).to.be.closeTo(0.15, 1e-4);
+			expect(fired015.repeat).to.have.length(3);
+			expect(fired015.repeat[0]).to.be.closeTo(0, 1e-4);
+			expect(fired015.repeat[1]).to.be.closeTo(0.15, 1e-4);
+			expect(fired015.repeat[2]).to.be.closeTo(0.3, 1e-4);
+
+			// Fractional setLoopPoints(0.1, 0.2) and setLoopPoints(0.15, 0.3)
+			const loopCases = [
+				{
+					beforeTick: "38.2i",
+					duration: 0.35,
+					insideTime: 0.15,
+					loopEnd: 0.2,
+					loopStart: 0.1,
+				},
+				{
+					beforeTick: "57.2i",
+					duration: 0.5,
+					insideTime: 0.225,
+					loopEnd: 0.3,
+					loopStart: 0.15,
+				},
+			];
+			for (const testCase of loopCases) {
+				let beforeLoopCount = 0;
+				let atLoopStartCount = 0;
+				let insideLoopCount = 0;
+				let atLoopEndCount = 0;
+				let loopCount = 0;
+				let preservedLoopStart = -1;
+				await Offline((context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.setLoopPoints(
+						testCase.loopStart,
+						testCase.loopEnd
+					);
+					preservedLoopStart = transport.loopStart as number;
+					transport.loop = true;
+					transport.on("loop", () => {
+						loopCount++;
+					});
+					transport.schedule(() => {
+						beforeLoopCount++;
+					}, testCase.beforeTick);
+					transport.schedule(() => {
+						atLoopStartCount++;
+					}, testCase.loopStart);
+					transport.schedule(() => {
+						insideLoopCount++;
+					}, testCase.insideTime);
+					transport.schedule(() => {
+						atLoopEndCount++;
+					}, testCase.loopEnd);
+					transport.start(0, testCase.loopStart);
+				}, testCase.duration);
+				expect(preservedLoopStart).to.be.closeTo(
+					testCase.loopStart,
+					1e-9
+				);
+				expect(beforeLoopCount).to.equal(0);
+				expect(atLoopEndCount).to.equal(0);
+				expect(loopCount).to.be.at.least(2);
+				expect(atLoopStartCount).to.equal(loopCount + 1);
+				expect(insideLoopCount).to.be.at.least(loopCount);
+			}
+
+			// Verify gap-free partition when frac is in [1e-9, 1e-6]
+			let sliverCount = 0;
+			let sliverTime = -1;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					sliverCount++;
+					sliverTime = time;
+				}, "58.9999998i");
+				transport.start(0, "58.0000005i");
+			}, 0.05);
+			expect(sliverCount).to.equal(1);
+			expect(sliverTime).to.be.closeTo(
+				(58.9999998 - 58.0000005) / 384,
+				1e-4
+			);
+
+			// Verify gap-free partition on frac -> int snap-up transition
+			let snapUpCount = 0;
+			let snapUpTime = -1;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					snapUpCount++;
+					snapUpTime = time;
+				}, "1050.9999999985i");
+				transport.start(0, "1049.99999999895i");
+			}, 0.05);
+			expect(snapUpCount).to.equal(1);
+			expect(snapUpTime).to.be.closeTo(1 / 384, 1e-4);
+		});
 	});
 
 	context("nextSubdivision", () => {
@@ -198,6 +365,31 @@ describe("Transport", () => {
 			expect(checkedPre).to.equal(true);
 			expect(checkedPost).to.equal(true);
 			expect(checkedPost2).to.equal(true);
+		});
+
+		it("advances past exact subdivision boundary despite ULP undershoot", async () => {
+			let checked = false;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 144;
+					transport.start(0);
+					return atTime(3.75, () => {
+						checked = true;
+						expect(transport.nextSubdivision("4n")).to.be.closeTo(
+							4.1666666667,
+							1e-6
+						);
+						expect(
+							new TransportTimeClass(context, "@4n").toTicks()
+						).to.equal(1920);
+					});
+				},
+				3.8,
+				1,
+				16384
+			);
+			expect(checked).to.equal(true);
 		});
 	});
 
@@ -772,6 +964,70 @@ describe("Transport", () => {
 				transport.start(0);
 			}, 0.3);
 		});
+
+		it("cancels fractional-tick events accurately while preserving surviving repeat events and SyncedSignal", async () => {
+			let cbBeforeCount = 0;
+			let cbAtCount = 0;
+			let cbAfterCount = 0;
+			let repAtCount = 0;
+			const repKeepTimes: number[] = [];
+			const buffer = await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				const synced = new SyncedSignal(0).toDestination();
+				synced.setValueAtTime(0, 0);
+				synced.linearRampToValueAtTime(1, 1);
+
+				transport.schedule(() => {
+					cbBeforeCount++;
+				}, "38.2i");
+				transport.schedule(() => {
+					cbAtCount++;
+				}, 0.1);
+				transport.schedule(() => {
+					cbAfterCount++;
+				}, "38.6i");
+				transport.scheduleRepeat(
+					() => {
+						repAtCount++;
+					},
+					"8n",
+					0.1
+				);
+				transport.scheduleRepeat(
+					(time) => {
+						repKeepTimes.push(time);
+					},
+					"4n",
+					0
+				);
+				transport.start(0);
+				return [
+					atTime(0.05, () => {
+						transport.cancel(0.1);
+					}),
+					atTime(0.2, () => {
+						transport.cancel(0.1);
+					}),
+				];
+			}, 1.1);
+			expect(cbBeforeCount).to.equal(1);
+			expect(cbAtCount).to.equal(0);
+			expect(cbAfterCount).to.equal(0);
+			expect(repAtCount).to.equal(0);
+			expect(repKeepTimes).to.have.length(3);
+			expect(repKeepTimes[0]).to.be.closeTo(0, 1e-4);
+			expect(repKeepTimes[1]).to.be.closeTo(0.5, 1e-4);
+			expect(repKeepTimes[2]).to.be.closeTo(1, 1e-4);
+			buffer.forEach((sample, time) => {
+				whenBetween(time, 0.49, 0.51, () => {
+					expect(sample).to.be.closeTo(time, 0.02);
+				});
+				whenBetween(time, 0.99, 1.05, () => {
+					expect(sample).to.be.closeTo(Math.min(time, 1), 0.02);
+				});
+			});
+		});
 	});
 
 	context("scheduleRepeat", () => {
@@ -1064,6 +1320,33 @@ describe("Transport", () => {
 				transport.start(0);
 			}, 0.05);
 			expect(fired.length).to.equal(2);
+		});
+
+		it("fires at t=0 when start offset is an exact multiple of a fractional-tick repeat interval", async () => {
+			const cases = [
+				{ bpm: 120, interval: 0.3, offset: 1.5 },
+				{ bpm: 120, interval: 0.3, offset: 4.5 },
+				{ bpm: 140, interval: 0.5, offset: 3.5 },
+				{ bpm: 128, interval: 1, offset: 3 },
+			];
+			for (const { bpm, interval, offset } of cases) {
+				const fired: number[] = [];
+				await Offline((context) => {
+					const transport = context.transport;
+					transport.bpm.value = bpm;
+					transport.scheduleRepeat(
+						(time) => {
+							fired.push(time);
+						},
+						interval,
+						0
+					);
+					transport.start(0, offset);
+				}, interval * 1.5);
+				expect(fired).to.have.length(2);
+				expect(fired[0]).to.be.closeTo(0, 1e-4);
+				expect(fired[1]).to.be.closeTo(interval, 1e-4);
+			}
 		});
 	});
 
@@ -1367,6 +1650,67 @@ describe("Transport", () => {
 				transport.start(0).stop(0.7);
 			}, 0.7);
 			expect(invocations).to.equal(4);
+		});
+	});
+
+	context("dispose", () => {
+		it("cleans up scheduled events, synced signal nodes, loop state, and listeners safely on repeated calls", () => {
+			return Offline((context) => {
+				const transport = new TransportInstance({ context });
+				transport.schedule(() => {}, "4n");
+				transport.scheduleOnce(() => {}, "8n");
+				transport.scheduleRepeat(() => {}, "16n");
+				transport.loop = true;
+
+				const freqSignal = new Signal(440, "frequency");
+				const timeSignal = new Signal(0.5, "time");
+				transport.syncSignal(freqSignal);
+				transport.syncSignal(timeSignal);
+
+				interface TransportInternals {
+					_loop: { disposed: boolean };
+					_scheduledEvents: Record<string, unknown>;
+					_syncedSignals: Array<{
+						nodes: Array<{ disposed: boolean }>;
+					}>;
+					_events?: Record<string, unknown>;
+				}
+				const internals = transport as unknown as TransportInternals;
+				const syncedNodes: Array<{ disposed: boolean }> = [];
+				for (const entry of internals._syncedSignals) {
+					syncedNodes.push(...entry.nodes);
+				}
+				expect(syncedNodes.length).to.be.greaterThan(0);
+
+				// Externally dispose one synced signal before transport.dispose()
+				freqSignal.dispose();
+
+				let listenerCalls = 0;
+				transport.on("start", () => {
+					listenerCalls++;
+				});
+
+				expect(() => {
+					transport.dispose();
+					transport.dispose();
+				}).to.not.throw();
+
+				expect(transport.disposed).to.equal(true);
+				expect(internals._loop.disposed).to.equal(true);
+				expect(Object.keys(internals._scheduledEvents)).to.have.length(
+					0
+				);
+				expect(internals._syncedSignals).to.have.length(0);
+				for (const node of syncedNodes) {
+					expect(node.disposed).to.equal(true);
+				}
+				expect(internals._events).to.equal(undefined);
+
+				transport.emit("start", 0, 0);
+				expect(listenerCalls).to.equal(0);
+
+				timeSignal.dispose();
+			});
 		});
 	});
 });

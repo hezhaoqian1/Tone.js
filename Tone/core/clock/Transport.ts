@@ -32,6 +32,7 @@ import { optionsFromArguments } from "../util/Defaults.js";
 import { Emitter } from "../util/Emitter.js";
 import { readOnly, writable } from "../util/Interface.js";
 import { IntervalTimeline } from "../util/IntervalTimeline.js";
+import { GT, GTE, LT } from "../util/Math.js";
 import { Timeline } from "../util/Timeline.js";
 import { isArray, isDefined } from "../util/TypeCheck.js";
 import { Clock } from "./Clock.js";
@@ -233,25 +234,26 @@ export class TransportInstance
 	//-------------------------------------
 
 	/**
-	 * called on every tick
-	 * @param  tickTime clock relative tick time
+	 * Floating-point snapping tolerance for tick alignment.
 	 */
-	private _processTick(tickTime: Seconds, ticks: Ticks = 0): void {
-		// do the loop test
-		if (this._loop.get(tickTime)) {
-			if (ticks >= this._loopEnd) {
-				this.emit("loopEnd", tickTime);
-				this._clock.setTicksAtTime(this._loopStart, tickTime);
-				ticks = this._loopStart;
-				this.emit(
-					"loopStart",
-					tickTime,
-					this._clock.getSecondsAtTime(tickTime)
-				);
-				this.emit("loop", tickTime);
-			}
-		}
-		// handle swing
+	private _tickSnapTolerance(ticks: Ticks): number {
+		return Math.max(1e-9, Math.abs(ticks) * 1e-12);
+	}
+
+	/**
+	 * Snap tick values within floating-point rounding tolerance of an integer.
+	 */
+	private _snapIntegerTick(ticks: Ticks): Ticks {
+		const rounded = Math.round(ticks);
+		return Math.abs(ticks - rounded) < this._tickSnapTolerance(ticks)
+			? rounded
+			: ticks;
+	}
+
+	/**
+	 * Compute the swing time offset for the given integer tick.
+	 */
+	private _getSwingOffset(ticks: Ticks): Seconds {
 		if (
 			this._swingAmount > 0 &&
 			ticks % this._ppq !== 0 && // not on a downbeat
@@ -261,16 +263,115 @@ export class TransportInstance
 			const progress =
 				(ticks % (this._swingTicks * 2)) / (this._swingTicks * 2);
 			const amount = Math.sin(progress * Math.PI) * this._swingAmount;
-			tickTime +=
+			return (
 				new TicksClass(
 					this.context,
 					(this._swingTicks * 2) / 3
-				).toSeconds() * amount;
+				).toSeconds() * amount
+			);
 		}
-		// invoke the timeline events scheduled on this tick
-		enterScheduledCallback(true);
-		this._timeline.forEachAtTime(ticks, (event) => event.invoke(tickTime));
-		enterScheduledCallback(false);
+		return 0;
+	}
+
+	/**
+	 * called on every tick
+	 * @param  tickTime clock relative tick time
+	 */
+	private _processTick(tickTime: Seconds, ticks: Ticks = 0): void {
+		let exactTicks = this._snapIntegerTick(
+			this._clock.getTicksAtTime(tickTime)
+		);
+		// do the loop test
+		const isLooping = this._loop.get(tickTime);
+		if (isLooping && GTE(exactTicks, this._loopEnd)) {
+			this.emit("loopEnd", tickTime);
+			this._clock.setTicksAtTime(this._loopStart, tickTime);
+			exactTicks = this._snapIntegerTick(this._loopStart);
+			this.emit(
+				"loopStart",
+				tickTime,
+				this._clock.getSecondsAtTime(tickTime)
+			);
+			this.emit("loop", tickTime);
+		}
+		if (this.disposed) {
+			return;
+		}
+		const floorTick = Math.floor(exactTicks);
+		const frac = exactTicks - floorTick;
+		if (frac === 0) {
+			ticks = floorTick;
+			const swungTime = tickTime + this._getSwingOffset(ticks);
+			// invoke the timeline events scheduled on this tick
+			enterScheduledCallback(true);
+			try {
+				this._timeline.forEachAtTime(ticks, (event) => {
+					if (
+						this.disposed ||
+						(isLooping &&
+							GT(this._loopEnd, exactTicks) &&
+							GTE(event.floatTime, this._loopEnd))
+					) {
+						return;
+					}
+					event.invoke(swungTime);
+				});
+			} finally {
+				enterScheduledCallback(false);
+			}
+		} else {
+			const lowerBound = exactTicks - this._tickSnapTolerance(exactTicks);
+			const nextExactTicks = this._snapIntegerTick(exactTicks + 1);
+			const upperBound =
+				nextExactTicks === Math.floor(nextExactTicks)
+					? nextExactTicks
+					: Math.max(
+							floorTick + 1,
+							nextExactTicks -
+								this._tickSnapTolerance(nextExactTicks)
+						);
+			const hasLoopEnd = isLooping && GT(this._loopEnd, exactTicks);
+			const tickDuration = this.bpm.getDurationOfTicks(1, tickTime);
+			const invokeInWindow = (
+				bucketTick: Ticks,
+				checkLower: boolean
+			): void => {
+				const swingOffset = this._getSwingOffset(bucketTick);
+				this._timeline.forEachAtTime(bucketTick, (event) => {
+					if (
+						this.disposed ||
+						(checkLower && event.floatTime < lowerBound) ||
+						event.floatTime >= upperBound ||
+						(hasLoopEnd && GTE(event.floatTime, this._loopEnd))
+					) {
+						return;
+					}
+					const tickDelta = Math.max(0, event.floatTime - exactTicks);
+					const eventTime =
+						tickDelta === 0
+							? tickTime
+							: tickTime + tickDelta * tickDuration;
+					if (this._clock.getStateAtTime(eventTime) !== "started") {
+						return;
+					}
+					event.invokeAtTime(eventTime + swingOffset);
+				});
+			};
+			enterScheduledCallback(true);
+			try {
+				invokeInWindow(floorTick, true);
+				if (
+					!this.disposed &&
+					floorTick + 1 < upperBound &&
+					(!hasLoopEnd || LT(floorTick + 1, this._loopEnd)) &&
+					this._clock.getStateAtTime(tickTime) === "started"
+				) {
+					invokeInWindow(floorTick + 1, false);
+				}
+			} finally {
+				enterScheduledCallback(false);
+			}
+		}
 	}
 
 	//-------------------------------------
@@ -395,12 +496,27 @@ export class TransportInstance
 	 */
 	cancel(after: TransportTime = 0): this {
 		const computedAfter = this.toTicks(after);
-		this._timeline.forEachFrom(computedAfter, (event) =>
-			this.clear(event.id)
-		);
-		this._repeatedEvents.forEachFrom(computedAfter, (event) =>
-			this.clear(event.id)
-		);
+		const searchStart = Math.floor(computedAfter - 1e-6);
+		this._repeatedEvents.forEachFrom(searchStart, (event) => {
+			const repeatEvent = event as unknown as TransportRepeatEvent;
+			if (GTE(repeatEvent.floatTime, computedAfter)) {
+				this.clear(repeatEvent.id);
+			}
+		});
+		const protectedIds = new Set<number>();
+		this._repeatedEvents.forEach((event) => {
+			(event as unknown as TransportRepeatEvent).collectScheduledIds(
+				protectedIds
+			);
+		});
+		this._timeline.forEachFrom(searchStart, (event) => {
+			if (
+				!protectedIds.has(event.id) &&
+				GTE(event.floatTime, computedAfter)
+			) {
+				this.clear(event.id);
+			}
+		});
 		return this;
 	}
 
@@ -741,7 +857,16 @@ export class TransportInstance
 			const now = this.now();
 			// the remainder of the current ticks and the subdivision
 			const transportPos = this.getTicksAtTime(now);
-			const remainingTicks = subdivision - (transportPos % subdivision);
+			const tol = Math.min(
+				subdivision * 0.25,
+				Math.max(1e-11, Math.abs(transportPos) * 1e-12)
+			);
+			const nearestMultiple =
+				Math.round(transportPos / subdivision) * subdivision;
+			const remainingTicks =
+				Math.abs(transportPos - nearestMultiple) < tol
+					? nearestMultiple + subdivision - transportPos
+					: subdivision - (transportPos % subdivision);
 			return this._clock.nextTickTime(remainingTicks, now);
 		}
 	}
@@ -821,11 +946,32 @@ export class TransportInstance
 	 * Clean up.
 	 */
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
+		const scheduledEvents = Object.values(this._scheduledEvents) as Array<{
+			event: TransportEvent;
+		}>;
+		this._scheduledEvents = {};
+		for (const item of scheduledEvents) {
+			item.event.dispose();
+		}
+		const syncedSignals = this._syncedSignals;
+		this._syncedSignals = [];
+		for (const syncedSignal of syncedSignals) {
+			for (const node of syncedSignal.nodes) {
+				if (!node.disposed) {
+					node.dispose();
+				}
+			}
+		}
 		this._clock.dispose();
 		writable(this, "bpm");
 		this._timeline.dispose();
 		this._repeatedEvents.dispose();
+		this._loop.dispose();
+		Emitter.prototype.dispose.call(this);
 		return this;
 	}
 

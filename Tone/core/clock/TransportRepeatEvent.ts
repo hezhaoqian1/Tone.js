@@ -156,6 +156,15 @@ export class TransportRepeatEvent extends TransportEvent {
 	}
 
 	/**
+	 * Add all currently queued child event IDs to `target`.
+	 */
+	collectScheduledIds(target: Set<number>): void {
+		for (const entry of this._scheduled) {
+			target.add(entry.id);
+		}
+	}
+
+	/**
 	 * Clear all currently queued child one-shot events from the transport.
 	 */
 	private _clearScheduled(): void {
@@ -170,16 +179,31 @@ export class TransportRepeatEvent extends TransportEvent {
 	 */
 	private _restart(time?: Time): void {
 		this._clearScheduled();
-		const ticks = this.transport.getTicksAtTime(time);
+		const rawTicks = this.transport.getTicksAtTime(time);
+		const snapTol = Math.max(1e-9, Math.abs(rawTicks) * 1e-12);
+		const roundedTicks = Math.round(rawTicks);
+		const ticks =
+			Math.abs(rawTicks - roundedTicks) < snapTol
+				? roundedTicks
+				: rawTicks;
 		if (GT(ticks, this.floatTime) && this._interval > 0) {
 			// the event is not being scheduled from the beginning and should be offset
-			this._stepIndex = Math.ceil(
-				(ticks - this.floatTime) / this._interval
-			);
+			const steps = (ticks - this.floatTime) / this._interval;
+			const nearestStep = Math.round(steps);
+			const candidateTick = this.floatTime + nearestStep * this._interval;
+			const useNearest =
+				nearestStep > 0 &&
+				Math.abs(steps - nearestStep) <=
+					Math.max(1e-11, Math.abs(steps) * 1e-12) &&
+				candidateTick >= ticks - snapTol;
+			this._stepIndex = useNearest ? nearestStep : Math.ceil(steps);
+			this._nextTick = useNearest
+				? Math.max(ticks, candidateTick)
+				: this.floatTime + this._stepIndex * this._interval;
 		} else {
 			this._stepIndex = 0;
+			this._nextTick = this.floatTime;
 		}
-		this._nextTick = this.floatTime + this._stepIndex * this._interval;
 		this._fillScheduled();
 	}
 

@@ -77,7 +77,7 @@ export class TransportEvent {
 	/**
 	 * Get the time and remainder time.
 	 */
-	protected get floatTime(): number {
+	get floatTime(): number {
 		return this.time + this._remainderTime;
 	}
 
@@ -88,7 +88,17 @@ export class TransportEvent {
 	invoke(time: Seconds): void {
 		if (this.callback) {
 			const tickDuration = this.transport.bpm.getDurationOfTicks(1, time);
-			this.callback(time + this._remainderTime * tickDuration);
+			this.invokeAtTime(time + this._remainderTime * tickDuration);
+		}
+	}
+
+	/**
+	 * Invoke the event callback at an exact AudioContext time.
+	 * @param  time  The AudioContext time in seconds of the event
+	 */
+	invokeAtTime(time: Seconds): void {
+		if (this.callback) {
+			this.callback(time);
 			if (this._once) {
 				this.transport.clear(this.id);
 			}
