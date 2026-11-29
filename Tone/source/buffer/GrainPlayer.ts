@@ -149,8 +149,7 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 		offset = this.toSeconds(offset);
 		time = this.toSeconds(time);
 
-		const grainSize = 1 / this._clock.frequency.getValueAtTime(time);
-		this._clock.start(time, offset / grainSize);
+		this._clock.start(time, offset / this._grainSize);
 
 		if (duration) {
 			this.stop(time + this.toSeconds(duration));
@@ -325,6 +324,7 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 		this.buffer.dispose();
 		this._clock.dispose();
 		this._activeSources.forEach((source) => source.dispose());
+		this._activeSources = [];
 		return this;
 	}
 }

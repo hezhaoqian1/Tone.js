@@ -2,7 +2,7 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
-import { Offline, whenBetween } from "../../../test/helper/Offline.js";
+import { atTime, Offline, whenBetween } from "../../../test/helper/Offline.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { ToneAudioBuffer } from "../../core/context/ToneAudioBuffer.js";
 import { GrainPlayer } from "./GrainPlayer.js";
@@ -189,6 +189,85 @@ describe("GrainPlayer", () => {
 				bufferDuration * 0.5,
 				0.1
 			);
+		});
+
+		it("does not scale start offset by playbackRate", async () => {
+			const sineOutput = await Offline((context) => {
+				const sampleRate = context.sampleRate;
+				const sineData = new Float32Array(sampleRate);
+				for (let i = 0; i < sineData.length; i++) {
+					sineData[i] =
+						Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5;
+				}
+				const player = new GrainPlayer({
+					url: ToneAudioBuffer.fromArray(sineData),
+					playbackRate: 2,
+					grainSize: 0.2,
+					overlap: 0.02,
+				}).toDestination();
+				player.start(0, 0.6);
+			}, 0.3);
+			let sumSq = 0;
+			let count = 0;
+			sineOutput.forEachBetween(
+				(sample) => {
+					sumSq += sample * sample;
+					count++;
+				},
+				0.01,
+				0.18
+			);
+			const rms = Math.sqrt(sumSq / count);
+			expect(rms).to.be.greaterThan(0.05);
+
+			for (const playbackRate of [2, 0.5]) {
+				const rampOutput = await Offline((context) => {
+					const sampleRate = context.sampleRate;
+					const rampData = new Float32Array(sampleRate);
+					for (let i = 0; i < rampData.length; i++) {
+						rampData[i] = i / sampleRate;
+					}
+					const player = new GrainPlayer({
+						url: ToneAudioBuffer.fromArray(rampData),
+						playbackRate,
+						grainSize: 0.1,
+						overlap: 0,
+					}).toDestination();
+					player.start(0, 0.3);
+				}, 0.1);
+				expect(
+					rampOutput.getValueAtTime(0.005) as number
+				).to.be.closeTo(0.3, 0.02);
+			}
+		});
+
+		it("clears _activeSources on dispose", async () => {
+			let activeBeforeDispose = 0;
+			let activeAfterDispose = -1;
+			await Offline((context) => {
+				const sampleRate = context.sampleRate;
+				const sineData = new Float32Array(sampleRate);
+				for (let i = 0; i < sineData.length; i++) {
+					sineData[i] =
+						Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5;
+				}
+				const gp = new GrainPlayer({
+					url: ToneAudioBuffer.fromArray(sineData),
+					grainSize: 0.2,
+					overlap: 0.05,
+				}).toDestination();
+				gp.start(0);
+				return atTime(0.05, () => {
+					const internal = gp as unknown as {
+						_activeSources: unknown[];
+					};
+					activeBeforeDispose = internal._activeSources.length;
+					gp.dispose();
+					activeAfterDispose = internal._activeSources.length;
+				});
+			}, 0.2);
+			expect(activeBeforeDispose).to.be.greaterThan(0);
+			expect(activeAfterDispose).to.equal(0);
 		});
 	});
 
