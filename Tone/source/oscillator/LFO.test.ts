@@ -1,7 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
-import { Offline } from "../../../test/helper/Offline.js";
+import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SignalConnectAndDisconnect } from "../../../test/helper/SignalTests.js";
 import { Signal } from "../../signal/Signal.js";
@@ -218,6 +218,98 @@ describe("LFO", () => {
 			expect(lfo.partials).to.deep.equal([0, 2, 3]);
 			lfo.partials = [1, 2, 3];
 			expect(lfo.partials).to.deep.equal([1, 2, 3]);
+		});
+
+		it("does not inject DC offset when changing phase or type while started", async () => {
+			const phaseBuffer = await Offline(() => {
+				const lfo = new LFO(10, 400, 4000).toDestination().start(0);
+				return atTime(0.05, () => {
+					lfo.phase = 270;
+				});
+			}, 0.35);
+			let phaseMin = Infinity;
+			let phaseMax = -Infinity;
+			phaseBuffer.forEachBetween(
+				(sample) => {
+					phaseMin = Math.min(phaseMin, sample);
+					phaseMax = Math.max(phaseMax, sample);
+				},
+				0.06,
+				0.35
+			);
+			expect(phaseMin).to.be.gte(395);
+			expect(phaseMax).to.be.lte(4005);
+			expect(phaseMin).to.be.lt(410);
+			expect(phaseMax).to.be.gt(3990);
+
+			const typeBuffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 10,
+					max: 4000,
+					min: 400,
+					phase: 270,
+				})
+					.toDestination()
+					.start(0);
+				return atTime(0.05, () => {
+					lfo.type = "square";
+				});
+			}, 0.35);
+			let typeMin = Infinity;
+			let typeMax = -Infinity;
+			typeBuffer.forEachBetween(
+				(sample) => {
+					typeMin = Math.min(typeMin, sample);
+					typeMax = Math.max(typeMax, sample);
+				},
+				0.06,
+				0.35
+			);
+			expect(typeMin).to.be.gte(395);
+			expect(typeMax).to.be.lte(4005);
+			expect(typeMin).to.be.lt(800);
+			expect(typeMax).to.be.gt(3600);
+		});
+
+		it("preserves future scheduled start when phase is changed before start", async () => {
+			const buffer = await Offline(() => {
+				const lfo = new LFO(10, 400, 4000).toDestination();
+				lfo.start(0.1);
+				lfo.phase = 270;
+			}, 0.35);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(4000, 1);
+				},
+				0.01,
+				0.09
+			);
+			let min = Infinity;
+			let max = -Infinity;
+			buffer.forEachBetween(
+				(sample) => {
+					min = Math.min(min, sample);
+					max = Math.max(max, sample);
+				},
+				0.12,
+				0.35
+			);
+			expect(min).to.be.gte(395);
+			expect(max).to.be.lte(4005);
+			expect(min).to.be.lt(410);
+			expect(max).to.be.gt(3990);
+		});
+
+		it("handles custom type with empty partials without throwing NaN", async () => {
+			const buffer = await Offline(() => {
+				new LFO({
+					max: 20,
+					min: 10,
+					partials: [],
+					type: "custom",
+				}).toDestination();
+			});
+			expect(buffer.value()).to.be.closeTo(15, 0.01);
 		});
 	});
 });

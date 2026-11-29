@@ -389,5 +389,22 @@ describe("Oscillator", () => {
 			expect(osc.getInitialValue()).to.be.closeTo(-0.2, 0.05);
 			osc.dispose();
 		});
+
+		it("returns 0 from getInitialValue for empty or all-zero custom partials", () => {
+			const emptyOsc = new Oscillator({
+				partials: [],
+				type: "custom",
+			});
+			expect(emptyOsc.getInitialValue()).to.equal(0);
+			emptyOsc.dispose();
+
+			const zeroOsc = new Oscillator({
+				partials: [0, 0, 0],
+				phase: 90,
+				type: "custom",
+			});
+			expect(zeroOsc.getInitialValue()).to.equal(0);
+			zeroOsc.dispose();
+		});
 	});
 });

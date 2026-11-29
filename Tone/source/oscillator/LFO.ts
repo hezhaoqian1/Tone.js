@@ -234,7 +234,9 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	 */
 	private _setStoppedValue() {
 		this._stoppedValue = this._oscillator.getInitialValue();
-		this._stoppedSignal.value = this._stoppedValue;
+		if (this.state === "stopped") {
+			this._stoppedSignal.setValueAtTime(this._stoppedValue, this.now());
+		}
 	}
 
 	/**

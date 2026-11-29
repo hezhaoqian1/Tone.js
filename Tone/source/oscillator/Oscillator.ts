@@ -491,6 +491,9 @@ export class Oscillator
 				maxValue
 			);
 		}
+		if (maxValue === 0) {
+			return 0;
+		}
 		return clamp(
 			-this._inverseFFT(real, imag, this._phase) / maxValue,
 			-1,
