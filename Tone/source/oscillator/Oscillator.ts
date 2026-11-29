@@ -81,6 +81,11 @@ export class Oscillator
 	private _type: ToneOscillatorType;
 
 	/**
+	 * Whether the frequency signal is synced to the Transport
+	 */
+	private _frequencySynced = false;
+
+	/**
 	 * @param frequency Starting frequency
 	 * @param type The oscillator type. Read more about type below.
 	 */
@@ -210,6 +215,7 @@ export class Oscillator
 	 */
 	syncFrequency(): this {
 		this.context.transport.syncSignal(this.frequency);
+		this._frequencySynced = true;
 		return this;
 	}
 
@@ -219,6 +225,7 @@ export class Oscillator
 	 */
 	unsyncFrequency(): this {
 		this.context.transport.unsyncSignal(this.frequency);
+		this._frequencySynced = false;
 		return this;
 	}
 
@@ -531,6 +538,9 @@ export class Oscillator
 			this._oscillator.dispose();
 		}
 		this._wave = undefined;
+		if (this._frequencySynced) {
+			this.unsyncFrequency();
+		}
 		this.frequency.dispose();
 		this.detune.dispose();
 		return this;

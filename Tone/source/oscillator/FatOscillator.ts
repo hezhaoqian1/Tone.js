@@ -239,7 +239,15 @@ export class FatOscillator
 			// set the spread
 			this.spread = this._spread;
 			if (isStarted) {
-				this._forEach((osc) => osc.start(now));
+				const nextStop = !this._synced
+					? this._state.getNextState("stopped", now)
+					: undefined;
+				this._forEach((osc) => {
+					osc.start(now);
+					if (nextStop && nextStop.time > now) {
+						osc.stop(nextStop.time);
+					}
+				});
 			}
 		}
 	}

@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
+import { Offline } from "../../test/helper/Offline.js";
 import { Oscillator } from "../source/index.js";
 import { Tremolo } from "./Tremolo.js";
 
@@ -58,6 +59,26 @@ describe("Tremolo", () => {
 			expect(tremolo.depth.value).to.be.closeTo(0.4, 0.01);
 			expect(tremolo.frequency.value).to.be.closeTo(0.4, 0.01);
 			tremolo.dispose();
+		});
+
+		it("unsyncs all synced frequency signals from Transport on dispose", async () => {
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const tremolo = new Tremolo();
+				tremolo.sync();
+				expect(syncedSignals.length).to.equal(3);
+
+				tremolo.dispose();
+				expect(tremolo.disposed).to.be.true;
+				expect(syncedSignals.length).to.equal(0);
+
+				tremolo.dispose();
+				expect(syncedSignals.length).to.equal(0);
+			});
 		});
 	});
 });

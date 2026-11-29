@@ -3,7 +3,7 @@ import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
-import { Offline } from "../../../test/helper/Offline.js";
+import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { Merge } from "../../component/channel/Merge.js";
@@ -94,6 +94,27 @@ describe("FatOscillator", () => {
 			osc.baseType = "square";
 			expect(osc.type).to.equal("square");
 			osc.dispose();
+		});
+
+		it("preserves a pending scheduled stop when changing count while started", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(() => {
+				const fat = new FatOscillator(440, "sawtooth").toDestination();
+				fat.onstop = onstopSpy;
+				fat.start(0).stop(0.1);
+				return atTime(0.05, () => {
+					fat.count = 4;
+				});
+			}, 0.25);
+			expect(buffer.getRmsAtTime(0.07) as number).to.be.greaterThan(0.05);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(Math.abs(sample)).to.be.lessThan(1e-4);
+				},
+				0.15,
+				0.24
+			);
+			expect(onstopSpy.callCount).to.equal(1);
 		});
 	});
 

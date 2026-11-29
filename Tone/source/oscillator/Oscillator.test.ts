@@ -362,6 +362,26 @@ describe("Oscillator", () => {
 			});
 			expect(buffer.value()).to.be.closeTo(2, 0.001);
 		});
+
+		it("unsyncs frequency from Transport on dispose and is double-dispose safe", async () => {
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const osc = new Oscillator(2);
+				osc.syncFrequency();
+				expect(syncedSignals.length).to.equal(1);
+
+				osc.dispose();
+				expect(osc.disposed).to.be.true;
+				expect(syncedSignals.length).to.equal(0);
+
+				osc.dispose();
+				expect(syncedSignals.length).to.equal(0);
+			});
+		});
 	});
 
 	context("initialValue", () => {

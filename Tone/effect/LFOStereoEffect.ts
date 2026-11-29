@@ -36,6 +36,11 @@ export abstract class LFOStereoEffect<
 	 */
 	readonly frequency: Signal<"frequency">;
 
+	/**
+	 * Whether the effect's frequency signal is synced to the Transport.
+	 */
+	private _synced = false;
+
 	constructor(options?: Partial<LFOStereoEffectOptions>);
 	constructor() {
 		const options = optionsFromArguments(
@@ -102,6 +107,7 @@ export abstract class LFOStereoEffect<
 		this._lfoL.sync();
 		this._lfoR.sync();
 		this.context.transport.syncSignal(this.frequency);
+		this._synced = true;
 		return this;
 	}
 
@@ -112,6 +118,7 @@ export abstract class LFOStereoEffect<
 		this._lfoL.unsync();
 		this._lfoR.unsync();
 		this.context.transport.unsyncSignal(this.frequency);
+		this._synced = false;
 		return this;
 	}
 
@@ -130,6 +137,10 @@ export abstract class LFOStereoEffect<
 		super.dispose();
 		this._lfoL.dispose();
 		this._lfoR.dispose();
+		if (this._synced) {
+			this._synced = false;
+			this.context.transport.unsyncSignal(this.frequency);
+		}
 		this.frequency.dispose();
 		return this;
 	}

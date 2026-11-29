@@ -43,6 +43,11 @@ export class Noise extends Source<NoiseOptions> {
 	private _source: ToneBufferSource | null = null;
 
 	/**
+	 * All currently active buffer sources (including ones awaiting a scheduled stop).
+	 */
+	private _activeSources: Set<ToneBufferSource> = new Set();
+
+	/**
 	 * private reference to the type
 	 */
 	private _type!: NoiseType;
@@ -130,16 +135,24 @@ export class Noise extends Source<NoiseOptions> {
 	 */
 	protected _start(time?: Time): void {
 		const buffer = _noiseBuffers[this._type];
-		this._source = new ToneBufferSource({
+		const source = new ToneBufferSource({
 			url: buffer,
 			context: this.context,
 			fadeIn: this._fadeIn,
 			fadeOut: this._fadeOut,
 			loop: true,
-			onended: () => this.onstop(this),
 			playbackRate: this._playbackRate,
 		}).connect(this.output);
-		this._source.start(
+		source.onended = () => {
+			this._activeSources.delete(source);
+			if (this._source === source) {
+				this._source = null;
+			}
+			this.onstop(this);
+		};
+		this._activeSources.add(source);
+		this._source = source;
+		source.start(
 			this.toSeconds(time),
 			Math.random() * (buffer.duration - 0.001)
 		);
@@ -191,8 +204,11 @@ export class Noise extends Source<NoiseOptions> {
 	 * Clean up.
 	 */
 	dispose(): this {
+		const activeSources = Array.from(this._activeSources);
+		this._activeSources.clear();
+		this._source = null;
 		super.dispose();
-		this._source?.disconnect();
+		activeSources.forEach((source) => source.dispose());
 		return this;
 	}
 }

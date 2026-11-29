@@ -312,6 +312,12 @@ export class OmniOscillator<OscType extends AnyOscillator>
 			this._oscillator.onstop = () => this.onstop(this);
 			if (isStarted) {
 				this._oscillator.start(now);
+				const nextStop = !this._synced
+					? this._state.getNextState("stopped", now)
+					: undefined;
+				if (nextStop && nextStop.time > now) {
+					this._oscillator.stop(nextStop.time);
+				}
 			}
 		}
 	}

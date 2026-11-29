@@ -3,7 +3,7 @@ import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
-import { Offline } from "../../../test/helper/Offline.js";
+import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
@@ -100,6 +100,27 @@ describe("OmniOscillator", () => {
 				osc.start();
 				osc.type = "fmsine";
 			});
+		});
+
+		it("preserves a pending scheduled stop when switching type while started", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(() => {
+				const omni = new OmniOscillator(440, "sine").toDestination();
+				omni.onstop = onstopSpy;
+				omni.start(0).stop(0.1);
+				return atTime(0.05, () => {
+					omni.type = "fmsine";
+				});
+			}, 0.25);
+			expect(buffer.getRmsAtTime(0.07) as number).to.be.greaterThan(0.05);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(Math.abs(sample)).to.be.lessThan(1e-4);
+				},
+				0.15,
+				0.24
+			);
+			expect(onstopSpy.callCount).to.equal(1);
 		});
 	});
 

@@ -1,9 +1,12 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { OutputAudio } from "../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../test/helper/SourceTests.js";
+import { Context } from "../core/context/Context.js";
+import { ToneBufferSource } from "./buffer/ToneBufferSource.js";
 import { Noise } from "./Noise.js";
 
 describe("Noise", () => {
@@ -123,6 +126,108 @@ describe("Noise", () => {
 				noise.start();
 				noise.type = "brown";
 			});
+		});
+	});
+
+	context("Disposal", () => {
+		it("disposes active buffer source without scheduling a timeout or firing onstop", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let noise: Noise | undefined;
+			try {
+				const onstopSpy = sinon.spy();
+				const timeoutMap = (
+					ctx as unknown as {
+						_timeoutMap: Map<number, unknown>;
+					}
+				)._timeoutMap;
+				const initialTimeouts = timeoutMap.size;
+
+				noise = new Noise({
+					context: ctx,
+					onstop: onstopSpy,
+				}).start();
+				const activeSource = (
+					noise as unknown as {
+						_source: ToneBufferSource | null;
+					}
+				)._source;
+				expect(activeSource).to.not.be.null;
+				expect(activeSource?.disposed).to.be.false;
+
+				noise.dispose();
+				expect(noise.disposed).to.be.true;
+				expect(activeSource?.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+
+				noise.dispose();
+				expect(noise.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+				expect(onstopSpy.called).to.be.false;
+			} finally {
+				noise?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("disposes pending-stop and switched buffer sources and clears their timeouts on dispose", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let noise: Noise | undefined;
+			let switchedNoise: Noise | undefined;
+			try {
+				const timeoutMap = (
+					ctx as unknown as {
+						_timeoutMap: Map<number, unknown>;
+					}
+				)._timeoutMap;
+				const initialTimeouts = timeoutMap.size;
+
+				// Case 1: dispose() after a scheduled future stop(0.5)
+				const onstopSpy = sinon.spy();
+				noise = new Noise({
+					context: ctx,
+					onstop: onstopSpy,
+				}).start(0);
+				const pendingStopSource = (
+					noise as unknown as {
+						_source: ToneBufferSource | null;
+					}
+				)._source;
+				noise.stop(0.5);
+				expect(pendingStopSource).to.not.be.null;
+				expect(pendingStopSource?.disposed).to.be.false;
+				expect(timeoutMap.size).to.be.greaterThan(initialTimeouts);
+
+				noise.dispose();
+				expect(pendingStopSource?.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+				expect(onstopSpy.called).to.be.false;
+
+				// Case 2: dispose() after switching type while started
+				switchedNoise = new Noise({ context: ctx }).start(0);
+				const firstSource = (
+					switchedNoise as unknown as {
+						_source: ToneBufferSource | null;
+					}
+				)._source;
+				switchedNoise.type = "pink";
+				const secondSource = (
+					switchedNoise as unknown as {
+						_source: ToneBufferSource | null;
+					}
+				)._source;
+				expect(firstSource).to.not.equal(secondSource);
+
+				switchedNoise.dispose();
+				expect(firstSource?.disposed).to.be.true;
+				expect(secondSource?.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+			} finally {
+				noise?.dispose();
+				switchedNoise?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
 		});
 	});
 });

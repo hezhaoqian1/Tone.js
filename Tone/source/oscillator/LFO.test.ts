@@ -311,5 +311,25 @@ describe("LFO", () => {
 			});
 			expect(buffer.value()).to.be.closeTo(15, 0.01);
 		});
+
+		it("unsyncs frequency from Transport on dispose", async () => {
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const lfo = new LFO(2);
+				lfo.sync();
+				expect(syncedSignals.length).to.equal(1);
+
+				lfo.dispose();
+				expect(lfo.disposed).to.be.true;
+				expect(syncedSignals.length).to.equal(0);
+
+				lfo.dispose();
+				expect(syncedSignals.length).to.equal(0);
+			});
+		});
 	});
 });
