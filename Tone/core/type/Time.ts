@@ -1,4 +1,5 @@
 import { getContext } from "../Global.js";
+import { isDefined, isObject, isString, isUndef } from "../util/TypeCheck.js";
 import { ftom } from "./Conversions.js";
 import {
 	TimeBaseClass,
@@ -135,7 +136,9 @@ export class TimeClass<
 			parseFloat((rawQuarters - measures * timeSignature).toFixed(4))
 		);
 		let beats = Math.floor(remainingQuarters);
-		let sixteenths = parseFloat(((remainingQuarters - beats) * 4).toFixed(3));
+		let sixteenths = parseFloat(
+			((remainingQuarters - beats) * 4).toFixed(3)
+		);
 		// sixteenths are rounded to 3 decimals above, so a value that rounds up
 		// to 4 sixteenths carries into the next beat
 		if (sixteenths >= 4) {
@@ -153,12 +156,115 @@ export class TimeClass<
 	}
 
 	/**
+	 * Evaluate this time value directly in ticks when BPM is 0 (so seconds-per-beat is infinite).
+	 */
+	private _toTicksWithoutBpm(): Ticks {
+		if (isUndef(this._val)) {
+			const seconds = this._noArg();
+			return isFinite(seconds) ? 0 : seconds;
+		}
+		if (this._val instanceof TimeBaseClass) {
+			const seconds = this._coerceFromType(this._val);
+			return isFinite(seconds) ? 0 : seconds;
+		}
+		if (isObject(this._val)) {
+			let total = 0;
+			for (const [typeName, quantity] of Object.entries(
+				this._val as Record<string, number | undefined>
+			)) {
+				if (isDefined(quantity)) {
+					total +=
+						new TimeClass(this.context, typeName).toTicks() *
+						quantity;
+				}
+			}
+			return total;
+		}
+		let unit: string | undefined = this._units;
+		if (isString(this._val) && isUndef(unit)) {
+			const trimmed = this._val.trim();
+			for (const expressionUnit in this._expressions) {
+				if (this._expressions[expressionUnit].regexp.test(trimmed)) {
+					unit = expressionUnit;
+					break;
+				}
+			}
+		}
+		if (isUndef(unit)) {
+			const num = isString(this._val)
+				? parseFloat(this._val)
+				: (this._val as number);
+			return isFinite(num) ? 0 : num;
+		}
+		const expression = this._expressions[unit];
+		const raw = String(this._val).trim();
+		const matching = raw.match(expression.regexp);
+		const args = matching ? matching.slice(1) : [String(this._val)];
+		switch (unit) {
+			case "i":
+				return parseFloat(args[0]);
+			case "m":
+				return (
+					parseInt(args[0], 10) *
+					this._getTimeSignature() *
+					this._getPPQ()
+				);
+			case "n": {
+				const numericValue = parseInt(args[0], 10);
+				const scalar = args[1] === "." ? 1.5 : 1;
+				const beats =
+					numericValue === 1
+						? this._getTimeSignature() * scalar
+						: (4 / numericValue) * scalar;
+				return beats * this._getPPQ();
+			}
+			case "t": {
+				const numericValue = parseInt(args[0], 10);
+				return (8 / (Math.floor(numericValue) * 3)) * this._getPPQ();
+			}
+			case "tr": {
+				const [m, q, s] = args;
+				let beats = 0;
+				if (m && m !== "0") {
+					beats += this._getTimeSignature() * parseFloat(m);
+				}
+				if (q && q !== "0") {
+					beats += parseFloat(q);
+				}
+				if (s && s !== "0") {
+					beats += parseFloat(s) / 4;
+				}
+				return beats * this._getPPQ();
+			}
+			case "now": {
+				const nowSeconds = this._now();
+				const baseTicks = isFinite(nowSeconds) ? 0 : nowSeconds;
+				return (
+					baseTicks + new TimeClass(this.context, args[0]).toTicks()
+				);
+			}
+			default: {
+				const seconds = this.valueOf();
+				return isFinite(seconds) ? 0 : seconds;
+			}
+		}
+	}
+
+	/**
 	 * Return the time in ticks.
 	 */
 	toTicks(): Ticks {
+		if (
+			this._val instanceof TimeBaseClass &&
+			this._val.context === this.context &&
+			(this._val.defaultUnits === "i" || this._val.defaultUnits === "s")
+		) {
+			return this._val.toTicks();
+		}
 		const quarterTime = this._beatsToUnits(1);
-		const quarters = this.valueOf() / quarterTime;
-		const ticks = quarters * this._getPPQ();
+		const ticks = isFinite(quarterTime)
+			? (this.valueOf() / quarterTime) * this._getPPQ()
+			: this._toTicksWithoutBpm();
 		if (!isFinite(ticks)) {
 			return ticks;
 		}

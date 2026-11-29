@@ -345,37 +345,60 @@ export abstract class Source<
 		if (!this._synced) {
 			this._synced = true;
 			this._syncedStart = (time, offset) => {
-				if (GT(offset, 0)) {
+				if (offset > 0) {
+					const offsetTicks = this.toTicks(offset);
+					const tol = Math.max(1e-9, Math.abs(offsetTicks) * 1e-12);
+					const useSeconds =
+						this.context.transport.bpm.value <= 0 ||
+						!isFinite(offsetTicks);
 					// get the playback state at that time
-					const stateEvent = this._state.get(offset);
-					// listen for start events which may occur in the middle of the sync'ed time
-					if (
-						stateEvent &&
-						stateEvent.state === "started" &&
-						GT(offset, stateEvent.time)
-					) {
-						// get the offset
-						const startOffset = Math.max(
-							0,
-							offset - this.toSeconds(stateEvent.time)
-						);
-						let duration: number | undefined;
-						if (stateEvent.duration) {
-							duration =
-								this.toSeconds(stateEvent.duration) -
-								startOffset;
-							if (duration <= 0) {
-								return;
-							}
+					let stateEvent = this._state.get(offset);
+					while (stateEvent) {
+						const eventTicks = useSeconds
+							? NaN
+							: this.toTicks(stateEvent.time);
+						const isAfterOffset =
+							useSeconds || !isFinite(eventTicks)
+								? stateEvent.time > offset
+								: eventTicks > offsetTicks + tol;
+						if (!isAfterOffset) {
+							break;
 						}
-						this._start(
-							time,
-							this._getSyncedStartOffset(
-								this.toSeconds(stateEvent.offset),
-								startOffset
-							),
-							duration
-						);
+						stateEvent = this._state.previousEvent(stateEvent);
+					}
+					// listen for start events which may occur in the middle of the sync'ed time
+					if (stateEvent && stateEvent.state === "started") {
+						const startTicks = useSeconds
+							? NaN
+							: this.toTicks(stateEvent.time);
+						const isAfterStart =
+							useSeconds || !isFinite(startTicks)
+								? offset > stateEvent.time
+								: startTicks < offsetTicks - tol;
+						if (isAfterStart) {
+							// get the offset
+							const startOffset = Math.max(
+								0,
+								offset - this.toSeconds(stateEvent.time)
+							);
+							let duration: number | undefined;
+							if (stateEvent.duration) {
+								duration =
+									this.toSeconds(stateEvent.duration) -
+									startOffset;
+								if (duration <= 0) {
+									return;
+								}
+							}
+							this._start(
+								time,
+								this._getSyncedStartOffset(
+									this.toSeconds(stateEvent.offset),
+									startOffset
+								),
+								duration
+							);
+						}
 					}
 				}
 			};

@@ -467,6 +467,25 @@ describe("ToneEvent", () => {
 				};
 			}, 0.2);
 		});
+
+		it("fires finite-loop events created at 0 BPM once tempo resumes", async () => {
+			const calls: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(0, 0);
+				transport.bpm.setValueAtTime(120, 0.2);
+				new ToneEvent({
+					callback(time): void {
+						calls.push(time);
+					},
+					loop: 2,
+					loopEnd: "2n",
+				}).start(0);
+				transport.start(0);
+			}, 2.5);
+			expect(calls).to.have.lengthOf(2);
+			expect(calls[0]).to.be.closeTo(0.2, 0.01);
+			expect(calls[1]).to.be.closeTo(1.2, 0.01);
+		});
 	});
 
 	context("playbackRate and humanize", () => {

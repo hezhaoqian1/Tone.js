@@ -631,5 +631,69 @@ describe("Source", () => {
 			expect(recorded).to.have.lengthOf(1);
 			expect(recorded[0].offset).to.be.closeTo(0.15, 1e-6);
 		});
+
+		it("does not drop a synced start when transport offset is sub-microsecond after source start", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0.7);
+				transport.start(0, 0.7000005);
+			}, 0.2);
+			expect(recorded).to.have.lengthOf(1);
+			expect(recorded[0].offset).to.be.closeTo(0.0000005, 1e-9);
+		});
+
+		it("does not drop a synced start at 0 when transport offset is sub-microsecond after 0", async () => {
+			let recorded: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				recorded = source.starts;
+				source.sync().start(0);
+				transport.start(0, 0.0000005);
+			}, 0.2);
+			expect(recorded).to.have.lengthOf(1);
+			expect(recorded[0].offset).to.be.closeTo(0.0000005, 1e-9);
+		});
+
+		it("does not spuriously restart on 1-ULP roundtrip when transport starts at a synced stop or second start boundary", async () => {
+			let stopBoundaryStarts: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				stopBoundaryStarts = source.starts;
+				source.sync().start(0.1).stop(0.7);
+				transport.start(0, 0.7);
+			}, 0.2);
+			expect(stopBoundaryStarts).to.have.lengthOf(0);
+
+			let secondStartStarts: Array<{
+				time: Seconds;
+				offset?: Seconds;
+				duration?: Seconds;
+			}> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const source = new RecordingSource();
+				secondStartStarts = source.starts;
+				source.sync().start(0.1).start(0.7);
+				transport.start(0, 0.7);
+			}, 0.2);
+			expect(secondStartStarts).to.have.lengthOf(1);
+		});
 	});
 });

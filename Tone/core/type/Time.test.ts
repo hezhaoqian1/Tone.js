@@ -2,9 +2,10 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
+import { OfflineContext } from "../context/OfflineContext.js";
 import { getContext } from "../Global.js";
 import { Frequency } from "./Frequency.js";
-import { Ticks } from "./Ticks.js";
+import { Ticks, TicksClass } from "./Ticks.js";
 import { Time, TimeClass } from "./Time.js";
 import { TransportTime, TransportTimeClass } from "./TransportTime.js";
 
@@ -202,6 +203,52 @@ describe("TimeClass", () => {
 			});
 		});
 
+		it("converts beat, measure, and tick expressions to ticks accurately at 0 BPM", () => {
+			return Offline((context) => {
+				context.transport.bpm.value = 0;
+				expect(new TimeClass(context, "4n").toTicks()).to.equal(192);
+				expect(new TimeClass(context, "1m").toTicks()).to.equal(768);
+				expect(new TimeClass(context, "192i").toTicks()).to.equal(192);
+				expect(
+					new TimeClass(
+						context,
+						new TicksClass(context, 96)
+					).toTicks()
+				).to.equal(96);
+				expect(new TimeClass(context, "1s").toTicks()).to.equal(0);
+				expect(new TimeClass(context, Infinity).toTicks()).to.equal(
+					Infinity
+				);
+				expect(Number.isNaN(new TimeClass(context, NaN).toTicks())).to
+					.be.true;
+			});
+		});
+
+		it("converts wrapped TimeClass values using the target context BPM and PPQ", () => {
+			const ctx1 = new OfflineContext(1, 0.1, 44100);
+			const ctx2 = new OfflineContext(1, 0.1, 44100);
+			try {
+				ctx1.transport.bpm.value = 120;
+				ctx2.transport.bpm.value = 60;
+				const quarterInCtx1 = new TimeClass(ctx1, "4n"); // 0.5s
+				const oneSecInCtx1 = new TimeClass(ctx1, 1); // 1.0s
+				expect(new TimeClass(ctx2, quarterInCtx1).toTicks()).to.equal(
+					96
+				);
+				expect(new TimeClass(ctx2, oneSecInCtx1).toTicks()).to.equal(
+					192
+				);
+				ctx1.transport.bpm.value = 0;
+				ctx2.transport.bpm.value = 120;
+				expect(
+					new TimeClass(ctx2, new TimeClass(ctx1, 1)).toTicks()
+				).to.equal(384);
+			} finally {
+				ctx1.dispose();
+				ctx2.dispose();
+			}
+		});
+
 		it("converts time into BarsBeatsSixteenths", () => {
 			return Offline(({ transport }) => {
 				expect(Time("3:1:3").toBarsBeatsSixteenths()).to.equal("3:1:3");
@@ -237,11 +284,23 @@ describe("TimeClass", () => {
 				}> = [
 					{
 						sig: [7, 8],
-						positions: ["0:0:0", "0:2:0", "1:0:0", "1:1:2", "2:0:0"],
+						positions: [
+							"0:0:0",
+							"0:2:0",
+							"1:0:0",
+							"1:1:2",
+							"2:0:0",
+						],
 					},
 					{
 						sig: [5, 8],
-						positions: ["0:0:0", "0:2:0", "1:0:0", "1:1:2", "2:0:0"],
+						positions: [
+							"0:0:0",
+							"0:2:0",
+							"1:0:0",
+							"1:1:2",
+							"2:0:0",
+						],
 					},
 					{
 						sig: [3, 8],
@@ -249,11 +308,23 @@ describe("TimeClass", () => {
 					},
 					{
 						sig: [11, 16],
-						positions: ["0:0:0", "0:2:1", "1:0:0", "1:2:2", "2:0:0"],
+						positions: [
+							"0:0:0",
+							"0:2:1",
+							"1:0:0",
+							"1:2:2",
+							"2:0:0",
+						],
 					},
 					{
 						sig: [7, 12],
-						positions: ["0:0:0", "1:0:0", "1:1:2", "2:0:0", "3:0:0"],
+						positions: [
+							"0:0:0",
+							"1:0:0",
+							"1:1:2",
+							"2:0:0",
+							"3:0:0",
+						],
 					},
 				];
 				for (const { sig, positions } of cases) {

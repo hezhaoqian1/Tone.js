@@ -216,7 +216,10 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 					}
 					const scheduleDuration: Time =
 						duration !== Infinity
-							? new TicksClass(this.context, duration).toSeconds()
+							? (new TicksClass(
+									this.context,
+									duration
+								) as unknown as Time)
 							: Infinity;
 					const interval = new TicksClass(
 						this.context,
