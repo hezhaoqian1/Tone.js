@@ -1,7 +1,9 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { OfflineContext } from "../core/context/OfflineContext.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { Reverb } from "./Reverb.js";
 
@@ -83,6 +85,44 @@ describe("Reverb", () => {
 						preDelay: -1,
 					})
 			).to.throw(Error);
+		});
+
+		it("sets _convolver.buffer before ready resolves when fast decay follows slow decay, ignores stale completions, and disposes temporary OfflineContext", async () => {
+			const disposeSpy = sinon.spy(OfflineContext.prototype, "dispose");
+			const rev = new Reverb(2.5);
+			try {
+				const first = rev.ready;
+				rev.decay = 0.05;
+				await rev.ready;
+
+				const convolver = (
+					rev as unknown as { _convolver: ConvolverNode }
+				)._convolver;
+				expect(convolver.buffer).to.not.be.null;
+				expect(
+					(convolver.buffer as AudioBuffer).duration
+				).to.be.closeTo(0.06, 0.005);
+
+				await first;
+				expect(convolver.buffer).to.not.be.null;
+				expect(
+					(convolver.buffer as AudioBuffer).duration
+				).to.be.closeTo(0.06, 0.005);
+				expect(disposeSpy.callCount).to.be.at.least(2);
+			} finally {
+				rev.dispose();
+				sinon.restore();
+			}
+		});
+
+		it("does not assign _convolver.buffer after dispose", async () => {
+			const rev = new Reverb(0.2);
+			const readyPromise = rev.ready;
+			rev.dispose();
+			await readyPromise;
+			const convolver = (rev as unknown as { _convolver: ConvolverNode })
+				._convolver;
+			expect(convolver.buffer).to.be.null;
 		});
 	});
 });

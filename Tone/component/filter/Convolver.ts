@@ -58,6 +58,9 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 		super(options);
 
 		this._buffer = new ToneAudioBuffer(options.url, (buffer) => {
+			if (this.disposed) {
+				return;
+			}
 			this.buffer = buffer;
 			options.onload();
 		});
@@ -65,13 +68,13 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 		this.input = new Gain({ context: this.context });
 		this.output = new Gain({ context: this.context });
 
+		// initially set normalization before assigning any loaded buffer
+		this.normalize = options.normalize;
+
 		// set if it's already loaded, set it immediately
 		if (this._buffer.loaded) {
 			this.buffer = this._buffer;
 		}
-
-		// initially set normalization
-		this.normalize = options.normalize;
 
 		// connect it up
 		this.input.chain(this._convolver, this.output);
@@ -91,7 +94,10 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 	 * @param url The url of the buffer to load. filetype support depends on the browser.
 	 */
 	async load(url: string): Promise<void> {
-		this.buffer = await this._buffer.load(url);
+		const loaded = await this._buffer.load(url);
+		if (!this.disposed) {
+			this.buffer = loaded;
+		}
 	}
 
 	/**
@@ -105,16 +111,24 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 		}
 	}
 	set buffer(buffer) {
+		if (this.disposed) {
+			return;
+		}
 		if (buffer) {
 			this._buffer.set(buffer);
+		} else {
+			this._buffer.dispose();
+			this._buffer = new ToneAudioBuffer();
 		}
 		// if it's already got a buffer, create a new one
 		if (this._convolver.buffer) {
+			const normalize = this._convolver.normalize;
 			// disconnect the old one
 			this.input.disconnect();
 			this._convolver.disconnect();
 			// create and connect a new one
 			this._convolver = this.context.createConvolver();
+			this._convolver.normalize = normalize;
 			this.input.chain(this._convolver, this.output);
 		}
 		const buff = this._buffer.get();

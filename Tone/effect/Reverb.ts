@@ -51,6 +51,12 @@ export class Reverb extends Effect<ReverbOptions> {
 	ready: Promise<void> = Promise.resolve();
 
 	/**
+	 * Monotonically increasing token to track the latest IR generation
+	 * so stale or post-dispose renders are ignored.
+	 */
+	private _generation = 0;
+
+	/**
 	 * @param decay The amount of time it will reverberate for.
 	 */
 	constructor(decay?: Seconds);
@@ -111,47 +117,70 @@ export class Reverb extends Effect<ReverbOptions> {
 	 * Generate the Impulse Response. Returns a promise while the IR is being generated.
 	 * @return Promise which returns this object.
 	 */
-	async generate(): Promise<this> {
-		const previousReady = this.ready;
+	generate(): Promise<this> {
+		const generation = ++this._generation;
+		const promise = this._generate(generation);
+		this.ready = promise.then(noOp);
+		return promise;
+	}
 
+	/**
+	 * Render and assign the Impulse Response for a specific generation token.
+	 */
+	private async _generate(generation: number): Promise<this> {
 		// create a noise burst which decays over the duration in each channel
-		const context = new OfflineContext(
-			2,
-			this._decay + this._preDelay,
-			this.context.sampleRate
-		);
-		const noiseL = new Noise({ context });
-		const noiseR = new Noise({ context });
-		const merge = new Merge({ context });
-		noiseL.connect(merge, 0, 0);
-		noiseR.connect(merge, 0, 1);
-		const gainNode = new Gain({ context }).toDestination();
-		merge.connect(gainNode);
-		noiseL.start(0);
-		noiseR.start(0);
-		// predelay
-		gainNode.gain.setValueAtTime(0, 0);
-		gainNode.gain.setValueAtTime(1, this._preDelay);
-		// decay
-		gainNode.gain.exponentialApproachValueAtTime(
-			0,
-			this._preDelay,
-			this.decay
-		);
+		let context: OfflineContext | undefined;
+		let noiseL: Noise | undefined;
+		let noiseR: Noise | undefined;
+		let merge: Merge | undefined;
+		let gainNode: Gain | undefined;
+		try {
+			context = new OfflineContext(
+				2,
+				this._decay + this._preDelay,
+				this.context.sampleRate
+			);
+			noiseL = new Noise({ context });
+			noiseR = new Noise({ context });
+			merge = new Merge({ context });
+			noiseL.connect(merge, 0, 0);
+			noiseR.connect(merge, 0, 1);
+			gainNode = new Gain({ context }).toDestination();
+			merge.connect(gainNode);
+			noiseL.start(0);
+			noiseR.start(0);
+			// predelay
+			gainNode.gain.setValueAtTime(0, 0);
+			gainNode.gain.setValueAtTime(1, this._preDelay);
+			// decay
+			gainNode.gain.exponentialApproachValueAtTime(
+				0,
+				this._preDelay,
+				this._decay
+			);
 
-		// render the buffer
-		const renderPromise = context.render();
-		this.ready = renderPromise.then(noOp);
-
-		// wait for the previous `ready` to resolve
-		await previousReady;
-		// set the buffer
-		this._convolver.buffer = (await renderPromise).get() as AudioBuffer;
+			// render the buffer
+			const buffer = await context.render();
+			try {
+				if (!this.disposed && generation === this._generation) {
+					this._convolver.buffer = buffer.get() as AudioBuffer;
+				}
+			} finally {
+				buffer.dispose();
+			}
+		} finally {
+			noiseL?.dispose();
+			noiseR?.dispose();
+			merge?.dispose();
+			gainNode?.dispose();
+			context?.dispose();
+		}
 
 		return this;
 	}
 
 	dispose(): this {
+		this._generation++;
 		super.dispose();
 		this._convolver.disconnect();
 		return this;

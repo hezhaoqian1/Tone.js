@@ -1,7 +1,9 @@
 import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { ToneAudioBuffer } from "../../core/context/ToneAudioBuffer.js";
+import { Signal } from "../../signal/Signal.js";
 import { Convolver } from "./Convolver.js";
 
 describe("Convolver", () => {
@@ -94,6 +96,95 @@ describe("Convolver", () => {
 			});
 			// is null before then
 			expect(convolver.buffer).to.be.null;
+		});
+
+		it("preserves normalize=false across constructor loaded buffer and subsequent buffer swaps, and clears buffer when set to null", async () => {
+			const makeImpulse = (amp: number): ToneAudioBuffer => {
+				const arr = new Float32Array(256);
+				arr[0] = amp;
+				return ToneAudioBuffer.fromArray(arr);
+			};
+
+			const rawOutput = await Offline(() => {
+				const ir1 = makeImpulse(0.1);
+				const convolver = new Convolver({
+					normalize: false,
+					url: ir1,
+				}).toDestination();
+				expect(convolver.normalize).to.be.false;
+				new Signal(1).connect(convolver);
+			}, 0.1);
+
+			const normalizedOutput = await Offline(() => {
+				const ir1 = makeImpulse(0.1);
+				const convolver = new Convolver({
+					normalize: true,
+					url: ir1,
+				}).toDestination();
+				expect(convolver.normalize).to.be.true;
+				new Signal(1).connect(convolver);
+			}, 0.1);
+
+			expect(rawOutput.getValueAtTime(0.05) as number).to.be.closeTo(
+				0.1,
+				0.01
+			);
+			expect(
+				normalizedOutput.getValueAtTime(0.05) as number
+			).to.be.lessThan(0.05);
+
+			const ir1 = makeImpulse(0.1);
+			const ir2 = makeImpulse(0.25);
+			const convolver = new Convolver({
+				normalize: false,
+				url: ir1,
+			});
+			expect(convolver.normalize).to.be.false;
+
+			convolver.buffer = ir2;
+			expect(convolver.normalize).to.be.false;
+			expect(
+				(convolver as unknown as { _convolver: ConvolverNode })
+					._convolver.buffer
+			).to.equal(ir2.get());
+
+			convolver.buffer = null;
+			expect(convolver.buffer).to.be.null;
+			expect(convolver.normalize).to.be.false;
+			expect(
+				(convolver as unknown as { _convolver: ConvolverNode })
+					._convolver.buffer
+			).to.be.null;
+
+			convolver.dispose();
+			ir1.dispose();
+			ir2.dispose();
+		});
+
+		it("does not invoke onload or assign buffer when disposed before url loads", async () => {
+			let onloadCalled = false;
+			const convolver = new Convolver({
+				url: testFile,
+				onload(): void {
+					onloadCalled = true;
+				},
+			});
+			convolver.dispose();
+			await ToneAudioBuffer.loaded();
+			expect(onloadCalled).to.be.false;
+			expect(
+				(convolver as unknown as { _convolver: ConvolverNode })
+					._convolver.buffer
+			).to.be.null;
+
+			const convolver2 = new Convolver();
+			const loadPromise = convolver2.load(testFile);
+			convolver2.dispose();
+			await loadPromise;
+			expect(
+				(convolver2 as unknown as { _convolver: ConvolverNode })
+					._convolver.buffer
+			).to.be.null;
 		});
 	});
 });
