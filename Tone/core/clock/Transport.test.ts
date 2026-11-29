@@ -13,6 +13,7 @@ import {
 import { Synth } from "../../instrument/Synth.js";
 import { Signal } from "../../signal/Signal.js";
 import { SyncedSignal } from "../../signal/SyncedSignal.js";
+import { OfflineContext } from "../context/OfflineContext.js";
 import { Time } from "../type/Time.js";
 import { TransportTime, TransportTimeClass } from "../type/TransportTime.js";
 import { noOp } from "../util/Interface.js";
@@ -1711,6 +1712,35 @@ describe("Transport", () => {
 
 				timeSignal.dispose();
 			});
+		});
+
+		it("supports syncSignal on non-global contexts", async () => {
+			const isolatedContext = new OfflineContext(1, 0.1, 44100);
+			const isolatedTransport = new TransportInstance({
+				context: isolatedContext,
+			});
+			const isolatedFreq = new Signal({
+				context: isolatedContext,
+				units: "frequency",
+				value: 440,
+			});
+			const isolatedTime = new Signal({
+				context: isolatedContext,
+				units: "time",
+				value: 0.5,
+			});
+			expect(() => {
+				isolatedTransport.syncSignal(isolatedFreq);
+				isolatedTransport.syncSignal(isolatedTime);
+			}).to.not.throw();
+			isolatedTransport.unsyncSignal(isolatedFreq);
+			isolatedTransport.unsyncSignal(isolatedTime);
+			expect(isolatedFreq.value).to.equal(440);
+			expect(isolatedTime.value).to.equal(0.5);
+			isolatedTransport.dispose();
+			isolatedFreq.dispose();
+			isolatedTime.dispose();
+			await isolatedContext.close();
 		});
 	});
 });

@@ -894,9 +894,18 @@ export class TransportInstance
 			// that the initial input is in this range, while leaving room for
 			// tempo changes.
 			const scaleFactor = 1 / 64 / sourceValue;
-			const scaleBefore = new Gain(scaleFactor);
-			const reciprocal = new Pow(-1);
-			const scaleAfter = new Gain(scaleFactor);
+			const scaleBefore = new Gain({
+				context: this.context,
+				gain: scaleFactor,
+			});
+			const reciprocal = new Pow({
+				context: this.context,
+				value: -1,
+			});
+			const scaleAfter = new Gain({
+				context: this.context,
+				gain: scaleFactor,
+			});
 			// @ts-ignore
 			source.chain(scaleBefore, reciprocal, scaleAfter);
 			source = scaleAfter;
@@ -911,7 +920,10 @@ export class TransportInstance
 				ratio = 0;
 			}
 		}
-		const ratioSignal = new Gain(ratio);
+		const ratioSignal = new Gain({
+			context: this.context,
+			gain: ratio,
+		});
 		// @ts-ignore
 		source.connect(ratioSignal);
 		// @ts-ignore
