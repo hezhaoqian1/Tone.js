@@ -5,6 +5,7 @@ import { assertRange } from "../../core/util/Debug.js";
 import { timeRange } from "../../core/util/Decorator.js";
 import { defaultArg, optionsFromArguments } from "../../core/util/Defaults.js";
 import { noOp } from "../../core/util/Interface.js";
+import { StateTimelineEvent } from "../../core/util/StateTimeline.js";
 import { Timeline } from "../../core/util/Timeline.js";
 import { isUndef } from "../../core/util/TypeCheck.js";
 import { ToneConstantSource } from "../../signal/ToneConstantSource.js";
@@ -97,8 +98,20 @@ export class Player extends Source<PlayerOptions> {
 	 */
 	private _progressOffset = new Timeline<{
 		time: Seconds;
-		seek: Seconds;
-	}>(Infinity);
+		offset: Seconds;
+	}>(100);
+
+	/**
+	 * Metadata for implicitly scheduled stop events so playbackRate changes preserve
+	 * explicit start durations and fadeOut envelopes on the owning source.
+	 */
+	private _implicitEnds = new WeakMap<
+		StateTimelineEvent,
+		{
+			endOffset: Seconds;
+			source: ToneBufferSource;
+		}
+	>();
 
 	/**
 	 * The fadeIn time of the amplitude envelope.
@@ -174,31 +187,46 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	/**
-	 * Internal method to get the progress at a specific time.
+	 * Internal method to get the unwrapped buffer progress at a specific time.
 	 * @param time The time to evaluate the progress at.
 	 */
-	private _getProgressAtTime(time: Seconds): Seconds {
+	private _getRawProgressAtTime(time: Seconds): Seconds {
 		const state = this._state.getValueAtTime(time);
 		if (state === "stopped") {
 			return 0;
 		}
-		const startTime = this._state.getLastState("started", time)!;
+		const startEvent = this._state.getLastState("started", time);
+		if (!startEvent || startEvent.time > time) {
+			return 0;
+		}
+		let entry = this._progressOffset.get(time);
+		while (entry && entry.time > time) {
+			entry = this._progressOffset.previousEvent(entry);
+		}
+		if (!entry || entry.time < startEvent.time) {
+			return 0;
+		}
+		return (
+			entry.offset +
+			(this._progressTracker.getTicksAtTime(time) -
+				this._progressTracker.getTicksAtTime(entry.time))
+		);
+	}
 
-		// sum all of the offsets between the start time and the time
-		let seeksSinceStart = 0;
-		this._progressOffset.forEachBetween(startTime.time, time, (event) => {
-			seeksSinceStart += event.seek;
-		});
-		const progress =
-			this._progressTracker.getTicksAtTime(time) + seeksSinceStart;
+	/**
+	 * Internal method to get the progress at a specific time.
+	 * @param time The time to evaluate the progress at.
+	 */
+	private _getProgressAtTime(time: Seconds): Seconds {
+		const progress = this._getRawProgressAtTime(time);
 		if (this._loop) {
 			const loopEnd =
-				this.loopEnd === 0
-					? this.buffer.duration
-					: this.toSeconds(this.loopEnd);
-			const loopStart = this.toSeconds(this.loopStart);
+				this.toSeconds(this._loopEnd) || this._buffer.duration;
+			const loopStart = this.toSeconds(this._loopStart);
 			const duration = loopEnd - loopStart;
-			return (progress % duration) + loopStart;
+			if (duration > 0 && progress >= loopEnd) {
+				return ((progress - loopStart) % duration) + loopStart;
+			}
 		}
 
 		return progress;
@@ -295,10 +323,10 @@ export class Player extends Source<PlayerOptions> {
 			duration,
 			Math.max(this._buffer.duration - computedOffset, 0)
 		);
-		let computedDuration = this.toSeconds(duration);
+		const bufferDuration = this.toSeconds(duration);
 
 		// scale it by the playback rate
-		computedDuration = computedDuration / this._playbackRate;
+		const computedDuration = bufferDuration / this._playbackRate;
 
 		// get the start time
 		startTime = this.toSeconds(startTime);
@@ -318,26 +346,30 @@ export class Player extends Source<PlayerOptions> {
 
 		// schedule the "stopped" state
 		if (!this._loop && !this._synced) {
+			const stopTime = startTime + computedDuration;
 			// cancel the previous stop
-			this._state.cancel(startTime + computedDuration);
+			this._state.cancel(stopTime);
 			// if it's not looping, set the state change at the end of the sample
-			this._state.setStateAtTime(
-				"stopped",
-				startTime + computedDuration,
-				{
-					implicitEnd: true,
-				}
-			);
+			this._state.setStateAtTime("stopped", stopTime, {
+				implicitEnd: true,
+			});
+			const stopEvent = this._state.get(stopTime);
+			if (stopEvent) {
+				this._implicitEnds.set(stopEvent, {
+					endOffset: computedOffset + bufferDuration,
+					source,
+				});
+			}
 		}
 
 		// add it to the array of active sources
 		this._activeSources.add(source);
 
 		// used to track the progress of the player
-		const seekDelta = computedOffset - this._getProgressAtTime(startTime);
+		this._progressOffset.cancel(startTime);
 		this._progressOffset.add({
 			time: startTime,
-			seek: seekDelta,
+			offset: computedOffset,
 		});
 		this._progressTracker.setValueAtTime(this._playbackRate, startTime);
 
@@ -360,6 +392,7 @@ export class Player extends Source<PlayerOptions> {
 	protected _stop(time?: Time): void {
 		const computedTime = this.toSeconds(time);
 		this._activeSources.forEach((source) => source.stop(computedTime));
+		this._progressOffset.cancel(computedTime);
 		this._progressTracker.setValueAtTime(0, computedTime);
 	}
 
@@ -515,17 +548,32 @@ export class Player extends Source<PlayerOptions> {
 
 		// cancel the stop event since it's at a different time now
 		const stopEvent = this._state.getNextState("stopped", now);
-		if (stopEvent?.implicitEnd) {
+		if (
+			this._state.getValueAtTime(now) === "started" &&
+			stopEvent?.implicitEnd &&
+			stopEvent.time > now
+		) {
+			const implicitInfo = this._implicitEnds.get(stopEvent);
 			this._state.cancel(stopEvent.time);
-			this._activeSources.forEach((source) => source.cancelStop());
-
-			const progress = this._getProgressAtTime(now);
-			const remainingTime = this._buffer.duration - progress;
+			const progress = this._getRawProgressAtTime(now);
+			const targetEnd = implicitInfo?.endOffset ?? this._buffer.duration;
+			const remainingTime = Math.max(targetEnd - progress, 0);
 			const newStopTime = now + remainingTime / rate;
 			// reschedule the implicit stop event
 			this._state.setStateAtTime("stopped", newStopTime, {
 				implicitEnd: true,
 			});
+			const newStopEvent = this._state.get(newStopTime);
+			if (implicitInfo && newStopEvent) {
+				this._implicitEnds.set(newStopEvent, implicitInfo);
+			}
+			const source = implicitInfo?.source;
+			if (source && this._activeSources.has(source)) {
+				source.cancelStop();
+				source.stop(
+					Math.max(newStopTime - this.toSeconds(source.fadeOut), now)
+				);
+			}
 		}
 
 		// set all the sources

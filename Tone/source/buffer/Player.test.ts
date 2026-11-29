@@ -331,6 +331,111 @@ describe("Player", () => {
 				});
 			}, buffer.duration);
 		});
+
+		it("preserves explicit duration and fadeOut when playbackRate changes mid-playback", async () => {
+			const makeSine = (sampleRate: number): ToneAudioBuffer => {
+				const sine = new Float32Array(sampleRate);
+				for (let i = 0; i < sine.length; i++) {
+					sine[i] =
+						Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5;
+				}
+				return ToneAudioBuffer.fromArray(sine);
+			};
+
+			const computeSliceRms = (
+				rendered: {
+					forEachBetween: (
+						callback: (sample: number) => void,
+						start: number,
+						end: number
+					) => void;
+				},
+				start: number,
+				end: number
+			): number => {
+				let sumSq = 0;
+				let count = 0;
+				rendered.forEachBetween(
+					(sample) => {
+						sumSq += sample * sample;
+						count++;
+					},
+					start,
+					end
+				);
+				return Math.sqrt(sumSq / Math.max(count, 1));
+			};
+
+			// Single mid-playback rate slowdown: 0.2s duration, 0.5x at t>=0.05 -> stops at ~0.35s
+			const slowedBuff = await Offline((ctx) => {
+				const sineBuffer = makeSine(ctx.sampleRate);
+				const player = new Player({
+					url: sineBuffer,
+					fadeOut: 0.05,
+				}).toDestination();
+				player.start(0, 0, 0.2);
+				return atTime(0.05, () => {
+					player.playbackRate = 0.5;
+				});
+			}, 0.9);
+			const activeRms = computeSliceRms(slowedBuff, 0.22, 0.32);
+			const preFadeRms = computeSliceRms(slowedBuff, 0.22, 0.27);
+			const fadeRms = computeSliceRms(slowedBuff, 0.31, 0.34);
+			const tailRms = computeSliceRms(slowedBuff, 0.5, 0.85);
+			expect(activeRms).to.be.above(0.05);
+			expect(fadeRms).to.be.above(0.01);
+			expect(fadeRms).to.be.below(preFadeRms * 0.8);
+			expect(tailRms).to.be.below(1e-4);
+
+			// Repeated rate changes (1.0 -> 0.5 -> 1.0) with fadeOut preserve the original 0.2s end offset (~0.25s stop)
+			const repeatedBuff = await Offline((ctx) => {
+				const sineBuffer = makeSine(ctx.sampleRate);
+				const player = new Player({
+					url: sineBuffer,
+					fadeOut: 0.05,
+				}).toDestination();
+				player.start(0, 0, 0.2);
+				return [
+					atTime(0.05, () => {
+						player.playbackRate = 0.5;
+					}),
+					atTime(0.15, () => {
+						player.playbackRate = 1;
+					}),
+				];
+			}, 0.65);
+			const repeatedActiveRms = computeSliceRms(repeatedBuff, 0.16, 0.2);
+			const repeatedFadeRms = computeSliceRms(repeatedBuff, 0.21, 0.24);
+			const repeatedTailRms = computeSliceRms(repeatedBuff, 0.3, 0.6);
+			expect(repeatedActiveRms).to.be.above(0.05);
+			expect(repeatedFadeRms).to.be.above(0.01);
+			expect(repeatedFadeRms).to.be.below(repeatedActiveRms * 0.8);
+			expect(repeatedTailRms).to.be.below(1e-4);
+
+			// Changing playbackRate after an implicit stop (during fadeOut tail) does not cancel fadeOut or rewrite past state
+			let stateAfterChange: string = "";
+			let stateBeforeChangeAfterStop: string = "";
+			const postStopBuff = await Offline((ctx) => {
+				const sineBuffer = makeSine(ctx.sampleRate);
+				const player = new Player({
+					url: sineBuffer,
+					fadeOut: 0.05,
+				}).toDestination();
+				player.start(0, 0, 0.02);
+				return atTime(0.03, () => {
+					player.playbackRate = 0.5;
+					stateAfterChange = player.state;
+					stateBeforeChangeAfterStop = (
+						player as unknown as {
+							_state: { getValueAtTime: (t: number) => string };
+						}
+					)._state.getValueAtTime(0.025);
+				});
+			}, 0.12);
+			expect(stateAfterChange).to.equal("stopped");
+			expect(stateBeforeChangeAfterStop).to.equal("stopped");
+			expect(computeSliceRms(postStopBuff, 0.06, 0.1)).to.be.below(1e-4);
+		});
 	});
 
 	context("Get/Set", () => {
@@ -1059,6 +1164,37 @@ describe("Player", () => {
 					});
 				};
 			}, 3);
+		});
+
+		it("tracks progress accurately before reaching loopEnd when offset < loopStart", async () => {
+			let observedBefore = -1;
+			let observedAfter = -1;
+			await Offline((ctx) => {
+				const sine = new Float32Array(ctx.sampleRate);
+				for (let i = 0; i < sine.length; i++) {
+					sine[i] =
+						Math.sin((2 * Math.PI * 440 * i) / ctx.sampleRate) *
+						0.5;
+				}
+				const sineBuffer = ToneAudioBuffer.fromArray(sine);
+				const player = new Player({
+					url: sineBuffer,
+					loop: true,
+					loopStart: 0.6,
+					loopEnd: 0.8,
+				}).toDestination();
+				player.start(0, 0.1);
+				return [
+					atTime(0.02, () => {
+						observedBefore = player.progress;
+					}),
+					atTime(0.72, () => {
+						observedAfter = player.progress;
+					}),
+				];
+			}, 0.8);
+			expect(observedBefore).to.be.closeTo(0.12, 0.015);
+			expect(observedAfter).to.be.closeTo(0.62, 0.015);
 		});
 	});
 });

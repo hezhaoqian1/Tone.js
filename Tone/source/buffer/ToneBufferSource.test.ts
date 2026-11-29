@@ -160,6 +160,19 @@ describe("ToneBufferSource", () => {
 			);
 		});
 
+		it("does not cancel scheduled stop when setting loop = false after start", async () => {
+			const buff = await Offline(() => {
+				const source = new ToneBufferSource(onesBuffer).toDestination();
+				source.loop = true;
+				source.start(0).stop(0.1);
+				source.loop = false;
+			}, 0.25);
+			expect(buff.getRmsAtTime(0.02)).to.be.above(0.05);
+			expect(buff.getRmsAtTime(0.08)).to.be.above(0.05);
+			expect(buff.getRmsAtTime(0.12)).to.be.below(1e-4);
+			expect(buff.getRmsAtTime(0.2)).to.be.below(1e-4);
+		});
+
 		it("loops the audio for the specific duration", async () => {
 			const playDur = buffer.duration * 1.5;
 			const buff = await Offline(() => {
