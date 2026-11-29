@@ -1,7 +1,8 @@
 import { ToneAudioBuffer } from "../core/context/ToneAudioBuffer.js";
-import { Positive, Time } from "../core/type/Units.js";
+import { Positive, Seconds, Time } from "../core/type/Units.js";
 import { assert } from "../core/util/Debug.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
+import { GTE } from "../core/util/Math.js";
 import { Source, SourceOptions } from "../source/Source.js";
 import { ToneBufferSource } from "./buffer/ToneBufferSource.js";
 
@@ -46,6 +47,14 @@ export class Noise extends Source<NoiseOptions> {
 	 * All currently active buffer sources (including ones awaiting a scheduled stop).
 	 */
 	private _activeSources: Set<ToneBufferSource> = new Set();
+
+	/**
+	 * Scheduled start and stop times for active buffer sources.
+	 */
+	private _sourceTimes: WeakMap<
+		ToneBufferSource,
+		{ start: Seconds; stop?: Seconds }
+	> = new WeakMap();
 
 	/**
 	 * private reference to the type
@@ -110,8 +119,52 @@ export class Noise extends Source<NoiseOptions> {
 			// if it's playing, stop and restart it
 			if (this.state === "started") {
 				const now = this.now();
-				this._stop(now);
+				const nextStop = !this._synced
+					? this._state.getNextState("stopped", now)
+					: undefined;
+				const pendingStopTime =
+					nextStop && nextStop.time > now ? nextStop.time : undefined;
+				const currentSourceTimes = this._source
+					? this._sourceTimes.get(this._source)
+					: undefined;
+				const futureSource =
+					pendingStopTime !== undefined &&
+					currentSourceTimes &&
+					GTE(currentSourceTimes.start, pendingStopTime)
+						? this._source
+						: null;
+				Array.from(this._activeSources).forEach((source) => {
+					const times = this._sourceTimes.get(source);
+					const isLaterSegment =
+						pendingStopTime !== undefined &&
+						times !== undefined &&
+						GTE(times.start, pendingStopTime);
+					const scheduledStop = times?.stop;
+					if (
+						!source.disposed &&
+						!isLaterSegment &&
+						(scheduledStop === undefined || scheduledStop > now)
+					) {
+						source.onended = () => {
+							this._activeSources.delete(source);
+							if (this._source === source) {
+								this._source = null;
+							}
+						};
+						if (times) {
+							times.stop = now;
+						}
+						source.stop(now);
+					}
+				});
+				this._source = null;
 				this._start(now);
+				if (pendingStopTime !== undefined) {
+					this._stop(pendingStopTime);
+				}
+				if (futureSource && !this._source) {
+					this._source = futureSource;
+				}
 			}
 		}
 	}
@@ -135,6 +188,7 @@ export class Noise extends Source<NoiseOptions> {
 	 */
 	protected _start(time?: Time): void {
 		const buffer = _noiseBuffers[this._type];
+		const computedTime = this.toSeconds(time);
 		const source = new ToneBufferSource({
 			url: buffer,
 			context: this.context,
@@ -151,11 +205,9 @@ export class Noise extends Source<NoiseOptions> {
 			this.onstop(this);
 		};
 		this._activeSources.add(source);
+		this._sourceTimes.set(source, { start: computedTime });
 		this._source = source;
-		source.start(
-			this.toSeconds(time),
-			Math.random() * (buffer.duration - 0.001)
-		);
+		source.start(computedTime, Math.random() * (buffer.duration - 0.001));
 	}
 
 	/**
@@ -163,7 +215,12 @@ export class Noise extends Source<NoiseOptions> {
 	 */
 	protected _stop(time?: Time): void {
 		if (this._source) {
-			this._source.stop(this.toSeconds(time));
+			const computedTime = this.toSeconds(time);
+			const times = this._sourceTimes.get(this._source);
+			if (times) {
+				times.stop = computedTime;
+			}
+			this._source.stop(computedTime);
 			this._source = null;
 		}
 	}

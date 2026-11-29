@@ -3,6 +3,7 @@ import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
+import { atTime, Offline } from "../../test/helper/Offline.js";
 import { OutputAudio } from "../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../test/helper/SourceTests.js";
 import { Context } from "../core/context/Context.js";
@@ -126,6 +127,214 @@ describe("Noise", () => {
 				noise.start();
 				noise.type = "brown";
 			});
+		});
+
+		it("stops the previous source and preserves a pending scheduled stop when switching type", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(
+				() => {
+					const noise = new Noise({
+						onstop: onstopSpy,
+						type: "white",
+					}).toDestination();
+					noise.start(0).stop(0.1);
+					const activeSources = (
+						noise as unknown as { _activeSources: Set<unknown> }
+					)._activeSources;
+					return [
+						atTime(0.05, () => {
+							noise.type = "pink";
+						}),
+						atTime(0.06, () => {
+							expect(activeSources.size).to.equal(1);
+							expect(onstopSpy.callCount).to.equal(0);
+						}),
+						atTime(0.07, () => {
+							noise.type = "brown";
+						}),
+						atTime(0.085, () => {
+							expect(activeSources.size).to.equal(1);
+							expect(onstopSpy.callCount).to.equal(0);
+						}),
+						atTime(0.2, () => {
+							expect(noise.state).to.equal("stopped");
+							expect(activeSources.size).to.equal(0);
+						}),
+					];
+				},
+				0.25,
+				1,
+				44100
+			);
+			let maxActiveSample = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxActiveSample = Math.max(
+						maxActiveSample,
+						Math.abs(sample)
+					);
+				},
+				0.01,
+				0.09
+			);
+			expect(maxActiveSample).to.be.greaterThan(0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.12,
+				0.24
+			);
+			expect(onstopSpy.callCount).to.equal(1);
+		});
+
+		it("does not extend a fading-out source or fire spurious onstop during rapid type switches", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(
+				() => {
+					const noise = new Noise({
+						fadeOut: 0.04,
+						onstop: onstopSpy,
+						type: "white",
+					}).toDestination();
+					noise.start(0).stop(0.1);
+					const activeSources = (
+						noise as unknown as { _activeSources: Set<unknown> }
+					)._activeSources;
+					return [
+						atTime(0.03, () => {
+							noise.type = "pink";
+						}),
+						atTime(0.05, () => {
+							noise.type = "brown";
+						}),
+						atTime(0.08, () => {
+							expect(activeSources.size).to.equal(2);
+							expect(onstopSpy.callCount).to.equal(0);
+						}),
+						atTime(0.18, () => {
+							expect(noise.state).to.equal("stopped");
+							expect(activeSources.size).to.equal(0);
+						}),
+					];
+				},
+				0.25,
+				1,
+				44100
+			);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.16,
+				0.24
+			);
+			expect(onstopSpy.callCount).to.equal(1);
+		});
+
+		it("preserves future scheduled segments when switching type during an active segment", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(
+				() => {
+					const noise = new Noise({
+						onstop: onstopSpy,
+						type: "white",
+					}).toDestination();
+					noise.start(0).stop(0.1).start(0.15).stop(0.2);
+					const activeSources = (
+						noise as unknown as { _activeSources: Set<unknown> }
+					)._activeSources;
+					return [
+						atTime(0.05, () => {
+							noise.type = "pink";
+						}),
+						atTime(0.12, () => {
+							expect(noise.state).to.equal("stopped");
+							expect(onstopSpy.callCount).to.equal(1);
+						}),
+						atTime(0.23, () => {
+							expect(noise.state).to.equal("stopped");
+							expect(activeSources.size).to.equal(0);
+						}),
+					];
+				},
+				0.25,
+				1,
+				44100
+			);
+			let maxSecondSegment = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxSecondSegment = Math.max(
+						maxSecondSegment,
+						Math.abs(sample)
+					);
+				},
+				0.16,
+				0.19
+			);
+			expect(maxSecondSegment).to.be.greaterThan(0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.11,
+				0.14
+			);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.21,
+				0.24
+			);
+			expect(onstopSpy.callCount).to.equal(2);
+
+			const openFutureOnstop = sinon.spy();
+			const openFutureBuffer = await Offline(
+				() => {
+					const noise = new Noise({
+						onstop: openFutureOnstop,
+						type: "white",
+					}).toDestination();
+					noise.start(0).stop(0.1).start(0.15);
+					const activeSources = (
+						noise as unknown as { _activeSources: Set<unknown> }
+					)._activeSources;
+					return [
+						atTime(0.05, () => {
+							noise.type = "pink";
+						}),
+						atTime(0.18, () => {
+							noise.stop(0.2);
+						}),
+						atTime(0.23, () => {
+							expect(noise.state).to.equal("stopped");
+							expect(activeSources.size).to.equal(0);
+						}),
+					];
+				},
+				0.25,
+				1,
+				44100
+			);
+			let maxOpenFuture = 0;
+			openFutureBuffer.forEachBetween(
+				(sample) => {
+					maxOpenFuture = Math.max(maxOpenFuture, Math.abs(sample));
+				},
+				0.16,
+				0.19
+			);
+			expect(maxOpenFuture).to.be.greaterThan(0.01);
+			openFutureBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.21,
+				0.24
+			);
+			expect(openFutureOnstop.callCount).to.equal(2);
 		});
 	});
 
