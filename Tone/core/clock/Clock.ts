@@ -466,50 +466,49 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 			collectStateEvents();
 
 			let tickStart = startTime;
+			let minExclusiveTime: Seconds | null = null;
 			while (!this.disposed && tickStart < endTime) {
-				this._tickSource.forEachTickBetween(
-					tickStart,
-					endTime,
-					(time, ticks) => {
-						emitStateEventsUpTo(time);
-						this._activeRangeCursor = Math.max(
-							this._activeRangeCursor,
-							time
-						);
-						if (
-							this.disposed ||
-							this._getExactStateAtTime(time) !== "started"
-						) {
-							return;
-						}
-						this.callback(time, ticks);
-					}
-				);
-
-				let restartedFromStateEvent = false;
-				while (!this.disposed) {
-					syncStateEvents();
-					if (nextStateEvent >= stateEvents.length) {
-						break;
-					}
-					const event = stateEvents[nextStateEvent];
-					nextStateEvent++;
-					this._recordActiveRangeEventIfTracking(event);
-					this._activeRangeCursor = Math.max(
-						this._activeRangeCursor,
-						event.time
-					);
-					const versionBeforeEmit = this._stateVersion;
-					this._emitStateEvent(event);
-					if (this._stateVersion !== versionBeforeEmit) {
-						tickStart = Math.max(tickStart, event.time);
-						restartedFromStateEvent = true;
-						break;
-					}
-				}
-				if (!restartedFromStateEvent) {
+				emitStateEventsUpTo(tickStart);
+				if (this.disposed) {
 					break;
 				}
+				syncStateEvents();
+
+				const nextBoundary =
+					nextStateEvent < stateEvents.length
+						? Math.min(stateEvents[nextStateEvent].time, endTime)
+						: endTime;
+
+				if (nextBoundary > tickStart) {
+					const mutatedAt =
+						this._tickSource.forEachTickUntilStateChange(
+							tickStart,
+							nextBoundary,
+							(time, ticks) => {
+								this._activeRangeCursor = Math.max(
+									this._activeRangeCursor,
+									time
+								);
+								if (
+									this.disposed ||
+									this._getExactStateAtTime(time) !==
+										"started"
+								) {
+									return;
+								}
+								this.callback(time, ticks);
+							},
+							minExclusiveTime
+						);
+					if (mutatedAt !== null) {
+						tickStart = mutatedAt;
+						minExclusiveTime = mutatedAt;
+						continue;
+					}
+				}
+
+				tickStart = nextBoundary;
+				minExclusiveTime = null;
 			}
 		} finally {
 			this._activeRangeEnd = null;

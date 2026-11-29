@@ -756,6 +756,87 @@ describe("Clock", () => {
 			expect(stopFlushEvents[0][1]).to.be.closeTo(0, 1e-6);
 			expect(stopFlushTicks).to.deep.equal([]);
 		});
+
+		it("partitions _processRange on state boundaries when a pause listener reschedules stop and start", async () => {
+			const ticksFired: Array<[number, number | undefined]> = [];
+			const stateEvents: Array<[string, number]> = [];
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					ticksFired.push([time, ticks]);
+				}, 10);
+				clock.on("start", (time) => stateEvents.push(["start", time]));
+				clock.on("pause", (time) => {
+					stateEvents.push(["pause", time]);
+					clock.stop(0.2);
+					clock.start(0.2);
+				});
+				clock.on("stop", (time) => stateEvents.push(["stop", time]));
+				clock.start(0).pause(0.15).start(0.35);
+				return atTime(0.38, holdClock(clock, noOp));
+			}, 0.39);
+			expect(stateEvents.map(([name]) => name)).to.deep.equal([
+				"start",
+				"pause",
+				"stop",
+				"start",
+			]);
+			expect(stateEvents[0][1]).to.be.closeTo(0, 1e-6);
+			expect(stateEvents[1][1]).to.be.closeTo(0.15, 1e-6);
+			expect(stateEvents[2][1]).to.be.closeTo(0.2, 1e-6);
+			expect(stateEvents[3][1]).to.be.closeTo(0.2, 1e-6);
+			expect(ticksFired).to.have.lengthOf(4);
+			expect(ticksFired[0][0]).to.be.closeTo(0, 1e-6);
+			expect(ticksFired[0][1]).to.equal(0);
+			expect(ticksFired[1][0]).to.be.closeTo(0.1, 1e-6);
+			expect(ticksFired[1][1]).to.equal(1);
+			expect(ticksFired[2][0]).to.be.closeTo(0.2, 1e-6);
+			expect(ticksFired[2][1]).to.equal(0);
+			expect(ticksFired[3][0]).to.be.closeTo(0.3, 1e-6);
+			expect(ticksFired[3][1]).to.equal(1);
+		});
+
+		it("delivers tick 0 after crossing a sub-epsilon pause and restart scheduled inside a tick callback", async () => {
+			const events: Array<[string, number]> = [];
+			const ticksFired: Array<[number, number | undefined]> = [];
+			await Offline(() => {
+				let rescheduled = false;
+				const clock = new Clock((time, ticks) => {
+					events.push(["tick " + ticks, time]);
+					ticksFired.push([time, ticks]);
+					if (!rescheduled && ticks === 0) {
+						rescheduled = true;
+						clock.pause(5e-7);
+						clock.start(8e-7);
+					}
+				}, 10);
+				clock.on("start", (time) => events.push(["start", time]));
+				clock.on("pause", (time) => events.push(["pause", time]));
+				clock.on("stop", (time) => events.push(["stop", time]));
+				clock.start(0);
+				return atTime(0.15, holdClock(clock, noOp));
+			}, 0.18);
+			expect(events.map(([name]) => name)).to.deep.equal([
+				"start",
+				"tick 0",
+				"pause",
+				"start",
+				"tick 0",
+				"tick 1",
+			]);
+			expect(events[0][1]).to.be.closeTo(0, 1e-9);
+			expect(events[1][1]).to.be.closeTo(0, 1e-9);
+			expect(events[2][1]).to.be.closeTo(5e-7, 1e-9);
+			expect(events[3][1]).to.be.closeTo(8e-7, 1e-9);
+			expect(events[4][1]).to.be.closeTo(8e-7, 1e-9);
+			expect(events[5][1]).to.be.closeTo(0.1 + 8e-7, 1e-9);
+			expect(ticksFired).to.have.lengthOf(3);
+			expect(ticksFired[0][0]).to.be.closeTo(0, 1e-9);
+			expect(ticksFired[0][1]).to.equal(0);
+			expect(ticksFired[1][0]).to.be.closeTo(8e-7, 1e-9);
+			expect(ticksFired[1][1]).to.equal(0);
+			expect(ticksFired[2][0]).to.be.closeTo(0.1 + 8e-7, 1e-9);
+			expect(ticksFired[2][1]).to.equal(1);
+		});
 	});
 
 	context("Events", () => {
