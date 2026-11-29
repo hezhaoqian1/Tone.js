@@ -148,29 +148,26 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 			units: "normalRange",
 		});
 		this.amplitude = this._amplitudeGain.gain;
+		this._stoppedValue = this._oscillator.getInitialValue();
 		this._stoppedSignal = new Signal({
 			context: this.context,
 			units: "audioRange",
-			value: 0,
+			value: this._stoppedValue,
 		});
 		this._zeros = new Zero({ context: this.context });
 		this._a2g = new AudioToGain({ context: this.context });
+		this._units = options.units;
 		this._scaler = this.output = new Scale({
 			context: this.context,
-			max: options.max,
-			min: options.min,
+			max: this._fromType(options.max),
+			min: this._fromType(options.min),
 		});
-
-		this.units = options.units;
-		this.min = options.min;
-		this.max = options.max;
 
 		// connect it up
 		this._oscillator.chain(this._amplitudeGain, this._a2g, this._scaler);
 		this._zeros.connect(this._a2g);
 		this._stoppedSignal.connect(this._a2g);
 		readOnly(this, ["amplitude", "frequency"]);
-		this.phase = options.phase;
 	}
 
 	static getDefaults(): LFOOptions {
@@ -190,6 +187,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	 */
 	start(time?: Time): this {
 		time = this.toSeconds(time);
+		this._stoppedSignal.cancelScheduledValues(time);
 		this._stoppedSignal.setValueAtTime(0, time);
 		this._oscillator.start(time);
 		return this;
@@ -325,8 +323,10 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	 */
 	connect(node: InputNode, outputNum?: number, inputNum?: number): this {
 		if (node instanceof Param || node instanceof Signal) {
-			this.convert = node.convert;
-			this.units = node.units;
+			if (this.convert !== node.convert || this._units !== node.units) {
+				this.convert = node.convert;
+				this.units = node.units;
+			}
 		}
 		connectSignal(this, node, outputNum, inputNum);
 		return this;

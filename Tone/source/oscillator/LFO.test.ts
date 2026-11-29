@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
@@ -330,6 +331,196 @@ describe("LFO", () => {
 				lfo.dispose();
 				expect(syncedSignals.length).to.equal(0);
 			});
+		});
+
+		it("does not re-inject stopped phase DC offset when started immediately with non-zero lookAhead", async () => {
+			const stoppedBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+					type: "triangle",
+				}).toDestination();
+			}, 0.25);
+			stoppedBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.01,
+				0.08
+			);
+
+			const constructorBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+					type: "triangle",
+				}).toDestination();
+				lfo.start(lfo.immediate());
+			}, 0.35);
+			let constructorMin = Infinity;
+			let constructorMax = -Infinity;
+			constructorBuffer.forEachBetween(
+				(sample) => {
+					constructorMin = Math.min(constructorMin, sample);
+					constructorMax = Math.max(constructorMax, sample);
+				},
+				0.12,
+				0.35
+			);
+			expect(constructorMin).to.be.gte(-0.05);
+			expect(constructorMax).to.be.lte(1.05);
+			expect(constructorMin).to.be.lt(0.05);
+			expect(constructorMax).to.be.gt(0.95);
+
+			const setterBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					type: "triangle",
+				}).toDestination();
+				lfo.phase = 90;
+				lfo.start(lfo.immediate());
+			}, 0.35);
+			let setterMin = Infinity;
+			let setterMax = -Infinity;
+			setterBuffer.forEachBetween(
+				(sample) => {
+					setterMin = Math.min(setterMin, sample);
+					setterMax = Math.max(setterMax, sample);
+				},
+				0.12,
+				0.35
+			);
+			expect(setterMin).to.be.gte(-0.05);
+			expect(setterMax).to.be.lte(1.05);
+			expect(setterMin).to.be.lt(0.05);
+			expect(setterMax).to.be.gt(0.95);
+		});
+
+		it("applies constructor units and range immediately before lookAhead", async () => {
+			const buffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 20,
+					max: 5,
+					min: -20,
+					units: "decibels",
+				}).toDestination();
+				lfo.start(lfo.immediate());
+			}, 0.25);
+			let min = Infinity;
+			let max = -Infinity;
+			buffer.forEachBetween(
+				(sample) => {
+					min = Math.min(min, sample);
+					max = Math.max(max, sample);
+				},
+				0.01,
+				0.08
+			);
+			expect(min).to.be.gt(0.05);
+			expect(min).to.be.lt(0.15);
+			expect(max).to.be.gt(1.5);
+			expect(max).to.be.lt(2.0);
+		});
+
+		it("does not reschedule min/max in connect() when units and convert already match", async () => {
+			let minSetCalls = 0;
+			let maxSetCalls = 0;
+			let mismatchConvert = true;
+			let mismatchMinSetCalls = 0;
+			let mismatchMaxSetCalls = 0;
+			const buffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 20,
+					max: 5,
+					min: -20,
+					units: "decibels",
+				});
+				const signal = new Signal({
+					units: "decibels",
+					value: 0,
+				}).toDestination();
+				try {
+					const minSpy = sinon.spy(LFO.prototype, "min", [
+						"get",
+						"set",
+					]);
+					const maxSpy = sinon.spy(LFO.prototype, "max", [
+						"get",
+						"set",
+					]);
+					lfo.connect(signal);
+					minSetCalls = minSpy.set.callCount;
+					maxSetCalls = maxSpy.set.callCount;
+				} finally {
+					sinon.restore();
+				}
+				lfo.start(lfo.immediate());
+
+				const mismatchLfo = new LFO({
+					frequency: 20,
+					max: 5,
+					min: -20,
+					units: "decibels",
+				});
+				const rawSignal = new Signal({
+					convert: false,
+					units: "decibels",
+					value: 0,
+				});
+				try {
+					const mismatchMinSpy = sinon.spy(LFO.prototype, "min", [
+						"get",
+						"set",
+					]);
+					const mismatchMaxSpy = sinon.spy(LFO.prototype, "max", [
+						"get",
+						"set",
+					]);
+					mismatchLfo.connect(rawSignal);
+					mismatchConvert = mismatchLfo.convert;
+					mismatchMinSetCalls = mismatchMinSpy.set.callCount;
+					mismatchMaxSetCalls = mismatchMaxSpy.set.callCount;
+				} finally {
+					sinon.restore();
+					mismatchLfo.dispose();
+					rawSignal.dispose();
+				}
+			}, 0.25);
+			expect(minSetCalls).to.equal(0);
+			expect(maxSetCalls).to.equal(0);
+			expect(mismatchConvert).to.equal(false);
+			expect(mismatchMinSetCalls).to.equal(1);
+			expect(mismatchMaxSetCalls).to.equal(1);
+			let min = Infinity;
+			let max = -Infinity;
+			buffer.forEachBetween(
+				(sample) => {
+					min = Math.min(min, sample);
+					max = Math.max(max, sample);
+				},
+				0.01,
+				0.08
+			);
+			expect(min).to.be.gt(0.05);
+			expect(min).to.be.lt(0.15);
+			expect(max).to.be.gt(1.5);
+			expect(max).to.be.lt(2.0);
 		});
 	});
 });
