@@ -224,6 +224,55 @@ describe("TimeClass", () => {
 			});
 		});
 
+		it("preserves TransportTimeClass position for object expressions at 0 BPM", () => {
+			return Offline((context) => {
+				context.transport.ticks = 384;
+				context.transport.bpm.value = 0;
+				expect(
+					new TransportTimeClass(context, "+4n").toTicks()
+				).to.equal(576);
+				const relativeQuarter: Record<string, number> = { "+4n": 1 };
+				expect(
+					new TransportTimeClass(context, relativeQuarter).toTicks()
+				).to.equal(576);
+				const relativeCombined: Record<string, number> = {
+					"+4n": 1,
+					"8n": 1,
+				};
+				expect(
+					new TransportTimeClass(context, relativeCombined).toTicks()
+				).to.equal(672);
+				expect(
+					new TransportTimeClass(context, {
+						"4n": 2,
+						"8n": 1,
+					}).toTicks()
+				).to.equal(480);
+				expect(new TimeClass(context, { "4n": 1 }).toTicks()).to.equal(
+					192
+				);
+				expect(new TimeClass(context, "+4n").toTicks()).to.equal(192);
+			}, 0.05);
+		});
+
+		it("preserves TimeClass subclass for relative expressions at 0 BPM", () => {
+			class HalfPPQTimeClass extends TimeClass {
+				protected _getPPQ(): number {
+					return super._getPPQ() / 2;
+				}
+			}
+			return Offline((context) => {
+				context.transport.bpm.value = 0;
+				expect(new HalfPPQTimeClass(context, "+4n").toTicks()).to.equal(
+					96
+				);
+				const relativeQuarter: Record<string, number> = { "+4n": 1 };
+				expect(
+					new HalfPPQTimeClass(context, relativeQuarter).toTicks()
+				).to.equal(96);
+			}, 0.05);
+		});
+
 		it("converts wrapped TimeClass values using the target context BPM and PPQ", () => {
 			const ctx1 = new OfflineContext(1, 0.1, 44100);
 			const ctx2 = new OfflineContext(1, 0.1, 44100);

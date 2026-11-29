@@ -174,8 +174,10 @@ export class TimeClass<
 			)) {
 				if (isDefined(quantity)) {
 					total +=
-						new TimeClass(this.context, typeName).toTicks() *
-						quantity;
+						new (this.constructor as typeof TimeClass)(
+							this.context,
+							typeName
+						).toTicks() * quantity;
 				}
 			}
 			return total;
@@ -240,7 +242,11 @@ export class TimeClass<
 				const nowSeconds = this._now();
 				const baseTicks = isFinite(nowSeconds) ? 0 : nowSeconds;
 				return (
-					baseTicks + new TimeClass(this.context, args[0]).toTicks()
+					baseTicks +
+					new (this.constructor as typeof TimeClass)(
+						this.context,
+						args[0]
+					).toTicks()
 				);
 			}
 			default: {
