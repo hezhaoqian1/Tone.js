@@ -164,6 +164,12 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 				// silently dropped, and so the next _loop() pass doesn't
 				// replay them using the post-restart state.
 				this._processRange(this._lastUpdate, computedTime);
+				if (
+					this.disposed ||
+					this._state.getValueAtTime(computedTime) === "started"
+				) {
+					return this;
+				}
 			}
 			this._state.setStateAtTime("started", computedTime);
 			const stateEvent =
@@ -203,6 +209,9 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 			// events scheduled so far, so they aren't replayed against events
 			// scheduled for the next run between stop() and start().
 			this._processRange(this._lastUpdate, computedTime);
+			if (this.disposed) {
+				return this;
+			}
 		}
 		this._state.cancel(computedTime);
 		this._state.setStateAtTime("stopped", computedTime);

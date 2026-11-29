@@ -585,6 +585,177 @@ describe("Clock", () => {
 			expect(events[6][1]).to.be.closeTo(0.05, 1e-6);
 			expect(events[7][1]).to.be.closeTo(0.06, 1e-6);
 		});
+
+		it("does not emit a phantom start when flushing pending transitions inside start() already started the clock", async () => {
+			const ticksFired: Array<[number, number | undefined]> = [];
+			const stateEvents: Array<[string, number]> = [];
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					ticksFired.push([time, ticks]);
+				}, 10);
+				clock.on("start", (time) => stateEvents.push(["start", time]));
+				clock.on("stop", (time) => {
+					stateEvents.push(["stop", time]);
+					clock.start(0.18);
+				});
+				clock.start(0).stop(0.15);
+				return atTime(
+					0.25,
+					holdClock(clock, () => {
+						clock.start(0.2);
+					})
+				);
+			}, 0.35);
+			expect(stateEvents.map(([name]) => name)).to.deep.equal([
+				"start",
+				"stop",
+				"start",
+			]);
+			expect(stateEvents[0][1]).to.be.closeTo(0, 1e-6);
+			expect(stateEvents[1][1]).to.be.closeTo(0.15, 1e-6);
+			expect(stateEvents[2][1]).to.be.closeTo(0.18, 1e-6);
+			expect(ticksFired).to.have.lengthOf(4);
+			expect(ticksFired[0][0]).to.be.closeTo(0, 1e-6);
+			expect(ticksFired[0][1]).to.equal(0);
+			expect(ticksFired[1][0]).to.be.closeTo(0.1, 1e-6);
+			expect(ticksFired[1][1]).to.equal(1);
+			expect(ticksFired[2][0]).to.be.closeTo(0.18, 1e-6);
+			expect(ticksFired[2][1]).to.equal(0);
+			expect(ticksFired[3][0]).to.be.closeTo(0.28, 1e-6);
+			expect(ticksFired[3][1]).to.equal(1);
+		});
+
+		type DisposedClockInternals = {
+			_state: { length: number };
+			_tickSource: {
+				_state: { length: number };
+				_tickOffset: { length: number };
+			};
+			_boundLoop: () => void;
+		};
+
+		const spyPostDisposeEmit = (
+			clock: Clock,
+			emittedAfterDispose: string[]
+		) => {
+			const originalEmit = clock.emit.bind(clock);
+			clock.emit = (event, ...args) => {
+				if (clock.disposed) {
+					emittedAfterDispose.push(String(event));
+				}
+				return originalEmit(event, ...args);
+			};
+		};
+
+		const assertDisposedClean = (clock: Clock) => {
+			const internals = clock as unknown as DisposedClockInternals;
+			expect(clock.disposed).to.equal(true);
+			expect(clock.state).to.equal("stopped");
+			expect(clock.getStateAtTime(0.2)).to.equal("stopped");
+			expect(clock.getTicksAtTime(0.3)).to.equal(0);
+			expect(internals._state.length).to.equal(0);
+			expect(internals._tickSource._state.length).to.equal(0);
+			expect(internals._tickSource._tickOffset.length).to.equal(0);
+		};
+
+		it("does not throw or mutate state when a listener disposes the clock during pending-range flush in start()", async () => {
+			const startFlushEvents: Array<[string, number]> = [];
+			const startFlushTicks: Array<[number, number | undefined]> = [];
+			const startEmittedAfterDispose: string[] = [];
+			let startDisposedClock!: Clock;
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					startFlushTicks.push([time, ticks]);
+				}, 10);
+				startDisposedClock = clock;
+				spyPostDisposeEmit(clock, startEmittedAfterDispose);
+				clock.on("start", (time) =>
+					startFlushEvents.push(["start", time])
+				);
+				clock.on("stop", (time) => {
+					startFlushEvents.push(["stop", time]);
+					clock.dispose();
+				});
+				clock.start(0).stop(0.15);
+				let startResult: Clock | undefined;
+				const releaseClock = holdClock(clock, () => {
+					expect(() => {
+						startResult = clock.start(0.2, 5);
+					}).to.not.throw();
+					expect(startResult).to.equal(clock);
+				});
+				return atTime(0.25, (time) => {
+					releaseClock(time);
+					// holdClock's finally block unconditionally re-attaches _boundLoop
+					if (clock.disposed) {
+						clock.context.off(
+							"tick",
+							(clock as unknown as DisposedClockInternals)
+								._boundLoop
+						);
+					}
+				});
+			}, 0.35);
+			assertDisposedClean(startDisposedClock);
+			expect(startEmittedAfterDispose).to.deep.equal([]);
+			expect(startFlushEvents.map(([name]) => name)).to.deep.equal([
+				"start",
+				"stop",
+			]);
+			expect(startFlushEvents[0][1]).to.be.closeTo(0, 1e-6);
+			expect(startFlushEvents[1][1]).to.be.closeTo(0.15, 1e-6);
+			expect(startFlushTicks).to.have.lengthOf(2);
+			expect(startFlushTicks[0][0]).to.be.closeTo(0, 1e-6);
+			expect(startFlushTicks[0][1]).to.equal(0);
+			expect(startFlushTicks[1][0]).to.be.closeTo(0.1, 1e-6);
+			expect(startFlushTicks[1][1]).to.equal(1);
+		});
+
+		it("does not throw or mutate state when a listener disposes the clock during pending-range flush in stop()", async () => {
+			const stopFlushEvents: Array<[string, number]> = [];
+			const stopFlushTicks: Array<[number, number | undefined]> = [];
+			const stopEmittedAfterDispose: string[] = [];
+			let stopDisposedClock!: Clock;
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					stopFlushTicks.push([time, ticks]);
+				}, 10);
+				stopDisposedClock = clock;
+				spyPostDisposeEmit(clock, stopEmittedAfterDispose);
+				clock.on("start", (time) => {
+					stopFlushEvents.push(["start", time]);
+					clock.dispose();
+				});
+				clock.on("stop", (time) =>
+					stopFlushEvents.push(["stop", time])
+				);
+				clock.start(0);
+				let stopResult: Clock | undefined;
+				const releaseClock = holdClock(clock, () => {
+					expect(() => {
+						stopResult = clock.stop(0.2);
+					}).to.not.throw();
+					expect(stopResult).to.equal(clock);
+				});
+				return atTime(0.25, (time) => {
+					releaseClock(time);
+					if (clock.disposed) {
+						clock.context.off(
+							"tick",
+							(clock as unknown as DisposedClockInternals)
+								._boundLoop
+						);
+					}
+				});
+			}, 0.35);
+			assertDisposedClean(stopDisposedClock);
+			expect(stopEmittedAfterDispose).to.deep.equal([]);
+			expect(stopFlushEvents.map(([name]) => name)).to.deep.equal([
+				"start",
+			]);
+			expect(stopFlushEvents[0][1]).to.be.closeTo(0, 1e-6);
+			expect(stopFlushTicks).to.deep.equal([]);
+		});
 	});
 
 	context("Events", () => {
