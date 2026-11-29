@@ -15,7 +15,7 @@ export class GainToAudio extends SignalOperator<ToneAudioNodeOptions> {
 	 */
 	private _norm = new WaveShaper({
 		context: this.context,
-		mapping: (x) => Math.abs(x) * 2 - 1,
+		mapping: [-1, -1, 1],
 	});
 
 	/**

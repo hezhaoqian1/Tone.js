@@ -66,6 +66,21 @@ describe("CrossFade", () => {
 				0.01
 			);
 		});
+
+		it("does not bleed input b when fade is 0", () => {
+			return ConstantOutput(
+				() => {
+					const crossFade = new CrossFade(0);
+					const drySignal = new Signal(0);
+					const wetSignal = new Signal(1);
+					drySignal.connect(crossFade.a);
+					wetSignal.connect(crossFade.b);
+					crossFade.toDestination();
+				},
+				0,
+				1e-6
+			);
+		});
 	});
 
 	it("passes input a before the context's lookAhead has passed", async () => {

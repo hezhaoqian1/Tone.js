@@ -34,5 +34,61 @@ describe("GainToAudio", () => {
 				g2a.toDestination();
 			}, -1);
 		});
+
+		it("outputs exact values across [0, 1]", async () => {
+			await ConstantOutput(
+				() => {
+					const sig = new Zero();
+					const g2a = new GainToAudio();
+					sig.connect(g2a);
+					g2a.toDestination();
+				},
+				-1,
+				1e-6
+			);
+			await ConstantOutput(
+				() => {
+					const sig = new Signal(0.25);
+					const g2a = new GainToAudio();
+					sig.connect(g2a);
+					g2a.toDestination();
+				},
+				-0.5,
+				1e-6
+			);
+			await ConstantOutput(
+				() => {
+					const sig = new Signal(0.75);
+					const g2a = new GainToAudio();
+					sig.connect(g2a);
+					g2a.toDestination();
+				},
+				0.5,
+				1e-6
+			);
+		});
+
+		it("clamps negative inputs to -1", async () => {
+			await ConstantOutput(
+				() => {
+					const sig = new Signal(-0.5);
+					const g2a = new GainToAudio();
+					sig.connect(g2a);
+					g2a.toDestination();
+				},
+				-1,
+				1e-6
+			);
+			await ConstantOutput(
+				() => {
+					const sig = new Signal(-1);
+					const g2a = new GainToAudio();
+					sig.connect(g2a);
+					g2a.toDestination();
+				},
+				-1,
+				1e-6
+			);
+		});
 	});
 });
