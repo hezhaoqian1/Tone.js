@@ -38,6 +38,12 @@ export class TickParam<
 	private _version = 0;
 
 	/**
+	 * True once any event has been stored with a timestamp strictly earlier
+	 * than its immediate predecessor (e.g. reverse sub-EPSILON insertion).
+	 */
+	private _hasTimeInversion = false;
+
+	/**
 	 * Revision counter incremented on any schedule mutation.
 	 */
 	get version(): number {
@@ -128,6 +134,9 @@ export class TickParam<
 
 	cancelScheduledValues(time: Time): this {
 		super.cancelScheduledValues(time);
+		if (this._events.length === 0) {
+			this._hasTimeInversion = false;
+		}
 		this._version++;
 		return this;
 	}
@@ -185,6 +194,9 @@ export class TickParam<
 			if (prev === null) {
 				event.ticks = Math.max(event.time, 0) * this._initialValue;
 			} else {
+				if (event.time < prev.time) {
+					this._hasTimeInversion = true;
+				}
 				const dt = Math.max(event.time - prev.time, 0);
 				if (event.type === "linearRampToValueAtTime") {
 					event.ticks =
@@ -290,6 +302,86 @@ export class TickParam<
 		} else {
 			return tick / this._initialValue;
 		}
+	}
+
+	/**
+	 * Returns the earliest time at or after `originTime` when frequency is
+	 * positive or begins ramping strictly positive, or `Infinity` if it stays 0.
+	 * @internal
+	 */
+	getResumeTimeAt(originTime: Seconds): Seconds {
+		const computedTime = Math.max(originTime, 0);
+		const isPositiveRamp = (ev: TickAutomationEvent | null): boolean =>
+			ev !== null &&
+			(ev.type === "linearRampToValueAtTime" ||
+				ev.type === "exponentialRampToValueAtTime") &&
+			ev.value > 0;
+
+		let current: TickAutomationEvent | null = null;
+		let next: TickAutomationEvent | null = null;
+		let futureEvents: TickAutomationEvent[];
+
+		if (this._hasTimeInversion) {
+			const allEvents: TickAutomationEvent[] = [];
+			let lastAtOrBefore = -1;
+			this._events.forEach((ev) => {
+				if (ev.time <= computedTime) {
+					lastAtOrBefore = allEvents.length;
+				}
+				allEvents.push(ev);
+			});
+			current = lastAtOrBefore >= 0 ? allEvents[lastAtOrBefore] : null;
+			next =
+				lastAtOrBefore + 1 < allEvents.length
+					? allEvents[lastAtOrBefore + 1]
+					: null;
+			futureEvents = allEvents.slice(lastAtOrBefore + 1);
+		} else {
+			next = this._events.getAfter(computedTime);
+			current = this._events.get(computedTime);
+			while (current && current.time > computedTime) {
+				next = current;
+				current = this._events.previousEvent(current);
+			}
+			futureEvents = [];
+		}
+
+		const currentValue = current ? current.value : this._initialValue;
+		if (currentValue > 0 || (current !== null && isPositiveRamp(next))) {
+			return computedTime;
+		}
+		if (next === null) {
+			return Infinity;
+		}
+
+		if (!this._hasTimeInversion) {
+			let seenNext = false;
+			this._events.forEachFrom(next.time, (ev) => {
+				if (ev === next) {
+					seenNext = true;
+				}
+				if (seenNext) {
+					futureEvents.push(ev);
+				}
+			});
+		}
+		for (let i = 0; i < futureEvents.length; ) {
+			let j = i;
+			while (
+				j + 1 < futureEvents.length &&
+				futureEvents[j + 1].time <= futureEvents[j].time
+			) {
+				j++;
+			}
+			const lastInGroup = futureEvents[j];
+			const afterGroup =
+				j + 1 < futureEvents.length ? futureEvents[j + 1] : null;
+			if (lastInGroup.value > 0 || isPositiveRamp(afterGroup)) {
+				return lastInGroup.time;
+			}
+			i = j + 1;
+		}
+		return Infinity;
 	}
 
 	/**

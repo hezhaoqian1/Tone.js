@@ -1,7 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests, testAudioContext } from "../../../test/helper/Basic.js";
-// import { atTime, Offline } from "../../../test/helper/Offline";
+import { Offline } from "../../../test/helper/Offline.js";
 import { TickParam } from "./TickParam.js";
 
 describe("TickParam", () => {
@@ -211,6 +211,232 @@ describe("TickParam", () => {
 			expect(param.getDurationOfTicks(0, 2)).to.equal(0);
 			expect(param.getDurationOfTicks(192, 2)).to.be.closeTo(1.5, 1e-6);
 			param.dispose();
+		});
+
+		it("defers tick 0 to exact plateau exit even when start falls within sub-epsilon before resumption", async () => {
+			const plateau = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			plateau.setValueAtTime(120, 0);
+			plateau.setValueAtTime(0, 1);
+			plateau.setValueAtTime(120, 3);
+			expect(plateau.getResumeTimeAt(3 - 5e-7)).to.equal(3);
+			expect(plateau.getResumeTimeAt(1 - 5e-7)).to.equal(1 - 5e-7);
+			plateau.dispose();
+
+			const firedSubEpsilon: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(120, 3);
+				transport.schedule((time) => {
+					firedSubEpsilon.push(time);
+				}, 0);
+				transport.start(3 - 5e-7);
+			}, 3.5);
+			expect(firedSubEpsilon).to.have.lengthOf(1);
+			expect(firedSubEpsilon[0]).to.equal(3);
+		});
+
+		it("computes exact zero-BPM plateau exit times via getResumeTimeAt", () => {
+			const plateau = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			plateau.setValueAtTime(120, 0);
+			plateau.setValueAtTime(0, 1);
+			plateau.setValueAtTime(120, 3);
+			expect(plateau.getResumeTimeAt(-0.5)).to.equal(0);
+			expect(plateau.getResumeTimeAt(0)).to.equal(0);
+			expect(plateau.getResumeTimeAt(1)).to.be.closeTo(3, 1e-6);
+			expect(plateau.getResumeTimeAt(1.5)).to.be.closeTo(3, 1e-6);
+			expect(plateau.getResumeTimeAt(3)).to.be.closeTo(3, 1e-6);
+			plateau.dispose();
+
+			const startAtZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			startAtZero.setValueAtTime(0, 0);
+			startAtZero.setValueAtTime(120, 0.2);
+			expect(startAtZero.getResumeTimeAt(-0.5)).to.be.closeTo(0.2, 1e-6);
+			expect(startAtZero.getResumeTimeAt(0)).to.be.closeTo(0.2, 1e-6);
+			expect(startAtZero.getResumeTimeAt(0.1)).to.be.closeTo(0.2, 1e-6);
+			startAtZero.dispose();
+
+			const staysZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			staysZero.setValueAtTime(120, 0);
+			staysZero.setValueAtTime(0, 1);
+			staysZero.setValueAtTime(120, 3);
+			staysZero.setValueAtTime(0, 3);
+			expect(staysZero.getResumeTimeAt(1.5)).to.equal(Infinity);
+			expect(staysZero.getResumeTimeAt(3 - 5e-7)).to.equal(Infinity);
+			expect(staysZero.getResumeTimeAt(3)).to.equal(Infinity);
+			staysZero.dispose();
+
+			const reverseSubEpsilonZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			reverseSubEpsilonZero.setValueAtTime(120, 0);
+			reverseSubEpsilonZero.setValueAtTime(0, 1);
+			reverseSubEpsilonZero.setValueAtTime(120, 3);
+			reverseSubEpsilonZero.setValueAtTime(0, 3 - 5e-7);
+			reverseSubEpsilonZero.setValueAtTime(0, 3 + 2e-7);
+			reverseSubEpsilonZero.setValueAtTime(0, 5);
+			expect(reverseSubEpsilonZero.getResumeTimeAt(1.5)).to.equal(
+				Infinity
+			);
+			expect(reverseSubEpsilonZero.getResumeTimeAt(3 - 8e-7)).to.equal(
+				Infinity
+			);
+			expect(reverseSubEpsilonZero.getResumeTimeAt(3 - 5e-7)).to.equal(
+				Infinity
+			);
+			expect(reverseSubEpsilonZero.getResumeTimeAt(3 - 2e-7)).to.equal(
+				Infinity
+			);
+			expect(reverseSubEpsilonZero.getResumeTimeAt(3 + 6e-7)).to.equal(
+				Infinity
+			);
+			reverseSubEpsilonZero.dispose();
+
+			const reverseSubEpsilonResume = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			reverseSubEpsilonResume.setValueAtTime(120, 0);
+			reverseSubEpsilonResume.setValueAtTime(0, 1);
+			reverseSubEpsilonResume.setValueAtTime(120, 3);
+			reverseSubEpsilonResume.setValueAtTime(0, 3 - 5e-7);
+			reverseSubEpsilonResume.setValueAtTime(120, 3 + 2e-7);
+			expect(reverseSubEpsilonResume.getResumeTimeAt(1.5)).to.equal(
+				3 + 2e-7
+			);
+			expect(reverseSubEpsilonResume.getResumeTimeAt(3 - 5e-7)).to.equal(
+				3 + 2e-7
+			);
+			expect(reverseSubEpsilonResume.getResumeTimeAt(3 - 2e-7)).to.equal(
+				3 + 2e-7
+			);
+			reverseSubEpsilonResume.dispose();
+
+			const reverseSubEpsilonPositive = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			reverseSubEpsilonPositive.setValueAtTime(0, 0);
+			reverseSubEpsilonPositive.setValueAtTime(0, 1);
+			reverseSubEpsilonPositive.setValueAtTime(0, 3);
+			reverseSubEpsilonPositive.setValueAtTime(120, 3 - 6e-7);
+			reverseSubEpsilonPositive.setValueAtTime(0, 5);
+			reverseSubEpsilonPositive.setValueAtTime(0, 6);
+			expect(
+				reverseSubEpsilonPositive.getResumeTimeAt(3 + 5e-7)
+			).to.equal(3 + 5e-7);
+			reverseSubEpsilonPositive.dispose();
+
+			const clearedRampFromZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 1,
+				param: testAudioContext.createDelay().delayTime,
+				units: "hertz",
+				value: 0,
+			});
+			clearedRampFromZero.cancelScheduledValues(0);
+			clearedRampFromZero.linearRampToValueAtTime(1, 2);
+			expect(clearedRampFromZero.getResumeTimeAt(0.5)).to.equal(2);
+			clearedRampFromZero.dispose();
+
+			const delayedRamp = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			delayedRamp.setValueAtTime(120, 0);
+			delayedRamp.setValueAtTime(0, 1);
+			delayedRamp.setValueAtTime(0, 2);
+			delayedRamp.linearRampToValueAtTime(120, 4);
+			expect(delayedRamp.getResumeTimeAt(1.5)).to.be.closeTo(2, 1e-6);
+			expect(delayedRamp.getResumeTimeAt(2 - 5e-7)).to.equal(2);
+			expect(delayedRamp.getResumeTimeAt(2)).to.be.closeTo(2, 1e-6);
+			delayedRamp.dispose();
+
+			const zeroRampThenPositive = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			zeroRampThenPositive.setValueAtTime(120, 0);
+			zeroRampThenPositive.setValueAtTime(0, 1);
+			zeroRampThenPositive.linearRampToValueAtTime(0, 2);
+			zeroRampThenPositive.linearRampToValueAtTime(120, 4);
+			expect(zeroRampThenPositive.getResumeTimeAt(1.5)).to.equal(2);
+			expect(zeroRampThenPositive.getResumeTimeAt(2 - 5e-7)).to.equal(2);
+			expect(zeroRampThenPositive.getResumeTimeAt(2)).to.equal(2);
+			zeroRampThenPositive.dispose();
+
+			const immediateRamp = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			immediateRamp.linearRampToValueAtTime(120, 2);
+			expect(immediateRamp.getResumeTimeAt(0)).to.equal(0);
+			immediateRamp.dispose();
+
+			const targetFromZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			targetFromZero.setTargetAtTime(120, 2, 0.5);
+			expect(targetFromZero.getResumeTimeAt(0.5)).to.be.closeTo(2, 1e-6);
+			targetFromZero.dispose();
+
+			const expFromZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			expFromZero.exponentialRampTo(120, 1, 2);
+			expect(expFromZero.getResumeTimeAt(0.5)).to.be.closeTo(2, 1e-6);
+			expFromZero.dispose();
 		});
 	});
 });

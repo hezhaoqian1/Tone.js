@@ -13,6 +13,7 @@ import {
 } from "../util/StateTimeline.js";
 import { Timeline, TimelineEvent } from "../util/Timeline.js";
 import { isDefined } from "../util/TypeCheck.js";
+import { TickParam } from "./TickParam.js";
 import { TickSignal } from "./TickSignal.js";
 
 interface TickSourceOptions extends ToneWithContextOptions {
@@ -511,6 +512,21 @@ export class TickSource<
 	}
 
 	/**
+	 * Find the earliest time at or after `originTime` when `this.frequency` is
+	 * positive or begins ramping strictly positive, or `Infinity` if it stays 0.
+	 */
+	private _getFrequencyResumeTimeAt(originTime: Seconds): Seconds {
+		if (this.frequency.input instanceof TickParam) {
+			return this.frequency.input.getResumeTimeAt(originTime);
+		}
+		return this.frequency.getValueAtTime(originTime) > 0
+			? originTime
+			: this.frequency.getTimeOfTick(
+					this.frequency.getTicksAtTime(originTime)
+				);
+	}
+
+	/**
 	 * Invoke the callback event at all scheduled ticks between the
 	 * start time and the end time
 	 * @param  startTime  The beginning of the search range
@@ -537,11 +553,9 @@ export class TickSource<
 
 			for (const { originTime, segStart, segEnd, stopTime } of segments) {
 				const origin = this.frequency.getTicksAtTime(originTime);
-				const freqAtOrigin = this.frequency.getValueAtTime(originTime);
-				if (
-					freqAtOrigin === 0 &&
-					this.frequency.getTicksAtTime(segEnd) <= origin
-				) {
+				const firstTickTime =
+					this._getFrequencyResumeTimeAt(originTime);
+				if (!isFinite(firstTickTime) || firstTickTime >= segEnd) {
 					continue;
 				}
 				let t = Math.max(
@@ -552,8 +566,8 @@ export class TickSource<
 				);
 				while (true) {
 					const time =
-						t === 0 && freqAtOrigin > 0
-							? originTime
+						t === 0
+							? firstTickTime
 							: this.frequency.getTimeOfTick(origin + t);
 					t++;
 					if (
