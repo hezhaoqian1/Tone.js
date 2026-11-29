@@ -1,7 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests, testAudioContext } from "../../../test/helper/Basic.js";
-import { Offline } from "../../../test/helper/Offline.js";
+import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { TickParam } from "./TickParam.js";
 
 describe("TickParam", () => {
@@ -437,6 +437,178 @@ describe("TickParam", () => {
 			expFromZero.exponentialRampTo(120, 1, 2);
 			expect(expFromZero.getResumeTimeAt(0.5)).to.be.closeTo(2, 1e-6);
 			expFromZero.dispose();
+		});
+
+		it("returns the earliest time for a tick held across a zero-BPM plateau", () => {
+			const param = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			param.setValueAtTime(120, 0);
+			param.setValueAtTime(0, 1);
+			param.setValueAtTime(120, 3);
+
+			expect(param.getTimeOfTick(384)).to.be.closeTo(1, 1e-6);
+			expect(param.getDurationOfTicks(192, 0.5)).to.be.closeTo(0.5, 1e-6);
+			expect(param.getDurationOfTicks(192, 2)).to.be.closeTo(1.5, 1e-6);
+			param.dispose();
+
+			const reverseSubEpsilon = new TickParam({
+				context: testAudioContext,
+				param: testAudioContext.createOscillator().frequency,
+				units: "hertz",
+				value: 1,
+			});
+			reverseSubEpsilon.setValueAtTime(1, 0);
+			reverseSubEpsilon.setValueAtTime(0, 1.0000005);
+			reverseSubEpsilon.setValueAtTime(2, 1.0);
+
+			const tickTime = reverseSubEpsilon.getTimeOfTick(1.0000005);
+			expect(tickTime).to.equal(1.0);
+			expect(tickTime).to.be.at.most(
+				reverseSubEpsilon.getTimeOfTick(1.0000005 + 1e-8)
+			);
+			reverseSubEpsilon.dispose();
+
+			const startAtZero = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 0,
+			});
+			startAtZero.setValueAtTime(0, 0);
+			startAtZero.setValueAtTime(120, 0.2);
+			expect(startAtZero.getTimeOfTick(0)).to.equal(0);
+			startAtZero.dispose();
+
+			const multiSegment = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			multiSegment.setValueAtTime(120, 0);
+			multiSegment.linearRampToValueAtTime(0, 1);
+			multiSegment.setValueAtTime(0, 2);
+			multiSegment.linearRampToValueAtTime(0, 3);
+			multiSegment.setValueAtTime(120, 4);
+			expect(multiSegment.getTimeOfTick(192)).to.be.closeTo(1, 1e-6);
+			expect(multiSegment.getTimeOfTick(384)).to.be.closeTo(4.5, 1e-6);
+			multiSegment.dispose();
+
+			const reverseSubEpsilonResume = new TickParam({
+				context: testAudioContext,
+				param: testAudioContext.createOscillator().frequency,
+				units: "hertz",
+				value: 1,
+			});
+			reverseSubEpsilonResume.setValueAtTime(1, 0);
+			reverseSubEpsilonResume.setValueAtTime(0, 1.0);
+			reverseSubEpsilonResume.setValueAtTime(0, 3.0000005);
+			reverseSubEpsilonResume.setValueAtTime(2, 3.0);
+			expect(reverseSubEpsilonResume.getTimeOfTick(1.0)).to.equal(1.0);
+			reverseSubEpsilonResume.dispose();
+		});
+
+		it("fires transport events scheduled at the start of a zero-BPM plateau without delay", async () => {
+			const fired: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(120, 3);
+				transport.schedule((time) => {
+					fired.push(time);
+				}, "2n");
+				transport.start(0);
+			}, 3.5);
+			expect(fired).to.have.lengthOf(1);
+			expect(fired[0]).to.be.closeTo(1, 1e-3);
+		});
+
+		it("fires tick 0 when transport starts during a zero-BPM plateau or from zero BPM at t=0", async () => {
+			const firedMidPlateau: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(120, 3);
+				transport.schedule((time) => {
+					firedMidPlateau.push(time);
+				}, 0);
+				transport.start(1.5);
+			}, 3.5);
+			expect(firedMidPlateau).to.have.lengthOf(1);
+			expect(firedMidPlateau[0]).to.be.closeTo(3, 1e-3);
+
+			const firedAtPlateauStart: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(120, 3);
+				transport.schedule((time) => {
+					firedAtPlateauStart.push(time);
+				}, 0);
+				transport.start(1);
+			}, 3.5);
+			expect(firedAtPlateauStart).to.have.lengthOf(1);
+			expect(firedAtPlateauStart[0]).to.be.closeTo(3, 1e-3);
+
+			const firedFromZeroAtT0: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(0, 0);
+				transport.bpm.setValueAtTime(120, 0.2);
+				transport.schedule((time) => {
+					firedFromZeroAtT0.push(time);
+				}, 0);
+				transport.start(0);
+			}, 0.5);
+			expect(firedFromZeroAtT0).to.have.lengthOf(1);
+			expect(firedFromZeroAtT0[0]).to.be.closeTo(0.2, 1e-3);
+
+			const firedAtRampStart: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(0, 2);
+				transport.bpm.linearRampToValueAtTime(120, 4);
+				transport.schedule((time) => {
+					firedAtRampStart.push(time);
+				}, 0);
+				transport.start(1.5);
+			}, 2.5);
+			expect(firedAtRampStart).to.have.lengthOf(1);
+			expect(firedAtRampStart[0]).to.be.closeTo(2, 1e-3);
+
+			const firedAfterSeek: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.bpm.setValueAtTime(120, 3);
+				transport.schedule((time) => {
+					firedAfterSeek.push(time);
+				}, "4n");
+				transport.start(1.5);
+				return atTime(2, () => {
+					transport.ticks = 192;
+				});
+			}, 3.5);
+			expect(firedAfterSeek).to.have.lengthOf(1);
+			expect(firedAfterSeek[0]).to.be.closeTo(3, 1e-3);
+
+			const firedNever: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 1);
+				transport.schedule((time) => {
+					firedNever.push(time);
+				}, 0);
+				transport.start(1.5);
+			}, 2.5);
+			expect(firedNever).to.have.lengthOf(0);
 		});
 	});
 });

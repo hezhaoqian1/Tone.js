@@ -274,7 +274,15 @@ export class TickParam<
 			before = this._events.previousEvent(before);
 		}
 		if (before?.ticks === tick) {
-			return before.time;
+			let earliestTime = before.time;
+			let prev = this._events.previousEvent(before);
+			while (prev && prev.ticks === tick) {
+				if (prev.time < earliestTime) {
+					earliestTime = prev.time;
+				}
+				prev = this._events.previousEvent(prev);
+			}
+			return earliestTime;
 		} else if (
 			before &&
 			after &&
