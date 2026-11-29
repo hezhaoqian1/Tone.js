@@ -2,6 +2,7 @@
 import "../context/Destination.js";
 
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { warns } from "../../../test/helper/Basic.js";
 import {
@@ -10,9 +11,11 @@ import {
 	Offline,
 	whenBetween,
 } from "../../../test/helper/Offline.js";
+import { Tremolo } from "../../effect/Tremolo.js";
 import { Synth } from "../../instrument/Synth.js";
 import { Signal } from "../../signal/Signal.js";
 import { SyncedSignal } from "../../signal/SyncedSignal.js";
+import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { OfflineContext } from "../context/OfflineContext.js";
 import { Time } from "../type/Time.js";
 import { TransportTime, TransportTimeClass } from "../type/TransportTime.js";
@@ -1741,6 +1744,153 @@ describe("Transport", () => {
 			isolatedFreq.dispose();
 			isolatedTime.dispose();
 			await isolatedContext.close();
+		});
+
+		it("disconnects transport.bpm from synced signal nodes on unsyncSignal and Oscillator/Tremolo dispose without affecting other synced signals", async () => {
+			const buffer = await Offline((context) => {
+				const { transport } = context;
+				transport.bpm.value = 120;
+				const bpmNative = (
+					transport.bpm as unknown as {
+						output: { output: { output: AudioNode } };
+					}
+				).output.output.output;
+				try {
+					const connectSpy = sinon.spy(bpmNative, "connect");
+					const disconnectSpy = sinon.spy(bpmNative, "disconnect");
+
+					const sigA = new Signal(440, "frequency");
+					const sigB = new Signal(0.5, "time");
+					const repeatedSig = new Signal(330, "frequency");
+					const osc = new Oscillator(440);
+					const tremolo = new Tremolo(4, 0.5);
+
+					transport.syncSignal(sigA);
+					transport.syncSignal(sigB);
+					transport.syncSignal(repeatedSig);
+					transport.syncSignal(repeatedSig);
+					osc.syncFrequency();
+					tremolo.sync();
+
+					expect(connectSpy.callCount).to.equal(8);
+					const connectedTargets = connectSpy
+						.getCalls()
+						.map((call) => (call.args as unknown[])[0]);
+
+					transport.unsyncSignal(sigA);
+					transport.unsyncSignal(sigB);
+					transport.unsyncSignal(repeatedSig);
+					osc.dispose();
+					tremolo.dispose();
+					expect(repeatedSig.value).to.be.closeTo(330, 0.01);
+					sigA.dispose();
+					sigB.dispose();
+					repeatedSig.dispose();
+
+					expect(disconnectSpy.callCount).to.equal(
+						connectSpy.callCount
+					);
+					const disconnectedTargets = disconnectSpy
+						.getCalls()
+						.map((call) => (call.args as unknown[])[0]);
+					expect(disconnectedTargets).to.have.members(
+						connectedTargets
+					);
+
+					// Verify transport.dispose() also disconnects synced nodes from bpm
+					// and unsyncSignal works alongside a direct override connection on bpm
+					const extraTransport = new TransportInstance({ context });
+					const extraBpmNative = (
+						extraTransport.bpm as unknown as {
+							output: { output: { output: AudioNode } };
+						}
+					).output.output.output;
+					const extraConnectSpy = sinon.spy(
+						extraBpmNative,
+						"connect"
+					);
+					const extraDisconnectSpy = sinon.spy(
+						extraBpmNative,
+						"disconnect"
+					);
+					const directTarget = new Signal({ context, value: 7 });
+					(extraTransport.bpm as unknown as Signal).connect(
+						directTarget
+					);
+					expect(directTarget.overridden).to.equal(true);
+					const extraFreqSig = new Signal({
+						context,
+						units: "frequency",
+						value: 220,
+					});
+					const extraTimeSig = new Signal({
+						context,
+						units: "time",
+						value: 0.25,
+					});
+					const extraDropSig = new Signal({
+						context,
+						units: "frequency",
+						value: 110,
+					});
+					extraTransport.syncSignal(extraFreqSig);
+					extraTransport.syncSignal(extraTimeSig);
+					extraTransport.syncSignal(extraDropSig);
+					expect(extraConnectSpy.callCount).to.equal(4);
+					const extraSyncedTargets = extraConnectSpy
+						.getCalls()
+						.slice(1)
+						.map((call) => (call.args as unknown[])[0]);
+					extraTransport.unsyncSignal(extraDropSig);
+					expect(directTarget.overridden).to.equal(true);
+					extraTransport.dispose();
+					const extraDisconnectedTargets = extraDisconnectSpy
+						.getCalls()
+						.map((call) => (call.args as unknown[])[0])
+						.filter((target) => target !== undefined);
+					expect(extraDisconnectedTargets).to.have.members(
+						extraSyncedTargets
+					);
+					expect(directTarget.overridden).to.equal(false);
+					expect(directTarget.value).to.be.closeTo(7, 0.01);
+					extraFreqSig.dispose();
+					extraTimeSig.dispose();
+					extraDropSig.dispose();
+					directTarget.dispose();
+
+					// Verify unsyncing one signal leaves another synced signal tracking bpm
+					const keepSig = new Signal(5).toDestination();
+					const dropSig = new Signal(10);
+					transport.syncSignal(keepSig);
+					transport.syncSignal(dropSig);
+					const dropTarget = (
+						connectSpy.lastCall.args as unknown[]
+					)[0];
+					transport.unsyncSignal(dropSig);
+					expect(disconnectSpy.callCount).to.equal(9);
+					expect(
+						(disconnectSpy.lastCall.args as unknown[])[0]
+					).to.equal(dropTarget);
+					dropSig.dispose();
+					transport.bpm.value = 240;
+				} finally {
+					sinon.restore();
+				}
+			}, 0.1);
+			expect(buffer.value()).to.be.closeTo(10, 0.01);
+
+			// Verify unsyncing a time-domain signal leaves another time-domain synced signal tracking bpm
+			const timeBuffer = await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const keepTimeSig = new Signal("4n", "time").toDestination();
+				const dropTimeSig = new Signal("8n", "time");
+				transport.syncSignal(keepTimeSig);
+				transport.syncSignal(dropTimeSig);
+				transport.unsyncSignal(dropTimeSig);
+				dropTimeSig.dispose();
+				transport.bpm.value = 240;
+			}, 0.01);
+			expect(timeBuffer.value()).to.be.closeTo(0.25, 0.01);
 		});
 	});
 });

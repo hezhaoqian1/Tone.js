@@ -939,6 +939,22 @@ export class TransportInstance
 	}
 
 	/**
+	 * Disconnect the tempo signal from the entry node of a synced signal chain.
+	 */
+	private _disconnectSyncedSignal(syncedSignal: SyncedSignalEvent): void {
+		if (syncedSignal.nodes.length > 0 && !this._clock.frequency.disposed) {
+			const firstNode = syncedSignal.nodes[0];
+			if (!firstNode.disposed) {
+				try {
+					this._clock.frequency.disconnect(firstNode);
+				} catch {
+					// ignore if already disconnected
+				}
+			}
+		}
+	}
+
+	/**
 	 * Unsyncs a previously synced signal from the transport's control.
 	 * @see {@link syncSignal}.
 	 */
@@ -946,6 +962,7 @@ export class TransportInstance
 		for (let i = this._syncedSignals.length - 1; i >= 0; i--) {
 			const syncedSignal = this._syncedSignals[i];
 			if (syncedSignal.signal === signal) {
+				this._disconnectSyncedSignal(syncedSignal);
 				syncedSignal.nodes.forEach((node) => node.dispose());
 				syncedSignal.signal.value = syncedSignal.initial;
 				this._syncedSignals.splice(i, 1);
@@ -972,6 +989,7 @@ export class TransportInstance
 		const syncedSignals = this._syncedSignals;
 		this._syncedSignals = [];
 		for (const syncedSignal of syncedSignals) {
+			this._disconnectSyncedSignal(syncedSignal);
 			for (const node of syncedSignal.nodes) {
 				if (!node.disposed) {
 					node.dispose();
