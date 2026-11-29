@@ -269,6 +269,74 @@ describe("GrainPlayer", () => {
 			expect(activeBeforeDispose).to.be.greaterThan(0);
 			expect(activeAfterDispose).to.equal(0);
 		});
+
+		it("preserves buffer position when grainSize expands mid-playback", async () => {
+			const output = await Offline((context) => {
+				const sampleRate = context.sampleRate;
+				const rampData = new Float32Array(sampleRate);
+				for (let i = 0; i < rampData.length; i++) {
+					rampData[i] = i / sampleRate;
+				}
+				const player = new GrainPlayer({
+					url: ToneAudioBuffer.fromArray(rampData),
+					grainSize: 0.1,
+					overlap: 0.02,
+				}).toDestination();
+				player.start(0, 0.2);
+				return atTime(0.25, () => {
+					player.grainSize = 0.4;
+				});
+			}, 0.7);
+			expect(output.getValueAtTime(0.55) as number).to.be.closeTo(
+				0.75,
+				0.04
+			);
+		});
+
+		it("preserves buffer position without backward jump or double overlap when grainSize shrinks mid-playback", async () => {
+			const output = await Offline((context) => {
+				const sampleRate = context.sampleRate;
+				const rampData = new Float32Array(sampleRate);
+				for (let i = 0; i < rampData.length; i++) {
+					rampData[i] = i / sampleRate;
+				}
+				const player = new GrainPlayer({
+					url: ToneAudioBuffer.fromArray(rampData),
+					grainSize: 0.2,
+					overlap: 0.02,
+				}).toDestination();
+				player.start(0, 0.4);
+				return atTime(0.25, () => {
+					player.grainSize = 0.1;
+				});
+			}, 0.6);
+			expect(output.getValueAtTime(0.45) as number).to.be.closeTo(
+				0.85,
+				0.04
+			);
+			expect(output.max()).to.be.at.most(1.02);
+		});
+
+		it("preserves start offset when grainSize changes before scheduled start time", async () => {
+			const output = await Offline((context) => {
+				const sampleRate = context.sampleRate;
+				const rampData = new Float32Array(sampleRate);
+				for (let i = 0; i < rampData.length; i++) {
+					rampData[i] = i / sampleRate;
+				}
+				const player = new GrainPlayer({
+					url: ToneAudioBuffer.fromArray(rampData),
+					grainSize: 0.2,
+					overlap: 0,
+				}).toDestination();
+				player.start(0.1, 0.4);
+				player.grainSize = 0.05;
+			}, 0.2);
+			expect(output.getValueAtTime(0.11) as number).to.be.closeTo(
+				0.41,
+				0.03
+			);
+		});
 	});
 
 	context("Get/Set", () => {

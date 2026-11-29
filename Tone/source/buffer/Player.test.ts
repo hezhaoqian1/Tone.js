@@ -149,6 +149,35 @@ describe("Player", () => {
 				url: "./test/audio/sine.wav",
 			});
 		});
+
+		it("does not autostart or invoke onload if disposed before load completes", async () => {
+			let onloadInvoked = false;
+			const player = new Player({
+				autostart: true,
+				onload(): void {
+					onloadInvoked = true;
+				},
+				url: "./test/audio/short_sine.wav",
+			});
+			player.dispose();
+			await ToneAudioBuffer.loaded();
+			const activeSources = (
+				player as unknown as { _activeSources: Set<unknown> }
+			)._activeSources;
+			expect(activeSources.size).to.equal(0);
+			expect(onloadInvoked).to.equal(false);
+
+			const manualPlayer = new Player({ autostart: true });
+			const loadPromise = manualPlayer.load(
+				"./test/audio/short_sine.wav"
+			);
+			manualPlayer.dispose();
+			await loadPromise;
+			const manualSources = (
+				manualPlayer as unknown as { _activeSources: Set<unknown> }
+			)._activeSources;
+			expect(manualSources.size).to.equal(0);
+		});
 	});
 
 	context("Reverse", () => {
@@ -435,6 +464,70 @@ describe("Player", () => {
 			expect(stateAfterChange).to.equal("stopped");
 			expect(stateBeforeChangeAfterStop).to.equal("stopped");
 			expect(computeSliceRms(postStopBuff, 0.06, 0.1)).to.be.below(1e-4);
+		});
+
+		it("updates future-scheduled start duration and progress when playbackRate changes before start", async () => {
+			const makeSine = (sampleRate: number): ToneAudioBuffer => {
+				const sine = new Float32Array(sampleRate);
+				for (let i = 0; i < sine.length; i++) {
+					sine[i] =
+						Math.sin((2 * Math.PI * 440 * i) / sampleRate) * 0.5;
+				}
+				return ToneAudioBuffer.fromArray(sine);
+			};
+
+			// Slowdown before future start: start(0.1, 0, 0.2) + rate=0.5 at t=0 -> plays [0.1, 0.5]
+			let slowedProgress = -1;
+			const slowedBuff = await Offline((ctx) => {
+				const player = new Player(
+					makeSine(ctx.sampleRate)
+				).toDestination();
+				player.start(0.1, 0, 0.2);
+				player.playbackRate = 0.5;
+				return atTime(0.2, () => {
+					slowedProgress = player.progress;
+				});
+			}, 0.6);
+			expect(slowedProgress).to.be.closeTo(0.05, 0.01);
+			expect(slowedBuff.getRmsAtTime(0.35)).to.be.above(0.15);
+
+			// Speedup before future start: start(0.2, 0, 0.4) + rate=2 at t=0.05 -> plays [0.2, 0.4]
+			let spedUpProgress = -1;
+			const spedUpBuff = await Offline((ctx) => {
+				const player = new Player(
+					makeSine(ctx.sampleRate)
+				).toDestination();
+				player.start(0.2, 0, 0.4);
+				return [
+					atTime(0.05, () => {
+						player.playbackRate = 2;
+					}),
+					atTime(0.3, () => {
+						spedUpProgress = player.progress;
+					}),
+				];
+			}, 0.7);
+			expect(spedUpProgress).to.be.closeTo(0.2, 0.02);
+			expect(spedUpBuff.getRmsAtTime(0.5)).to.be.below(1e-4);
+		});
+
+		it("avoids gain pop and tail leak when playbackRate speeds up mid-fadeOut", async () => {
+			const buff = await Offline((ctx) => {
+				const ones = new Float32Array(ctx.sampleRate);
+				ones.fill(1);
+				const player = new Player({
+					url: ToneAudioBuffer.fromArray(ones),
+					fadeOut: 0.05,
+				}).toDestination();
+				player.start(0, 0, 0.2);
+				return atTime(0.18, () => {
+					player.playbackRate = 2;
+				});
+			}, 0.3);
+			expect(buff.getValueAtTime(0.185) as number).to.be.at.most(0.5);
+			expect(Math.abs(buff.getValueAtTime(0.21) as number)).to.be.below(
+				1e-4
+			);
 		});
 	});
 

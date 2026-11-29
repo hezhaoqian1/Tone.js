@@ -108,7 +108,10 @@ export class Player extends Source<PlayerOptions> {
 	private _implicitEnds = new WeakMap<
 		StateTimelineEvent,
 		{
+			startTime: Seconds;
+			startOffset: Seconds;
 			endOffset: Seconds;
+			fadeOut: Seconds;
 			source: ToneBufferSource;
 		}
 	>();
@@ -181,7 +184,13 @@ export class Player extends Source<PlayerOptions> {
 	 * @param url The url of the buffer to load. Filetype support depends on the browser.
 	 */
 	async load(url: string): Promise<this> {
+		if (this.disposed) {
+			return this;
+		}
 		await this._buffer.load(url);
+		if (this.disposed) {
+			return this;
+		}
 		this._onload();
 		return this;
 	}
@@ -251,8 +260,11 @@ export class Player extends Source<PlayerOptions> {
 	 * Internal callback when the buffer is loaded.
 	 */
 	private _onload(callback: () => void = noOp): void {
+		if (this.disposed) {
+			return;
+		}
 		callback();
-		if (this.autostart) {
+		if (this.autostart && !this.disposed) {
 			this.start();
 		}
 	}
@@ -357,7 +369,10 @@ export class Player extends Source<PlayerOptions> {
 			if (stopEvent) {
 				this._implicitEnds.set(stopEvent, {
 					endOffset: computedOffset + bufferDuration,
+					fadeOut: this.toSeconds(this.fadeOut),
 					source,
+					startOffset: computedOffset,
+					startTime,
 				});
 			}
 		}
@@ -544,36 +559,130 @@ export class Player extends Source<PlayerOptions> {
 	set playbackRate(rate) {
 		this._playbackRate = rate;
 		const now = this.now();
-		this._progressTracker.setValueAtTime(rate, now);
 
-		// cancel the stop event since it's at a different time now
-		const stopEvent = this._state.getNextState("stopped", now);
-		if (
-			this._state.getValueAtTime(now) === "started" &&
-			stopEvent?.implicitEnd &&
-			stopEvent.time > now
-		) {
-			const implicitInfo = this._implicitEnds.get(stopEvent);
-			this._state.cancel(stopEvent.time);
-			const progress = this._getRawProgressAtTime(now);
-			const targetEnd = implicitInfo?.endOffset ?? this._buffer.duration;
-			const remainingTime = Math.max(targetEnd - progress, 0);
-			const newStopTime = now + remainingTime / rate;
-			// reschedule the implicit stop event
-			this._state.setStateAtTime("stopped", newStopTime, {
-				implicitEnd: true,
+		if (this._synced) {
+			this._progressTracker.setValueAtTime(rate, now);
+			this._activeSources.forEach((source) => {
+				source.playbackRate.setValueAtTime(rate, now);
 			});
-			const newStopEvent = this._state.get(newStopTime);
-			if (implicitInfo && newStopEvent) {
-				this._implicitEnds.set(newStopEvent, implicitInfo);
+			return;
+		}
+
+		// Determine exact playback state at `now` (rewinding past any EPSILON lookahead)
+		let eventAtNow = this._state.get(now);
+		while (eventAtNow && eventAtNow.time > now) {
+			eventAtNow = this._state.previousEvent(eventAtNow);
+		}
+		const isStartedNow = eventAtNow?.state === "started";
+		const progressAtNow = isStartedNow
+			? this._getRawProgressAtTime(now)
+			: 0;
+
+		// Collect all strictly-future state transitions
+		const futureEvents: Array<
+			StateTimelineEvent & {
+				duration?: Seconds;
+				offset?: Seconds;
+				implicitEnd?: boolean;
 			}
-			const source = implicitInfo?.source;
-			if (source && this._activeSources.has(source)) {
-				source.cancelStop();
-				source.stop(
-					Math.max(newStopTime - this.toSeconds(source.fadeOut), now)
-				);
+		> = [];
+		this._state.forEachFrom(now, (event) => {
+			if (event.time > now) {
+				futureEvents.push(event);
 			}
+		});
+
+		const firstImplicitIndex = futureEvents.findIndex(
+			(event) => event.state === "stopped" && Boolean(event.implicitEnd)
+		);
+
+		let rebuiltFuture = futureEvents;
+		if (firstImplicitIndex !== -1) {
+			// Remove the tail from the first implicit stop onward and re-add in order
+			for (
+				let i = futureEvents.length - 1;
+				i >= firstImplicitIndex;
+				i--
+			) {
+				this._state.remove(futureEvents[i]);
+			}
+
+			rebuiltFuture = futureEvents.slice(0, firstImplicitIndex);
+			for (let i = firstImplicitIndex; i < futureEvents.length; i++) {
+				const event = futureEvents[i];
+				if (event.state === "stopped" && event.implicitEnd) {
+					const implicitInfo = this._implicitEnds.get(event);
+					let newStopTime: Seconds;
+					if (implicitInfo && implicitInfo.startTime > now) {
+						const remaining = Math.max(
+							implicitInfo.endOffset - implicitInfo.startOffset,
+							0
+						);
+						newStopTime = implicitInfo.startTime + remaining / rate;
+					} else {
+						const targetEnd =
+							implicitInfo?.endOffset ?? this._buffer.duration;
+						const remaining = Math.max(
+							targetEnd - progressAtNow,
+							0
+						);
+						newStopTime = now + remaining / rate;
+					}
+
+					const nextEvent = futureEvents[i + 1];
+					if (nextEvent && newStopTime > nextEvent.time) {
+						newStopTime = nextEvent.time;
+					}
+
+					const newStopEvent: StateTimelineEvent & {
+						duration?: Seconds;
+						offset?: Seconds;
+						implicitEnd?: boolean;
+					} = {
+						implicitEnd: true,
+						state: "stopped",
+						time: newStopTime,
+					};
+					this._state.add(newStopEvent);
+					rebuiltFuture.push(newStopEvent);
+
+					if (implicitInfo) {
+						this._implicitEnds.set(newStopEvent, implicitInfo);
+						const source = implicitInfo.source;
+						if (this._activeSources.has(source)) {
+							const baseFadeOut = implicitInfo.fadeOut;
+							if (implicitInfo.startTime > now) {
+								source.fadeOut = baseFadeOut;
+								source.stop(
+									Math.max(
+										newStopTime - baseFadeOut,
+										implicitInfo.startTime
+									)
+								);
+							} else if (newStopTime - baseFadeOut < now) {
+								source.fadeOut = Math.max(newStopTime - now, 0);
+								source.stop(now);
+							} else {
+								source.fadeOut = baseFadeOut;
+								source.stop(newStopTime - baseFadeOut);
+							}
+						}
+					}
+				} else {
+					this._state.add(event);
+					rebuiltFuture.push(event);
+				}
+			}
+		}
+
+		// Update _progressTracker at `now` and across any future start/stop transitions
+		this._progressTracker.cancelScheduledValues(now);
+		this._progressTracker.setValueAtTime(isStartedNow ? rate : 0, now);
+		for (const event of rebuiltFuture) {
+			this._progressTracker.setValueAtTime(
+				event.state === "started" ? rate : 0,
+				event.time
+			);
 		}
 
 		// set all the sources

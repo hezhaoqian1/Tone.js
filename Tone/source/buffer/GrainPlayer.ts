@@ -5,6 +5,8 @@ import { Cents, Positive, Seconds, Time } from "../../core/type/Units.js";
 import { assertRange } from "../../core/util/Debug.js";
 import { defaultArg, optionsFromArguments } from "../../core/util/Defaults.js";
 import { noOp } from "../../core/util/Interface.js";
+import { GT } from "../../core/util/Math.js";
+import { Timeline } from "../../core/util/Timeline.js";
 import { Source, SourceOptions } from "../Source.js";
 import { ToneBufferSource } from "./ToneBufferSource.js";
 
@@ -56,6 +58,32 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 	 * All of the currently playing BufferSources
 	 */
 	private _activeSources: ToneBufferSource[] = [];
+
+	/**
+	 * Most recently scheduled grain source and its stop time, used to avoid
+	 * double-overlapping grains when grainSize shrinks or playbackRate increases.
+	 */
+	private _lastGrain: {
+		source: ToneBufferSource;
+		stopTime: Seconds;
+	} | null = null;
+
+	/**
+	 * Tracks start timestamps and initial buffer offsets independently of grainSize.
+	 */
+	private _positionOffset = new Timeline<{
+		time: Seconds;
+		offset: Seconds;
+	}>();
+
+	/**
+	 * Tracks piecewise-constant playbackRate changes so buffer read position
+	 * integrates playbackRate independently of grainSize changes.
+	 */
+	private _rateTimeline = new Timeline<{
+		time: Seconds;
+		rate: Positive;
+	}>();
 
 	/**
 	 * Internal reference to the playback rate
@@ -114,6 +142,10 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 		this._grainSize = options.grainSize;
 		this._overlap = options.overlap;
 		this.detune = options.detune;
+		this._rateTimeline.add({
+			rate: options.playbackRate,
+			time: 0,
+		});
 
 		// setup
 		this.overlap = options.overlap;
@@ -149,7 +181,12 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 		offset = this.toSeconds(offset);
 		time = this.toSeconds(time);
 
-		this._clock.start(time, offset / this._grainSize);
+		this._positionOffset.cancel(time);
+		this._positionOffset.add({
+			offset,
+			time,
+		});
+		this._clock.start(time, 0);
 
 		if (duration) {
 			this.stop(time + this.toSeconds(duration));
@@ -177,7 +214,43 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 	 * Internal stop method
 	 */
 	protected _stop(time?: Time): void {
-		this._clock.stop(time);
+		const computedTime = this.toSeconds(time);
+		this._positionOffset.cancel(computedTime);
+		this._clock.stop(computedTime);
+	}
+
+	/**
+	 * Compute the buffer offset in seconds at the given audio time by integrating
+	 * playbackRate from the active start event independently of grainSize.
+	 */
+	private _getOffsetAtTime(time: Seconds): Seconds {
+		let startEntry = this._positionOffset.get(time);
+		while (startEntry && startEntry.time > time) {
+			startEntry = this._positionOffset.previousEvent(startEntry);
+		}
+		if (!startEntry) {
+			return 0;
+		}
+		let offset = startEntry.offset;
+		let cursor = startEntry.time;
+		if (time <= cursor) {
+			return offset;
+		}
+		let rateEvent = this._rateTimeline.get(cursor);
+		while (rateEvent && rateEvent.time > cursor) {
+			rateEvent = this._rateTimeline.previousEvent(rateEvent);
+		}
+		let currentRate = rateEvent ? rateEvent.rate : this._playbackRate;
+		this._rateTimeline.forEachBetween(cursor, time + 1e-5, (event) => {
+			if (event.time <= cursor || event.time >= time) {
+				return;
+			}
+			offset += (event.time - cursor) * currentRate;
+			cursor = event.time;
+			currentRate = event.rate;
+		});
+		offset += (time - cursor) * currentRate;
+		return offset;
 	}
 
 	/**
@@ -189,6 +262,7 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 			source.fadeOut = 0;
 			source.stop(time);
 		});
+		this._lastGrain = null;
 		this.onstop(this);
 	}
 
@@ -197,8 +271,7 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 	 */
 	private _tick(time: Seconds): void {
 		// check if it should stop looping
-		const ticks = this._clock.getTicksAtTime(time);
-		const offset = ticks * this._grainSize;
+		const offset = this._getOffsetAtTime(time);
 		this.log("offset", offset);
 
 		if (!this.loop && offset > this.buffer.duration) {
@@ -222,8 +295,22 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 			playbackRate: intervalToFrequencyRatio(this.detune / 100),
 		}).connect(this.output);
 
-		source.start(time, this._grainSize * ticks);
-		source.stop(time + this._grainSize / this.playbackRate);
+		// If the previous grain was scheduled to run past this grain's start
+		// (e.g., after grainSize shrank or playbackRate increased mid-grain),
+		// begin its crossfade out now so overlapping gains stay bounded.
+		if (
+			this._lastGrain &&
+			GT(this._lastGrain.stopTime, time) &&
+			!this._lastGrain.source.disposed &&
+			this._activeSources.includes(this._lastGrain.source)
+		) {
+			this._lastGrain.source.stop(time);
+		}
+
+		const stopTime = time + this._grainSize / this.playbackRate;
+		source.start(time, offset);
+		source.stop(stopTime);
+		this._lastGrain = { source, stopTime };
 
 		// add it to the active sources
 		this._activeSources.push(source);
@@ -232,6 +319,9 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 			const index = this._activeSources.indexOf(source);
 			if (index !== -1) {
 				this._activeSources.splice(index, 1);
+			}
+			if (this._lastGrain?.source === source) {
+				this._lastGrain = null;
 			}
 		};
 	}
@@ -245,6 +335,12 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 	set playbackRate(rate) {
 		assertRange(rate, 0.001);
 		this._playbackRate = rate;
+		const now = this.now();
+		this._rateTimeline.cancel(now);
+		this._rateTimeline.add({
+			rate,
+			time: now,
+		});
 		this.grainSize = this._grainSize;
 	}
 
@@ -323,8 +419,11 @@ export class GrainPlayer extends Source<GrainPlayerOptions> {
 		super.dispose();
 		this.buffer.dispose();
 		this._clock.dispose();
+		this._positionOffset.dispose();
+		this._rateTimeline.dispose();
 		this._activeSources.forEach((source) => source.dispose());
 		this._activeSources = [];
+		this._lastGrain = null;
 		return this;
 	}
 }

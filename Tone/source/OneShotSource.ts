@@ -47,6 +47,11 @@ export abstract class OneShotSource<
 	protected _stopTime = -1;
 
 	/**
+	 * The time at which the current stop envelope begins fading out
+	 */
+	protected _stopStartTime = -1;
+
+	/**
 	 * The id of the timeout
 	 */
 	private _timeout = -1;
@@ -160,26 +165,43 @@ export abstract class OneShotSource<
 	 */
 	protected _stopGain(time: Seconds): this {
 		assert(this._startTime !== -1, "'start' must be called before 'stop'");
-		// cancel the previous stop
-		this.cancelStop();
+		const computedTime = this.toSeconds(time);
+		const now = this.now();
+		const effectiveCancelTime = Math.min(computedTime, now);
+		// If a previously scheduled fadeOut has already started, hold the current
+		// attenuated gain instead of cancelling back to _startTime (which would pop).
+		if (
+			this._stopStartTime !== -1 &&
+			effectiveCancelTime > this._stopStartTime
+		) {
+			this._gainNode.gain.cancelAndHoldAtTime(effectiveCancelTime);
+			this.context.clearTimeout(this._timeout);
+			this._timeout = -1;
+			this._stopTime = -1;
+			this._stopStartTime = -1;
+		} else {
+			// cancel the previous stop
+			this.cancelStop();
+		}
 
 		// the fadeOut time
 		const fadeOutTime = this.toSeconds(this._fadeOut);
 
 		// schedule the stop callback
-		this._stopTime = this.toSeconds(time) + fadeOutTime;
-		this._stopTime = Math.max(this._stopTime, this.now());
+		this._stopStartTime = computedTime;
+		this._stopTime = computedTime + fadeOutTime;
+		this._stopTime = Math.max(this._stopTime, now);
 		if (fadeOutTime > 0) {
 			// start the fade out curve at the given time
 			if (this._curve === "linear") {
-				this._gainNode.gain.linearRampTo(0, fadeOutTime, time);
+				this._gainNode.gain.linearRampTo(0, fadeOutTime, computedTime);
 			} else {
-				this._gainNode.gain.targetRampTo(0, fadeOutTime, time);
+				this._gainNode.gain.targetRampTo(0, fadeOutTime, computedTime);
 			}
 		} else {
 			// stop any ongoing ramps, and set the value to 0
-			this._gainNode.gain.cancelAndHoldAtTime(time);
-			this._gainNode.gain.setValueAtTime(0, time);
+			this._gainNode.gain.cancelAndHoldAtTime(computedTime);
+			this._gainNode.gain.setValueAtTime(0, computedTime);
 		}
 		this.context.clearTimeout(this._timeout);
 		this._timeout = this.context.setTimeout(() => {
@@ -250,6 +272,7 @@ export abstract class OneShotSource<
 		this.context.clearTimeout(this._timeout);
 		this._timeout = -1;
 		this._stopTime = -1;
+		this._stopStartTime = -1;
 		return this;
 	}
 
@@ -257,6 +280,7 @@ export abstract class OneShotSource<
 		super.dispose();
 		this.context.clearTimeout(this._timeout);
 		this._timeout = -1;
+		this._stopStartTime = -1;
 		this._gainNode.dispose();
 		this.onended = noOp;
 		return this;
