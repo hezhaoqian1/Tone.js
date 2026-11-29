@@ -652,10 +652,17 @@ export class Player extends Source<PlayerOptions> {
 						if (this._activeSources.has(source)) {
 							const baseFadeOut = implicitInfo.fadeOut;
 							if (implicitInfo.startTime > now) {
-								source.fadeOut = baseFadeOut;
+								const clampedFadeOut = Math.min(
+									baseFadeOut,
+									Math.max(
+										newStopTime - implicitInfo.startTime,
+										0
+									)
+								);
+								source.fadeOut = clampedFadeOut;
 								source.stop(
 									Math.max(
-										newStopTime - baseFadeOut,
+										newStopTime - clampedFadeOut,
 										implicitInfo.startTime
 									)
 								);

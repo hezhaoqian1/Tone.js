@@ -529,6 +529,70 @@ describe("Player", () => {
 				1e-4
 			);
 		});
+
+		it("clamps fadeOut when speeding up playbackRate before a future start and restores it on slowdown", async () => {
+			// Speedup before future start: start(0.2, 0, 0.08) + rate=4 at t=0.05 -> newStopTime = 0.22
+			const spedUpBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.05,
+					}).toDestination();
+					player.start(0.2, 0, 0.08);
+					return atTime(0.05, () => {
+						player.playbackRate = 4;
+					});
+				},
+				0.3,
+				1,
+				44100
+			);
+			expect(spedUpBuff.getValueAtTime(0.205) as number).to.be.above(0.1);
+			spedUpBuff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.225,
+				0.29
+			);
+
+			// Speedup then slowdown before future start: rate=4 at t=0.05 then rate=1 at t=0.1 -> newStopTime = 0.28
+			const restoredBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.05,
+					}).toDestination();
+					player.start(0.2, 0, 0.08);
+					return [
+						atTime(0.05, () => {
+							player.playbackRate = 4;
+						}),
+						atTime(0.1, () => {
+							player.playbackRate = 1;
+						}),
+					];
+				},
+				0.3,
+				1,
+				44100
+			);
+			expect(restoredBuff.getValueAtTime(0.22) as number).to.be.above(
+				0.95
+			);
+			const midFade = restoredBuff.getValueAtTime(0.255) as number;
+			expect(midFade).to.be.above(0.2);
+			expect(midFade).to.be.below(0.8);
+			restoredBuff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.285,
+				0.295
+			);
+		});
 	});
 
 	context("Get/Set", () => {
