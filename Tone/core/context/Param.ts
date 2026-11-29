@@ -5,6 +5,7 @@ import {
 	Frequency,
 	Positive,
 	Time,
+	Unit,
 	UnitMap,
 	UnitName,
 } from "../type/Units.js";
@@ -53,6 +54,92 @@ interface NormalAutomationEvent {
  * The events on the automation
  */
 export type AutomationEvent = NormalAutomationEvent | TargetAutomationEvent;
+
+/**
+ * Structural view of a Param instance independent of its unit type parameter.
+ * @internal
+ */
+export interface OverridableParam {
+	readonly disposed: boolean;
+	overridden: boolean;
+	readonly value: Unit;
+	readonly units: UnitName;
+	readonly convert: boolean;
+	readonly minValue: number;
+	readonly maxValue: number;
+	cancelScheduledValues(time: Time): unknown;
+	setValueAtTime(value: Unit, time: Time): unknown;
+	_getNativeParam(): AudioParam;
+	_getRawValue(): number;
+	_hasScheduledValue(): boolean;
+}
+
+type ParamSwapHandler = (
+	param: OverridableParam,
+	oldParam: AudioParam,
+	newParam: AudioParam
+) => boolean | void;
+
+type ParamDisposeHandler = (
+	param: OverridableParam,
+	nativeParam: AudioParam,
+	swappable: boolean
+) => void;
+
+type ParamAttachHandler = (
+	param: OverridableParam,
+	nativeParam: AudioParam
+) => void;
+
+let paramSwapHandler: ParamSwapHandler | undefined;
+let paramDisposeHandler: ParamDisposeHandler | undefined;
+let paramAttachHandler: ParamAttachHandler | undefined;
+
+const attachedParams = new WeakMap<AudioParam, Set<OverridableParam>>();
+
+function attachParam(audioParam: AudioParam, param: OverridableParam): void {
+	let params = attachedParams.get(audioParam);
+	if (!params) {
+		params = new Set();
+		attachedParams.set(audioParam, params);
+	}
+	params.add(param);
+}
+
+function detachParam(audioParam: AudioParam, param: OverridableParam): void {
+	const params = attachedParams.get(audioParam);
+	if (params) {
+		params.delete(param);
+		if (params.size === 0) {
+			attachedParams.delete(audioParam);
+		}
+	}
+}
+
+/**
+ * Return all active Param instances currently bound to the given AudioParam.
+ * @internal
+ */
+export function getAttachedParams(
+	audioParam: AudioParam
+): ReadonlySet<OverridableParam> | undefined {
+	return attachedParams.get(audioParam);
+}
+
+/**
+ * Register internal lifecycle handlers invoked when a Param attaches to an
+ * AudioParam, replaces its underlying AudioParam via `setParam()`, or is disposed.
+ * @internal
+ */
+export function setParamSwapHandler(
+	handler: ParamSwapHandler,
+	disposeHandler?: ParamDisposeHandler,
+	attachHandler?: ParamAttachHandler
+): void {
+	paramSwapHandler = handler;
+	paramDisposeHandler = disposeHandler;
+	paramAttachHandler = attachHandler;
+}
 
 /**
  * Param wraps the native Web Audio's AudioParam to provide
@@ -155,6 +242,9 @@ export class Param<TypeName extends UnitName = "number">
 		) {
 			this.setValueAtTime(options.value, 0);
 		}
+
+		attachParam(this._param, this);
+		paramAttachHandler?.(this, this._param);
 	}
 
 	static getDefaults(): ParamOptions<any> {
@@ -336,7 +426,7 @@ export class Param<TypeName extends UnitName = "number">
 	 * Compute the raw (native AudioParam space) value given the surrounding
 	 * timeline events at `computedTime`.
 	 */
-	private _getValueAtEvents(
+	protected _getValueAtEvents(
 		before: AutomationEvent | null,
 		after: AutomationEvent | null,
 		computedTime: number
@@ -686,26 +776,27 @@ export class Param<TypeName extends UnitName = "number">
 		};
 		// set the param's value at the current time and schedule everything else
 		schedule("setValueAtTime", this._getRawValueAtTime(now), now);
-		// if the previous event was a curve, then set the rest of it
+		// if the previous event was a setTargetAtTime curve (not overridden by a ramp),
+		// preserve it exactly by re-anchoring setTargetAtTime from `now`
 		const previousEvent = this._events.get(now);
-		if (previousEvent?.type === "setTargetAtTime") {
-			// approx it until the next event with linear ramps
-			const nextEvent = this._events.getAfter(now);
-			// or for 2 seconds if there is no event
-			const endTime = nextEvent ? nextEvent.time : now + 2;
-			const subdivisions = (endTime - now) / 10;
-			if (subdivisions > 0) {
-				for (let step = 0; step < 10; step++) {
-					const i = now + step * subdivisions;
-					if (i >= endTime) {
-						break;
-					}
-					schedule(
-						"linearRampToValueAtTime",
-						this._getRawValueAtTime(i),
-						i
-					);
-				}
+		const nextEvent = this._events.getAfter(now);
+		if (
+			previousEvent?.type === "setTargetAtTime" &&
+			nextEvent?.type !== "linearRampToValueAtTime" &&
+			nextEvent?.type !== "exponentialRampToValueAtTime"
+		) {
+			if (param instanceof Param) {
+				param.setTargetAtTime(
+					param._toType(previousEvent.value),
+					now,
+					previousEvent.constant
+				);
+			} else {
+				param.setTargetAtTime(
+					previousEvent.value,
+					now,
+					previousEvent.constant
+				);
 			}
 		}
 		this._events.forEachAfter(now, (event) => {
@@ -733,6 +824,30 @@ export class Param<TypeName extends UnitName = "number">
 	}
 
 	/**
+	 * Return the underlying native AudioParam.
+	 * @internal
+	 */
+	_getNativeParam(): AudioParam {
+		return this._param;
+	}
+
+	/**
+	 * Return the current value in native AudioParam space.
+	 * @internal
+	 */
+	_getRawValue(): number {
+		return this._getRawValueAtTime(this.now());
+	}
+
+	/**
+	 * Return true if this Param has a scheduled event at or before the current time.
+	 * @internal
+	 */
+	_hasScheduledValue(): boolean {
+		return this._events.get(this.now()) !== null;
+	}
+
+	/**
 	 * Replace the Param's internal AudioParam. Will apply scheduled curves
 	 * onto the parameter and replace the connections.
 	 */
@@ -741,15 +856,27 @@ export class Param<TypeName extends UnitName = "number">
 			this._swappable,
 			"The Param must be assigned as 'swappable' in the constructor"
 		);
+		const oldParam = this._param;
 		const input = this.input as GainNode;
-		input.disconnect(this._param);
-		this.apply(param);
+		input.disconnect(oldParam);
 		this._param = param;
+		if (oldParam !== param) {
+			detachParam(oldParam, this);
+			if (!this.disposed) {
+				attachParam(param, this);
+			}
+		}
+		const keepZero = paramSwapHandler?.(this, oldParam, param) === true;
+		if (!keepZero) {
+			this.apply(param);
+		}
 		input.connect(this._param);
 		return this;
 	}
 
 	dispose(): this {
+		detachParam(this._param, this);
+		paramDisposeHandler?.(this, this._param, this._swappable);
 		super.dispose();
 		if (this._swappable) {
 			(this.input as GainNode).disconnect();

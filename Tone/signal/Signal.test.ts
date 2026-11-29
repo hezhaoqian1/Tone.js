@@ -1,16 +1,21 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { ConstantOutput } from "../../test/helper/ConstantOutput.js";
 import { Offline } from "../../test/helper/Offline.js";
 import { SignalConnectAndDisconnect } from "../../test/helper/SignalTests.js";
+import { Volume } from "../component/channel/Volume.js";
 import { AmplitudeEnvelope } from "../component/envelope/AmplitudeEnvelope.js";
 import { Envelope } from "../component/envelope/Envelope.js";
 import { FrequencyEnvelope } from "../component/envelope/FrequencyEnvelope.js";
+import { FeedbackCombFilter } from "../component/filter/FeedbackCombFilter.js";
+import { Context } from "../core/context/Context.js";
 import { Gain } from "../core/context/Gain.js";
 import { Param } from "../core/context/Param.js";
 import { connect } from "../core/context/ToneAudioNode.js";
 import { getContext } from "../core/Global.js";
+import { dbToGain } from "../core/type/Conversions.js";
 import { LFO } from "../source/oscillator/LFO.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { ToneOscillatorNode } from "../source/oscillator/ToneOscillatorNode.js";
@@ -1503,6 +1508,935 @@ describe("Signal", () => {
 				expect(() => sigA.connect(param)).to.throw(RangeError);
 				sigA.dispose();
 			}, 10);
+		});
+
+		it("reference-counts swappable Signal, Param, and raw AudioParam across context resume", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let target: Signal | undefined;
+			let sigA: Signal | undefined;
+			let sigB: Signal | undefined;
+			let sigC: Signal | undefined;
+			try {
+				expect(ctx.state).to.equal("suspended");
+				target = new Signal({ context: ctx, value: 4 });
+				const targetParam = target.input as Param;
+				const placeholderOffset = targetParam._getNativeParam();
+
+				sigA = new Signal({ context: ctx, value: 1 }).connect(target);
+				sigB = new Signal({ context: ctx, value: 2 }).connect(
+					target.input
+				);
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				await ctx.resume();
+				const rawOffset = targetParam._getNativeParam();
+				expect(rawOffset).to.not.equal(placeholderOffset);
+
+				const rawSetValueSpy = sinon.spy(rawOffset, "setValueAtTime");
+				const rawCancelSpy = sinon.spy(
+					rawOffset,
+					"cancelScheduledValues"
+				);
+
+				sigC = new Signal({ context: ctx, value: 3 }).connect(
+					rawOffset
+				);
+
+				sigA.dispose();
+				sigB.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+				expect(rawSetValueSpy.calledWith(4)).to.be.false;
+				expect(rawSetValueSpy.lastCall?.calledWithExactly(0, 0)).to.be
+					.true;
+
+				const cancelCountBeforeFinalDispose = rawCancelSpy.callCount;
+				sigC.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+				expect(rawCancelSpy.callCount).to.be.greaterThan(
+					cancelCountBeforeFinalDispose
+				);
+				expect(rawCancelSpy.lastCall?.calledWithExactly(0)).to.be.true;
+				expect(rawSetValueSpy.lastCall?.calledWithExactly(4, 0)).to.be
+					.true;
+			} finally {
+				sinon.restore();
+				sigA?.dispose();
+				sigB?.dispose();
+				sigC?.dispose();
+				target?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("isolates override state across FeedbackCombFilter params sharing a dummy AudioParam", async () => {
+			const comb = new FeedbackCombFilter({
+				delayTime: 0.1,
+				resonance: 0.5,
+			});
+			const sigA = new Signal(0.05);
+			const sigB = new Signal(0.8);
+			try {
+				expect(comb.delayTime._getNativeParam()).to.equal(
+					comb.resonance._getNativeParam()
+				);
+
+				sigA.connect(comb.delayTime);
+				expect(comb.delayTime.overridden).to.be.true;
+				expect(comb.delayTime.value).to.equal(0);
+				expect(comb.resonance.overridden).to.be.false;
+				expect(comb.resonance.value).to.be.closeTo(0.5, 0.001);
+
+				sigB.connect(comb.resonance);
+				expect(comb.delayTime.overridden).to.be.true;
+				expect(comb.delayTime.value).to.equal(0);
+				expect(comb.resonance.overridden).to.be.true;
+				expect(comb.resonance.value).to.equal(0);
+
+				sigA.dispose();
+				expect(comb.delayTime.overridden).to.be.false;
+				expect(comb.delayTime.value).to.be.closeTo(0.1, 0.001);
+				expect(comb.resonance.overridden).to.be.true;
+				expect(comb.resonance.value).to.equal(0);
+
+				sigB.dispose();
+				expect(comb.delayTime.overridden).to.be.false;
+				expect(comb.delayTime.value).to.be.closeTo(0.1, 0.001);
+				expect(comb.resonance.overridden).to.be.false;
+				expect(comb.resonance.value).to.be.closeTo(0.5, 0.001);
+			} finally {
+				sigA.dispose();
+				sigB.dispose();
+				comb.dispose();
+			}
+
+			// Verify dual modulation also survives worklet onReady() swap and overrides feedback cleanly
+			let postReadyComb: FeedbackCombFilter | undefined;
+			let postReadySigDelay: Signal | undefined;
+			let postReadySigResonance: Signal | undefined;
+			try {
+				const buffer = await Offline((context) => {
+					postReadyComb = new FeedbackCombFilter({
+						context,
+						delayTime: 0.2,
+						resonance: 0.5,
+					}).toDestination();
+					postReadySigDelay = new Signal({
+						context,
+						value: 0.1,
+					}).connect(postReadyComb.delayTime);
+					postReadySigResonance = new Signal({
+						context,
+						value: 0.25,
+					}).connect(postReadyComb.resonance);
+					const pulse = new Signal({ context, value: 0 }).connect(
+						postReadyComb
+					);
+					pulse.setValueAtTime(1, 0);
+					pulse.setValueAtTime(0, 0.1);
+				}, 0.35);
+
+				expect(buffer.getValueAtTime(0.12)).to.be.closeTo(1, 0.01);
+				expect(buffer.getValueAtTime(0.22)).to.be.closeTo(0.25, 0.01);
+				expect(postReadyComb!.delayTime.overridden).to.be.true;
+				expect(postReadyComb!.resonance.overridden).to.be.true;
+				expect(postReadyComb!.delayTime._getNativeParam()).to.not.equal(
+					postReadyComb!.resonance._getNativeParam()
+				);
+
+				postReadySigDelay!.dispose();
+				postReadySigResonance!.dispose();
+				expect(postReadyComb!.delayTime.overridden).to.be.false;
+				expect(postReadyComb!.delayTime.value).to.be.closeTo(
+					0.2,
+					0.001
+				);
+				expect(postReadyComb!.resonance.overridden).to.be.false;
+				expect(postReadyComb!.resonance.value).to.be.closeTo(
+					0.5,
+					0.001
+				);
+			} finally {
+				postReadySigDelay?.dispose();
+				postReadySigResonance?.dispose();
+				postReadyComb?.dispose();
+			}
+		});
+
+		it("does not leak pre-swap placeholder AudioParam override ref-count across context resume", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let target: Signal | undefined;
+			let sigA: Signal | undefined;
+			let sigOld: Signal | undefined;
+			try {
+				expect(ctx.state).to.equal("suspended");
+				target = new Signal({ context: ctx, value: 4 });
+				const targetParam = target.input as Param;
+				const placeholderOffset = targetParam._getNativeParam();
+
+				sigA = new Signal({ context: ctx, value: 1 }).connect(target);
+				sigOld = new Signal({ context: ctx, value: 2 }).connect(
+					placeholderOffset
+				);
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				await ctx.resume();
+				const rawOffset = targetParam._getNativeParam();
+				expect(rawOffset).to.not.equal(placeholderOffset);
+
+				const rawSetValueSpy = sinon.spy(rawOffset, "setValueAtTime");
+				const rawCancelSpy = sinon.spy(
+					rawOffset,
+					"cancelScheduledValues"
+				);
+				const placeholderSetValueSpy = sinon.spy(
+					placeholderOffset,
+					"setValueAtTime"
+				);
+				const placeholderCancelSpy = sinon.spy(
+					placeholderOffset,
+					"cancelScheduledValues"
+				);
+
+				sigA.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+				expect(rawCancelSpy.calledWithExactly(0)).to.be.true;
+				expect(rawSetValueSpy.lastCall?.calledWithExactly(4, 0)).to.be
+					.true;
+
+				const rawSetValueCallCount = rawSetValueSpy.callCount;
+				sigOld.dispose();
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+				expect(rawSetValueSpy.callCount).to.equal(rawSetValueCallCount);
+				expect(placeholderCancelSpy.calledWithExactly(0)).to.be.true;
+				expect(placeholderSetValueSpy.lastCall?.calledWithExactly(4, 0))
+					.to.be.true;
+			} finally {
+				sinon.restore();
+				sigA?.dispose();
+				sigOld?.dispose();
+				target?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("preserves pre-existing raw AudioParam override across Param.setParam() and restores on dispose", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const dummyGain = context.createGain();
+				const realGain = context.createGain();
+				realGain.gain.value = 1;
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: dummyGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sigC = new Signal({ context, value: 3 }).connect(
+					realGain.gain
+				);
+
+				swappable.setParam(realGain.gain);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+				expect(sigC.disposed).to.be.false;
+			}, 3);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const dummyGain = context.createGain();
+				const realGain = context.createGain();
+				realGain.gain.value = 1;
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: dummyGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sigC = new Signal({ context, value: 3 }).connect(
+					realGain.gain
+				);
+
+				swappable.setParam(realGain.gain);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+
+				sigC.dispose();
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(4);
+			}, 4);
+		});
+
+		it("overrides decibels Params to linear 0 (-Infinity dB) via Param, raw AudioParam, and setParam()", async () => {
+			// Direct Param<"decibels"> override must output 0.25, not dbToGain(0) + 0.25 = 1.25
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const vol = new Volume({ context, volume: -6 }).toDestination();
+				carrier.connect(vol);
+				const mod = new Signal({ context, value: 0.25 }).connect(
+					vol.volume
+				);
+				expect(vol.volume.overridden).to.be.true;
+				expect(vol.volume.value).to.equal(-Infinity);
+				expect(mod.disposed).to.be.false;
+			}, 0.25);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const vol = new Volume({ context, volume: -6 }).toDestination();
+				carrier.connect(vol);
+				const mod = new Signal({ context, value: 0.25 }).connect(
+					vol.volume
+				);
+				mod.dispose();
+				expect(vol.volume.overridden).to.be.false;
+				expect(vol.volume.value).to.be.closeTo(-6, 0.01);
+			}, dbToGain(-6));
+
+			// Direct raw AudioParam override keeps attached decibels Param in sync at -Infinity dB
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const vol = new Volume({ context, volume: -6 }).toDestination();
+				carrier.connect(vol);
+				const mod = new Signal({ context, value: 0.25 }).connect(
+					vol.volume.input
+				);
+				expect(vol.volume.overridden).to.be.true;
+				expect(vol.volume.value).to.equal(-Infinity);
+				expect(mod.disposed).to.be.false;
+			}, 0.25);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const vol = new Volume({ context, volume: -6 }).toDestination();
+				carrier.connect(vol);
+				const mod = new Signal({ context, value: 0.25 }).connect(
+					vol.volume.input
+				);
+				mod.dispose();
+				expect(vol.volume.overridden).to.be.false;
+				expect(vol.volume.value).to.be.closeTo(-6, 0.01);
+			}, dbToGain(-6));
+
+			// Swappable decibels Param keeps linear 0 across setParam()
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const dummyGain = context.createGain();
+				const realGain = context.createGain();
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const swappable = new Param<"decibels">({
+					context,
+					param: dummyGain.gain,
+					swappable: true,
+					units: "decibels",
+					value: -6,
+				});
+				const mod = new Signal({ context, value: 0.25 }).connect(
+					swappable
+				);
+				swappable.setParam(realGain.gain);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(-Infinity);
+				expect(mod.disposed).to.be.false;
+			}, 0.25);
+		});
+
+		it("preserves raw AudioParam override and scheduled automation when minValue > 0 Param attaches or swaps", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const dummyGain = context.createGain();
+				const realGain = context.createGain();
+				realGain.gain.value = 1;
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					minValue: 5,
+					param: dummyGain.gain,
+					swappable: true,
+					value: 10,
+				});
+				swappable.setValueAtTime(10, 0);
+				swappable.setValueAtTime(20, 0.05);
+
+				const sigC = new Signal({ context, value: 3 }).connect(
+					realGain.gain
+				);
+				swappable.setParam(realGain.gain);
+
+				// minValue > 0 Param must NOT be forced to 0 or clobber realGain.gain to 10
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(10);
+				expect(swappable.getValueAtTime(0.06)).to.equal(20);
+
+				const sigD = new Signal({ context, value: 2 });
+				expect(() => sigD.connect(swappable)).to.throw(RangeError);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(10);
+				expect(swappable.getValueAtTime(0.06)).to.equal(20);
+				expect(sigC.disposed).to.be.false;
+			}, 3);
+
+			// Failed connect on a ranged Signal must not wipe its scheduled future automation
+			const rangedTarget = new Signal({ value: 10, minValue: 5 });
+			rangedTarget.setValueAtTime(10, 0);
+			rangedTarget.setValueAtTime(20, 0.05);
+			const rangedMod = new Signal(2);
+			expect(() => rangedMod.connect(rangedTarget)).to.throw(RangeError);
+			expect(rangedTarget.overridden).to.be.false;
+			expect(rangedTarget.getValueAtTime(0.06)).to.equal(20);
+			rangedMod.dispose();
+			rangedTarget.dispose();
+		});
+
+		it("recovers pre-override raw value when Param disposes or swaps away before raw AudioParam signal disposes", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 4;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const param = new Param({
+					context,
+					param: nativeGain.gain,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(param);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					nativeGain.gain
+				);
+
+				param.dispose();
+				sigA.dispose();
+				sigB.dispose();
+			}, 4);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				const otherGain = context.createGain();
+				nativeGain.gain.value = 4;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: nativeGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(
+					swappable
+				);
+				const sigB = new Signal({ context, value: 2 }).connect(
+					nativeGain.gain
+				);
+
+				swappable.setParam(otherGain.gain);
+				sigA.dispose();
+				sigB.dispose();
+			}, 4);
+		});
+
+		it("suppresses newly constructed Param on raw-overridden AudioParam and protects active Param overrides across setParam()", async () => {
+			// Constructing a Param on an already raw-overridden AudioParam preserves the override
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 1;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const sigC = new Signal({ context, value: 3 }).connect(
+					nativeGain.gain
+				);
+				const param = new Param({
+					context,
+					param: nativeGain.gain,
+					value: 4,
+				});
+				expect(param.overridden).to.be.true;
+				expect(param.value).to.equal(0);
+				expect(sigC.disposed).to.be.false;
+			}, 3);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 1;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const sigC = new Signal({ context, value: 3 }).connect(
+					nativeGain.gain
+				);
+				const param = new Param({
+					context,
+					param: nativeGain.gain,
+					value: 4,
+				});
+				sigC.dispose();
+				expect(param.overridden).to.be.false;
+				expect(param.value).to.equal(4);
+			}, 4);
+
+			// Un-overridden swappable Param swapping onto an AudioParam with another active Param override must not clobber it
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const dummyGain = context.createGain();
+				const realGain = context.createGain();
+				realGain.gain.value = 1;
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const param1 = new Param({
+					context,
+					param: realGain.gain,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 2 }).connect(param1);
+				const swappable = new Param({
+					context,
+					param: dummyGain.gain,
+					swappable: true,
+					value: 5,
+				});
+
+				swappable.setParam(realGain.gain);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(5);
+				expect(param1.overridden).to.be.true;
+				expect(sigA.disposed).to.be.false;
+			}, 2);
+		});
+
+		it("restores zero-count swappable Param when swapping off a raw-overridden placeholder on resume", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let target: Signal | undefined;
+			let sigA: Signal | undefined;
+			let sigOld: Signal | undefined;
+			try {
+				expect(ctx.state).to.equal("suspended");
+				target = new Signal({ context: ctx, value: 4 });
+				const targetParam = target.input as Param;
+				const placeholderOffset = targetParam._getNativeParam();
+
+				sigA = new Signal({ context: ctx, value: 1 }).connect(target);
+				sigOld = new Signal({ context: ctx, value: 2 }).connect(
+					placeholderOffset
+				);
+
+				// Dispose sigA before resume: target stays suppressed while placeholderOffset is raw-overridden
+				sigA.dispose();
+				expect(target.overridden).to.be.true;
+				expect(target.value).to.equal(0);
+
+				const placeholderSetValueSpy = sinon.spy(
+					placeholderOffset,
+					"setValueAtTime"
+				);
+				const placeholderCancelSpy = sinon.spy(
+					placeholderOffset,
+					"cancelScheduledValues"
+				);
+				const offsetSpies = new Map<
+					AudioParam,
+					{
+						setValueAtTime: sinon.SinonSpy;
+						cancelScheduledValues: sinon.SinonSpy;
+					}
+				>();
+				const origCreateConstantSource =
+					ctx.createConstantSource.bind(ctx);
+				sinon.stub(ctx, "createConstantSource").callsFake(() => {
+					const cs = origCreateConstantSource();
+					offsetSpies.set(cs.offset, {
+						cancelScheduledValues: sinon.spy(
+							cs.offset,
+							"cancelScheduledValues"
+						),
+						setValueAtTime: sinon.spy(cs.offset, "setValueAtTime"),
+					});
+					return cs;
+				});
+
+				// Resuming swaps targetParam onto un-overridden rawOffset, restoring target immediately
+				await ctx.resume();
+				const rawOffset = targetParam._getNativeParam();
+				expect(rawOffset).to.not.equal(placeholderOffset);
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+
+				const rawSpies = offsetSpies.get(rawOffset);
+				expect(rawSpies).to.not.be.undefined;
+				expect(rawSpies!.cancelScheduledValues.calledWithExactly(0)).to
+					.be.true;
+				expect(rawSpies!.setValueAtTime.calledWithExactly(4, 0)).to.be
+					.true;
+				expect(rawSpies!.setValueAtTime.calledWith(0)).to.be.false;
+
+				// Disposing sigOld restores placeholderOffset to 4 without disturbing target or rawOffset
+				const rawSetValueCallCount = rawSpies!.setValueAtTime.callCount;
+				sigOld.dispose();
+				expect(placeholderCancelSpy.calledWithExactly(0)).to.be.true;
+				expect(placeholderSetValueSpy.lastCall?.calledWithExactly(4, 0))
+					.to.be.true;
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(4);
+				expect(rawSpies!.setValueAtTime.callCount).to.equal(
+					rawSetValueCallCount
+				);
+			} finally {
+				sinon.restore();
+				sigA?.dispose();
+				sigOld?.dispose();
+				target?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("renders restored DSP output when zero-count swappable Param swaps off a raw-overridden placeholder", async () => {
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const placeholderGain = context.createGain();
+				const realGain = context.createGain();
+				carrier.connect(realGain);
+				connect(realGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: placeholderGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 1 }).connect(
+					swappable
+				);
+				const sigOld = new Signal({ context, value: 2 }).connect(
+					placeholderGain.gain
+				);
+
+				sigA.dispose();
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+
+				swappable.setParam(realGain.gain);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(4);
+
+				sigOld.dispose();
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(4);
+			}, 4);
+		});
+
+		it("recovers scheduled Param raw value for direct AudioParam override without manual native .value assignment", async () => {
+			// minValue > 0 Param (value: 10) without manual nativeGain.gain.value = 10
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const param = new Param({
+					context,
+					minValue: 5,
+					param: nativeGain.gain,
+					value: 10,
+				});
+				const sig = new Signal({ context, value: 3 }).connect(
+					nativeGain.gain
+				);
+				expect(param.overridden).to.be.false;
+				expect(param.value).to.equal(10);
+
+				sig.dispose();
+				expect(param.overridden).to.be.false;
+				expect(param.value).to.equal(10);
+			}, 10);
+
+			// Un-overridden swappable Param (value: 4) without manual nativeGain.gain.value = 4,
+			// swapped away before raw signal disposes
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				const otherGain = context.createGain();
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: nativeGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 3 }).connect(
+					nativeGain.gain
+				);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+
+				swappable.setParam(otherGain.gain);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(4);
+
+				sig.dispose();
+			}, 4);
+
+			// Unscheduled Param (no value option) falls back to native AudioParam.value
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				nativeGain.gain.value = 7;
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const param = new Param({
+					context,
+					minValue: 5,
+					param: nativeGain.gain,
+				});
+				const sig = new Signal({ context, value: 3 }).connect(
+					nativeGain.gain
+				);
+				expect(param.overridden).to.be.false;
+
+				sig.dispose();
+			}, 7);
+
+			// Failed direct raw AudioParam override on an un-overridden attached Param rolls back to originalValue (4), not 0
+			await ConstantOutput((context) => {
+				try {
+					const carrier = new Signal({ context, value: 1 });
+					const nativeGain = context.createGain();
+					carrier.connect(nativeGain);
+					connect(nativeGain, context.destination);
+
+					const param = new Param({
+						context,
+						param: nativeGain.gain,
+						value: 4,
+					});
+					const origSetValueAtTime =
+						nativeGain.gain.setValueAtTime.bind(nativeGain.gain);
+					sinon
+						.stub(nativeGain.gain, "setValueAtTime")
+						.callsFake((value, startTime) => {
+							if (value === 0) {
+								throw new Error(
+									"forced raw setValueAtTime failure"
+								);
+							}
+							return origSetValueAtTime(value, startTime);
+						});
+					const sig = new Signal({ context, value: 3 });
+					expect(() => sig.connect(nativeGain.gain)).to.throw(
+						"forced raw setValueAtTime failure"
+					);
+					expect(param.overridden).to.be.false;
+					expect(param.value).to.equal(4);
+				} finally {
+					sinon.restore();
+				}
+			}, 4);
+		});
+
+		it("restores old AudioParam and cancels stale automation on overridden swappable Param swap and dispose", async () => {
+			// Swapping an actively overridden swappable Param restores gainA.gain immediately
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				const gainB = context.createGain();
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: gainA.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				expect(swappable.overridden).to.be.true;
+
+				swappable.setParam(gainB.gain);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+				expect(sig.disposed).to.be.false;
+			}, 4);
+
+			// Swapping an actively overridden swappable Param onto gainB.gain cancels stale future automation
+			const swappedTargetBuffer = await Offline(
+				(context) => {
+					const carrier = new Signal({ context, value: 1 });
+					const gainA = context.createGain();
+					const gainB = context.createGain();
+					gainB.gain.setValueAtTime(1, 0);
+					gainB.gain.setValueAtTime(9, 0.02);
+					carrier.connect(gainB);
+					connect(gainB, context.destination);
+
+					const swappable = new Param({
+						context,
+						param: gainA.gain,
+						swappable: true,
+						value: 4,
+					});
+					const sig = new Signal({ context, value: 2 }).connect(
+						swappable
+					);
+
+					swappable.setParam(gainB.gain);
+					expect(swappable.overridden).to.be.true;
+					expect(swappable.value).to.equal(0);
+					expect(sig.disposed).to.be.false;
+				},
+				0.05,
+				1
+			);
+			expect(swappedTargetBuffer.getValueAtTime(0.005)).to.be.closeTo(
+				2,
+				0.01
+			);
+			expect(swappedTargetBuffer.getValueAtTime(0.035)).to.be.closeTo(
+				2,
+				0.01
+			);
+
+			// Disposing an actively overridden swappable Param restores gainA.gain
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: gainA.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				expect(swappable.overridden).to.be.true;
+
+				swappable.dispose();
+				expect(sig.disposed).to.be.false;
+			}, 4);
+
+			// Disposing a non-swappable Param leaves sig directly connected to gainA.gain, so gainA.gain stays 0
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const param = new Param({
+					context,
+					param: gainA.gain,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(param);
+				expect(param.overridden).to.be.true;
+
+				param.dispose();
+				expect(sig.disposed).to.be.false;
+			}, 2);
+		});
+
+		it("overrides convert:false decibels Param to 0 and restores swappable Param via disconnect(swappable.input)", async () => {
+			// units: "decibels", convert: false (minValue: -100, maxValue: 0, value: -24)
+			// must override to 0 (not -Infinity) and restore -24
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const dbParam = new Param<"decibels">({
+					context,
+					convert: false,
+					maxValue: 0,
+					minValue: -100,
+					param: nativeGain.gain,
+					units: "decibels",
+					value: -24,
+				});
+				const mod = new Signal({ context, value: -12 }).connect(
+					dbParam
+				);
+				expect(dbParam.overridden).to.be.true;
+				expect(dbParam.value).to.equal(0);
+				expect(mod.disposed).to.be.false;
+			}, -12);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const dbParam = new Param<"decibels">({
+					context,
+					convert: false,
+					maxValue: 0,
+					minValue: -100,
+					param: nativeGain.gain,
+					units: "decibels",
+					value: -24,
+				});
+				const mod = new Signal({ context, value: -12 }).connect(
+					dbParam
+				);
+				mod.dispose();
+				expect(dbParam.overridden).to.be.false;
+				expect(dbParam.value).to.equal(-24);
+			}, -24);
+
+			// Disconnecting via swappable.input (the internal GainNode) restores swappable Param
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const nativeGain = context.createGain();
+				carrier.connect(nativeGain);
+				connect(nativeGain, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: nativeGain.gain,
+					swappable: true,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				expect(swappable.overridden).to.be.true;
+				expect(swappable.value).to.equal(0);
+
+				sig.disconnect(swappable.input);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(4);
+			}, 4);
 		});
 	});
 });

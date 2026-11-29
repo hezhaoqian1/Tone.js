@@ -1,14 +1,19 @@
 import { AbstractParam } from "../core/context/AbstractParam.js";
-import { Param } from "../core/context/Param.js";
 import {
+	getAttachedParams,
+	OverridableParam,
+	Param,
+	setParamSwapHandler,
+} from "../core/context/Param.js";
+import {
+	connect,
 	disconnect,
 	InputNode,
 	OutputNode,
 	ToneAudioNode,
 	ToneAudioNodeOptions,
 } from "../core/context/ToneAudioNode.js";
-import { connect } from "../core/context/ToneAudioNode.js";
-import { Time, UnitMap, UnitName } from "../core/type/Units.js";
+import { Time, Unit, UnitMap, UnitName } from "../core/type/Units.js";
 import { isAudioParam } from "../core/util/AdvancedTypeCheck.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { isUndef } from "../core/util/TypeCheck.js";
@@ -266,16 +271,33 @@ export class Signal<TypeName extends UnitName = "number">
 
 type OverrideDestination = Param | AudioParam | Signal;
 
+interface OverridableTarget {
+	readonly disposed: boolean;
+	overridden: boolean;
+	readonly value: Unit;
+	readonly units: UnitName;
+	readonly convert: boolean;
+	readonly minValue: number;
+	readonly maxValue: number;
+	cancelScheduledValues(time: Time): unknown;
+	setValueAtTime(value: Unit, time: Time): unknown;
+}
+
 interface SignalConnection {
 	destination: OverrideDestination;
 	outputNum: number;
 	inputNum: number;
 }
 
-interface OverriddenDestination {
+interface ParamOverrideEntry {
+	count: number;
+	originalValue: Unit;
+	originalRawValue?: number;
+}
+
+interface RawOverrideEntry {
 	count: number;
 	originalValue: number;
-	target: OverrideDestination;
 }
 
 /**
@@ -284,13 +306,215 @@ interface OverriddenDestination {
 const connectedSignals = new WeakMap<OutputNode, SignalConnection[]>();
 
 /**
- * Reference-count overridden destinations so fan-in connections only restore the original value
- * once the last connected signal disconnects or disposes.
+ * Reference-count overridden Signal and Param destinations independently of any
+ * shared or swappable backing AudioParam.
  */
-const overriddenDestinations = new WeakMap<
-	OverrideDestination,
-	OverriddenDestination
->();
+const paramOverrides = new WeakMap<OverridableTarget, ParamOverrideEntry>();
+
+/**
+ * Reference-count direct signal overrides targeting native AudioParams.
+ */
+const rawOverrides = new WeakMap<AudioParam, RawOverrideEntry>();
+
+/**
+ * Return the target-unit value that corresponds to linear 0 on the backing AudioParam.
+ */
+function getOverrideZeroValue(target: OverridableTarget): number {
+	return target.units === "decibels" && target.convert ? -Infinity : 0;
+}
+
+/**
+ * Return true if the target's range permits scheduling its override zero value.
+ */
+function canZeroOverridableTarget(target: OverridableTarget): boolean {
+	const zeroValue = getOverrideZeroValue(target);
+	return zeroValue >= target.minValue && zeroValue <= target.maxValue;
+}
+
+/**
+ * Return true if any other active Param currently bound to `audioParam` has an
+ * active Signal/Param override.
+ */
+function hasActiveParamOverride(
+	audioParam: AudioParam,
+	exclude?: OverridableTarget
+): boolean {
+	const attached = getAttachedParams(audioParam);
+	if (!attached) {
+		return false;
+	}
+	for (const param of attached) {
+		if (param === exclude || param.disposed) {
+			continue;
+		}
+		const entry = paramOverrides.get(param);
+		if (entry && entry.count > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Recover the pre-override raw numeric value from an attached Param bound to
+ * `audioParam`, if any, preferring an active Param override's saved raw value
+ * before falling back to a scheduled un-overridden Param's current raw value.
+ */
+function getAttachedParamOriginalRawValue(
+	audioParam: AudioParam
+): number | undefined {
+	const attached = getAttachedParams(audioParam);
+	if (!attached) {
+		return undefined;
+	}
+	for (const param of attached) {
+		if (param.disposed) {
+			continue;
+		}
+		const entry = paramOverrides.get(param);
+		if (entry && entry.count > 0 && entry.originalRawValue !== undefined) {
+			return entry.originalRawValue;
+		}
+	}
+	for (const param of attached) {
+		if (param.disposed) {
+			continue;
+		}
+		if (param._hasScheduledValue()) {
+			return param._getRawValue();
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Restore a native AudioParam to a raw numeric value without throwing on closed or invalid contexts.
+ */
+function restoreAudioParam(audioParam: AudioParam, value: number): void {
+	try {
+		audioParam.cancelScheduledValues(0);
+		audioParam.setValueAtTime(value, 0);
+	} catch {
+		// ignore if AudioParam is on a closed or invalid context
+	}
+}
+
+/**
+ * Zero a native AudioParam without throwing on closed or invalid contexts.
+ */
+function zeroAudioParam(audioParam: AudioParam): void {
+	restoreAudioParam(audioParam, 0);
+}
+
+/**
+ * Restore an overridden Param or Signal target to its saved pre-override value.
+ */
+function restoreOverridableTarget(
+	target: OverridableTarget,
+	originalValue: Unit
+): void {
+	if (!target.disposed) {
+		target.overridden = false;
+		try {
+			target.cancelScheduledValues(0);
+		} catch {
+			// ignore if destination context is closed or disposed
+		}
+		try {
+			target.setValueAtTime(originalValue, 0);
+		} catch {
+			// ignore if destination context is closed or disposed
+		}
+	}
+}
+
+/**
+ * Suppress an un-overridden Param bound to a raw-overridden AudioParam when its
+ * range allows zeroing, preserving its pre-override value for later restoration.
+ * Returns true if the Param was mutated.
+ */
+function suppressAttachedParam(param: OverridableParam): boolean {
+	if (param.disposed || paramOverrides.has(param)) {
+		return false;
+	}
+	if (!canZeroOverridableTarget(param)) {
+		return false;
+	}
+	const originalValue = param.value;
+	const originalRawValue = param._getRawValue();
+	const zeroValue = getOverrideZeroValue(param);
+	try {
+		param.cancelScheduledValues(0);
+		param.setValueAtTime(zeroValue, 0);
+		param.overridden = true;
+		paramOverrides.set(param, {
+			count: 0,
+			originalValue,
+			originalRawValue,
+		});
+		return true;
+	} catch {
+		param.overridden = false;
+		try {
+			param.setValueAtTime(originalValue, 0);
+		} catch {
+			// ignore restore errors during rollback
+		}
+		return true;
+	}
+}
+
+setParamSwapHandler(
+	(param, oldParam, newParam) => {
+		const entry = paramOverrides.get(param);
+		const newIsRawOverridden = rawOverrides.has(newParam);
+		if (
+			oldParam !== newParam &&
+			entry &&
+			entry.count > 0 &&
+			entry.originalRawValue !== undefined &&
+			!rawOverrides.has(oldParam) &&
+			!hasActiveParamOverride(oldParam, param)
+		) {
+			restoreAudioParam(oldParam, entry.originalRawValue);
+		}
+		if (entry) {
+			if (entry.count === 0 && !newIsRawOverridden) {
+				paramOverrides.delete(param);
+				restoreOverridableTarget(param, entry.originalValue);
+			}
+		} else if (newIsRawOverridden) {
+			suppressAttachedParam(param);
+		}
+		if (newIsRawOverridden || hasActiveParamOverride(newParam)) {
+			zeroAudioParam(newParam);
+			return true;
+		}
+		return false;
+	},
+	(param, nativeParam, swappable) => {
+		const entry = paramOverrides.get(param);
+		paramOverrides.delete(param);
+		if (
+			swappable &&
+			entry &&
+			entry.count > 0 &&
+			entry.originalRawValue !== undefined &&
+			!rawOverrides.has(nativeParam) &&
+			!hasActiveParamOverride(nativeParam, param)
+		) {
+			restoreAudioParam(nativeParam, entry.originalRawValue);
+		}
+	},
+	(param, nativeParam) => {
+		if (rawOverrides.has(nativeParam)) {
+			suppressAttachedParam(param);
+			zeroAudioParam(nativeParam);
+		} else if (hasActiveParamOverride(nativeParam, param)) {
+			zeroAudioParam(nativeParam);
+		}
+	}
+);
 
 /**
  * Return true if the destination should have its value overridden when a signal connects.
@@ -319,59 +543,115 @@ function normalizeOverrideDestination(
 }
 
 /**
- * Resolve the canonical WeakMap key for an overridable destination so aliased connections
- * to Signal, Param, and its backing AudioParam share a single reference count.
+ * Resolve the underlying Web Audio node or AudioParam targeted by a connection.
  */
-function getOverrideKey(destination: OverrideDestination): OverrideDestination {
-	const normalized = normalizeOverrideDestination(destination);
-	if (normalized instanceof Param && isAudioParam(normalized.input)) {
-		return normalized.input;
+function getNativeInput(destination: InputNode): InputNode | undefined {
+	let dst: InputNode | undefined = destination;
+	while (dst instanceof ToneAudioNode || dst instanceof Param) {
+		dst = dst.input;
 	}
-	return normalized;
+	return dst;
 }
 
 /**
  * Return true if the resolved Web Audio destination is an AudioParam (which has no inputNum).
  */
 function isAudioParamDestination(destination: InputNode): boolean {
-	let dst: InputNode | undefined = destination;
-	while (dst instanceof ToneAudioNode || dst instanceof Param) {
-		dst = dst.input;
-	}
-	return isAudioParam(dst);
+	return isAudioParam(getNativeInput(destination));
+}
+
+/**
+ * Return true if `signal` already tracks a connection to the same underlying Web Audio input.
+ */
+function isAlreadyConnected(
+	signal: OutputNode,
+	destination: InputNode,
+	resolvedOutputNum: number,
+	resolvedInputNum: number
+): boolean {
+	const nativeTarget = getNativeInput(destination);
+	const ignoreInputNum = isAudioParam(nativeTarget);
+	return (
+		connectedSignals
+			.get(signal)
+			?.some(
+				(conn) =>
+					getNativeInput(conn.destination) === nativeTarget &&
+					conn.outputNum === resolvedOutputNum &&
+					(ignoreInputNum || conn.inputNum === resolvedInputNum)
+			) ?? false
+	);
 }
 
 /**
  * Restore the overridden state and previous value of a tracked signal connection.
  */
 function restoreSignalConnection(connection: SignalConnection): void {
-	const key = getOverrideKey(connection.destination);
-	const entry = overriddenDestinations.get(key);
-	if (!entry) {
-		return;
-	}
-	entry.count--;
-	if (entry.count > 0) {
-		return;
-	}
-	overriddenDestinations.delete(key);
-	const { target, originalValue } = entry;
-	if (target instanceof Signal || target instanceof Param) {
-		if (!target.disposed) {
-			target.overridden = false;
-			try {
-				target.cancelScheduledValues(0);
-				target.setValueAtTime(originalValue, 0);
-			} catch {
-				// ignore if destination context is closed or disposed
+	const normalized = normalizeOverrideDestination(connection.destination);
+	if (isAudioParam(normalized)) {
+		const rawEntry = rawOverrides.get(normalized);
+		if (!rawEntry) {
+			return;
+		}
+		rawEntry.count--;
+		if (rawEntry.count > 0) {
+			return;
+		}
+		rawOverrides.delete(normalized);
+		let activeParamOverride = false;
+		let restoredAttachedParam = false;
+		const attached = getAttachedParams(normalized);
+		if (attached) {
+			for (const param of attached) {
+				if (param.disposed) {
+					continue;
+				}
+				const paramEntry = paramOverrides.get(param);
+				if (!paramEntry) {
+					continue;
+				}
+				if (paramEntry.count > 0) {
+					activeParamOverride = true;
+				} else {
+					paramOverrides.delete(param);
+					restoreOverridableTarget(param, paramEntry.originalValue);
+					restoredAttachedParam = true;
+				}
 			}
 		}
-	} else if (isAudioParam(target)) {
-		try {
-			target.cancelScheduledValues(0);
-			target.setValueAtTime(originalValue, 0);
-		} catch {
-			// ignore if destination AudioParam is on a closed or invalid context
+		if (activeParamOverride) {
+			if (restoredAttachedParam) {
+				zeroAudioParam(normalized);
+			}
+		} else if (!restoredAttachedParam) {
+			restoreAudioParam(normalized, rawEntry.originalValue);
+		}
+	} else {
+		const entry = paramOverrides.get(normalized);
+		if (!entry || entry.count <= 0) {
+			return;
+		}
+		entry.count--;
+		if (entry.count > 0) {
+			return;
+		}
+		if (normalized.disposed) {
+			paramOverrides.delete(normalized);
+			return;
+		}
+		const nativeParam =
+			normalized instanceof Param
+				? normalized._getNativeParam()
+				: undefined;
+		if (nativeParam && rawOverrides.has(nativeParam)) {
+			// Keep the zero-count entry and saved originalValue until the last
+			// direct AudioParam override releases this backing AudioParam.
+			return;
+		}
+		paramOverrides.delete(normalized);
+		restoreOverridableTarget(normalized, entry.originalValue);
+		if (nativeParam && hasActiveParamOverride(nativeParam, normalized)) {
+			zeroAudioParam(nativeParam);
 		}
 	}
 }
@@ -408,73 +688,39 @@ export function connectSignal(
 	connect(signal, destination, outputNum, inputNum);
 	if (isOverrideDestination(destination)) {
 		const normalized = normalizeOverrideDestination(destination);
-		const key = getOverrideKey(normalized);
 		const resolvedOutputNum = outputNum || 0;
 		const resolvedInputNum = isAudioParamDestination(destination)
 			? 0
 			: inputNum || 0;
-		const existing = overriddenDestinations.get(key);
-		if (!existing) {
-			const originalValue = normalized.value;
-			try {
-				// cancel changes
-				normalized.cancelScheduledValues(0);
-				// reset the value
-				normalized.setValueAtTime(0, 0);
-				// mark the value as overridden
-				if (
-					normalized instanceof Signal ||
-					normalized instanceof Param
-				) {
-					normalized.overridden = true;
-				}
-				overriddenDestinations.set(key, {
-					count: 1,
-					originalValue,
-					target: normalized,
-				});
-			} catch (err) {
+
+		if (isAudioParam(normalized)) {
+			const existing = rawOverrides.get(normalized);
+			if (!existing) {
+				const activeParamOverride = hasActiveParamOverride(normalized);
+				const attachedOriginalRaw =
+					getAttachedParamOriginalRawValue(normalized);
+				const originalValue = attachedOriginalRaw ?? normalized.value;
+				const alreadyConnected = isAlreadyConnected(
+					signal,
+					destination,
+					resolvedOutputNum,
+					resolvedInputNum
+				);
 				try {
-					normalized.setValueAtTime(originalValue, 0);
-				} catch {
-					// ignore restore errors during rollback
-				}
-				try {
-					disconnect(signal, destination, outputNum, inputNum);
-				} catch {
-					// ignore disconnect errors during rollback
-				}
-				throw err;
-			}
-		} else {
-			if (
-				(normalized instanceof Signal || normalized instanceof Param) &&
-				isAudioParam(existing.target)
-			) {
-				const previousTarget = existing.target;
-				const alreadyConnected = connectedSignals
-					.get(signal)
-					?.some(
-						(conn) =>
-							getOverrideKey(conn.destination) === key &&
-							conn.outputNum === resolvedOutputNum
-					);
-				const originalValue = normalized.value;
-				try {
+					// cancel changes
 					normalized.cancelScheduledValues(0);
+					// reset the value
 					normalized.setValueAtTime(0, 0);
-					normalized.overridden = true;
-					existing.target = normalized;
-					existing.originalValue = originalValue;
+					rawOverrides.set(normalized, {
+						count: 1,
+						originalValue,
+					});
 				} catch (err) {
+					const rollbackValue = activeParamOverride
+						? 0
+						: originalValue;
 					try {
-						normalized.setValueAtTime(originalValue, 0);
-					} catch {
-						// ignore restore errors during rollback
-					}
-					try {
-						previousTarget.cancelScheduledValues(0);
-						previousTarget.setValueAtTime(0, 0);
+						normalized.setValueAtTime(rollbackValue, 0);
 					} catch {
 						// ignore restore errors during rollback
 					}
@@ -492,8 +738,88 @@ export function connectSignal(
 					}
 					throw err;
 				}
+				const attached = getAttachedParams(normalized);
+				if (attached) {
+					let touchedAttached = false;
+					for (const param of attached) {
+						if (suppressAttachedParam(param)) {
+							touchedAttached = true;
+						}
+					}
+					if (touchedAttached) {
+						zeroAudioParam(normalized);
+					}
+				}
+			} else {
+				existing.count++;
 			}
-			existing.count++;
+		} else {
+			const existing = paramOverrides.get(normalized);
+			if (!existing) {
+				const originalValue = normalized.value;
+				const originalRawValue =
+					normalized instanceof Param
+						? normalized._getRawValue()
+						: undefined;
+				const zeroValue = getOverrideZeroValue(normalized);
+				const alreadyConnected = isAlreadyConnected(
+					signal,
+					destination,
+					resolvedOutputNum,
+					resolvedInputNum
+				);
+				let cancelled = false;
+				try {
+					if (!canZeroOverridableTarget(normalized)) {
+						// Trigger Param's RangeError before cancelling any scheduled events
+						normalized.setValueAtTime(zeroValue, 0);
+					}
+					// cancel changes
+					normalized.cancelScheduledValues(0);
+					cancelled = true;
+					// reset the value
+					normalized.setValueAtTime(zeroValue, 0);
+					// mark the value as overridden
+					normalized.overridden = true;
+					paramOverrides.set(normalized, {
+						count: 1,
+						originalValue,
+						originalRawValue,
+					});
+				} catch (err) {
+					if (cancelled) {
+						try {
+							normalized.setValueAtTime(originalValue, 0);
+						} catch {
+							// ignore restore errors during rollback
+						}
+					}
+					if (normalized instanceof Param) {
+						const nativeParam = normalized._getNativeParam();
+						if (
+							rawOverrides.has(nativeParam) ||
+							hasActiveParamOverride(nativeParam, normalized)
+						) {
+							zeroAudioParam(nativeParam);
+						}
+					}
+					if (!alreadyConnected) {
+						try {
+							disconnect(
+								signal,
+								destination,
+								outputNum,
+								inputNum
+							);
+						} catch {
+							// ignore disconnect errors during rollback
+						}
+					}
+					throw err;
+				}
+			} else {
+				existing.count++;
+			}
 		}
 		// store the connection
 		if (!connectedSignals.has(signal)) {
@@ -525,29 +851,27 @@ export function disconnectSignal(
 	const overrideDestination = isOverrideDestination(destination)
 		? destination
 		: undefined;
-	if (overrideDestination || destination === undefined) {
-		if (connectedSignals.has(signal)) {
-			let connections = connectedSignals.get(signal)!;
+	if (connectedSignals.has(signal)) {
+		let connections = connectedSignals.get(signal)!;
 
-			if (overrideDestination) {
-				const targetKey = getOverrideKey(overrideDestination);
-				const ignoreInputNum =
-					isAudioParamDestination(overrideDestination);
-				connections = connections.filter((conn) => {
-					return (
-						getOverrideKey(conn.destination) === targetKey &&
-						(isUndef(outputNum) || conn.outputNum === outputNum) &&
-						(ignoreInputNum ||
-							isUndef(inputNum) ||
-							conn.inputNum === inputNum)
-					);
-				});
-			}
+		if (destination !== undefined) {
+			const targetNativeInput = getNativeInput(destination);
+			const ignoreInputNum = isAudioParam(targetNativeInput);
+			connections = connections.filter((conn) => {
+				return (
+					getNativeInput(conn.destination) === targetNativeInput &&
+					(isUndef(outputNum) || conn.outputNum === outputNum) &&
+					(ignoreInputNum ||
+						isUndef(inputNum) ||
+						conn.inputNum === inputNum)
+				);
+			});
+		}
 
-			if (!connections.length) {
-				throw new Error("Not connected to destination node");
-			}
+		if (connections.length) {
 			connectionsToRestore = connections;
+		} else if (overrideDestination || destination === undefined) {
+			throw new Error("Not connected to destination node");
 		}
 	}
 	try {

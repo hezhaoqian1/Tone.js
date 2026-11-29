@@ -891,6 +891,74 @@ describe("Param", () => {
 				0.015
 			);
 		});
+
+		it("preserves exact setTargetAtTime curves and subsequent exponential ramps during apply()", async () => {
+			// Fast timeConstant: exact setTargetAtTime avoids linear chord error
+			const fastBuffer = await Offline((context) => {
+				const dummy = context.createConstantSource();
+				const srcParam = new Param({
+					context,
+					param: dummy.offset,
+					value: 0,
+				});
+				srcParam.setValueAtTime(0, 0);
+				srcParam.setTargetAtTime(1, 0, 0.05);
+
+				const source = context.createConstantSource();
+				source.start(0);
+				connect(source, context.destination);
+				srcParam.apply(source.offset);
+			}, 0.2);
+			expect(fastBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				1 - Math.exp(-1),
+				0.01
+			);
+
+			// Bounded setTargetAtTime: no flat last 10% before next setValueAtTime
+			const boundedBuffer = await Offline((context) => {
+				const dummy = context.createConstantSource();
+				const srcParam = new Param({
+					context,
+					param: dummy.offset,
+					value: 0,
+				});
+				srcParam.setValueAtTime(0, 0);
+				srcParam.setTargetAtTime(1, 0, 0.5);
+				srcParam.setValueAtTime(0, 0.2);
+
+				const source = context.createConstantSource();
+				source.start(0);
+				connect(source, context.destination);
+				srcParam.apply(source.offset);
+			}, 0.25);
+			expect(boundedBuffer.getValueAtTime(0.199)).to.be.closeTo(
+				1 - Math.exp(-0.199 / 0.5),
+				0.01
+			);
+			expect(boundedBuffer.getValueAtTime(0.21)).to.be.closeTo(0, 0.01);
+
+			// setTargetAtTime followed by exponentialRampToValueAtTime keeps exponential curve
+			const expRampBuffer = await Offline((context) => {
+				const dummy = context.createConstantSource();
+				const srcParam = new Param({
+					context,
+					param: dummy.offset,
+					value: 1,
+				});
+				srcParam.setValueAtTime(1, 0);
+				srcParam.setTargetAtTime(10, 0, 0.2);
+				srcParam.exponentialRampToValueAtTime(100, 1.0);
+
+				const source = context.createConstantSource();
+				source.start(0);
+				connect(source, context.destination);
+				srcParam.apply(source.offset);
+			}, 1.05);
+			expect(expRampBuffer.getValueAtTime(0.85)).to.be.closeTo(
+				Math.pow(100, 0.85),
+				0.2
+			);
+		});
 	});
 
 	context("Unit Conversions", () => {

@@ -496,5 +496,60 @@ describe("SyncedSignal", () => {
 			expect(pausedBuffer.getValueAtTime(0.25)).to.be.closeTo(0.2, 0.02);
 			expect(pausedBuffer.getValueAtTime(0.45)).to.be.closeTo(0.8, 0.02);
 		});
+
+		it("evaluates chained and same-timestamp setTargetAtTime curves without sawtooth jumps", async () => {
+			const chainedBuffer = await Offline(
+				({ transport }) => {
+					const sig = new SyncedSignal(0).toDestination();
+					sig.setValueAtTime(0, 0);
+					sig.setTargetAtTime(1, 0, 0.2);
+					sig.setTargetAtTime(0, 0.2, 0.2);
+					transport.start(0);
+				},
+				0.5,
+				1
+			);
+			const at02 = 1 - Math.exp(-0.2 / 0.2);
+			chainedBuffer.forEach((sample, time) => {
+				const expected =
+					time <= 0.2
+						? 1 - Math.exp(-time / 0.2)
+						: at02 * Math.exp(-(time - 0.2) / 0.2);
+				expect(sample).to.be.closeTo(expected, 0.015);
+			});
+
+			const sameTimeBuffer = await Offline(
+				({ transport }) => {
+					const sig = new SyncedSignal(0).toDestination();
+					sig.setValueAtTime(0, 0);
+					sig.setTargetAtTime(1, 0, 0.2);
+					sig.setTargetAtTime(0.5, 0, 0.1);
+					transport.start(0);
+				},
+				0.2,
+				1
+			);
+			sameTimeBuffer.forEach((sample, time) => {
+				const expected = 0.5 * (1 - Math.exp(-time / 0.1));
+				expect(sample).to.be.closeTo(expected, 0.015);
+			});
+		});
+
+		it("updates output when setting value while Transport is started at 0 BPM", async () => {
+			const buffer = await Offline(
+				({ transport }) => {
+					transport.bpm.value = 0;
+					const sig = new SyncedSignal(1).toDestination();
+					transport.start(0);
+					return atTime(0.1, () => {
+						sig.value = 5;
+					});
+				},
+				0.3,
+				1
+			);
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(0.25)).to.be.closeTo(5, 0.01);
+		});
 	});
 });

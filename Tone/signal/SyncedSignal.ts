@@ -57,52 +57,9 @@ class SyncedScheduleParam<
 			after = before;
 			before = this._events.previousEvent(before);
 		}
-		let value = this._initialValue;
-		if (before === null) {
-			value = this._initialValue;
-		} else if (
-			after !== null &&
-			(after.type === "linearRampToValueAtTime" ||
-				after.type === "exponentialRampToValueAtTime")
-		) {
-			let beforeValue = before.value;
-			if (before.type === "setTargetAtTime") {
-				const previous = this._events.previousEvent(before);
-				beforeValue =
-					previous === null ? this._initialValue : previous.value;
-			}
-			if (after.type === "linearRampToValueAtTime") {
-				value = this._linearInterpolate(
-					before.time,
-					beforeValue,
-					after.time,
-					after.value,
-					computedTime
-				);
-			} else {
-				value = this._exponentialInterpolate(
-					before.time,
-					beforeValue,
-					after.time,
-					after.value,
-					computedTime
-				);
-			}
-		} else if (before.type === "setTargetAtTime") {
-			const previous = this._events.previousEvent(before);
-			const previousVal =
-				previous === null ? this._initialValue : previous.value;
-			value = this._exponentialApproach(
-				before.time,
-				previousVal,
-				before.value,
-				before.constant,
-				computedTime
-			);
-		} else {
-			value = before.value;
-		}
-		return this._toType(value);
+		return this._toType(
+			this._getValueAtEvents(before, after, computedTime)
+		);
 	}
 }
 
@@ -309,12 +266,11 @@ export class SyncedSignal<
 		return super.getValueAtTime(this.context.transport.seconds);
 	}
 	set value(value: UnitMap[TypeName]) {
-		const transportTime = this.context.transport.seconds;
+		const now = this.now();
+		const transportTime = this.context.transport.getSecondsAtTime(now);
 		super.cancelScheduledValues(transportTime);
 		super.setValueAtTime(value, transportTime);
-		if (this.context.transport.state !== "started") {
-			this._anchorValue(this.now());
-		}
+		this._anchorValue(now);
 	}
 
 	getValueAtTime(time: TransportTime): UnitMap[TypeName] {
