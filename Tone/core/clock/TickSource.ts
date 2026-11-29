@@ -527,6 +527,83 @@ export class TickSource<
 	}
 
 	/**
+	 * Invoke the callback at ticks within [startTime, endTime) until either
+	 * the range finishes or the state timeline is mutated during a callback.
+	 * Returns the timestamp of the tick that mutated state, or null if the
+	 * range completed without state mutation.
+	 * @internal
+	 */
+	forEachTickUntilStateChange(
+		startTime: Seconds,
+		endTime: Seconds,
+		callback: (when: Seconds, ticks: Ticks) => void,
+		minExclusiveTime: Seconds | null = null
+	): Seconds | null {
+		if (!(startTime < endTime) || this.disposed) {
+			return null;
+		}
+
+		const stateVersion = this._stateVersion;
+		const segments = this._getStartedSegments(startTime, endTime);
+		let error: Error | null = null;
+		let mutatedAt: Seconds | null = null;
+
+		for (const { originTime, segStart, segEnd, stopTime } of segments) {
+			const origin = this.frequency.getTicksAtTime(originTime);
+			const firstTickTime = this._getFrequencyResumeTimeAt(originTime);
+			if (!isFinite(firstTickTime) || firstTickTime >= segEnd) {
+				continue;
+			}
+			let t = Math.max(
+				0,
+				Math.floor(this.frequency.getTicksAtTime(segStart) - origin) - 1
+			);
+			while (true) {
+				const time =
+					t === 0
+						? firstTickTime
+						: this.frequency.getTimeOfTick(origin + t);
+				t++;
+				if (
+					!isFinite(time) ||
+					time >= segEnd ||
+					(stopTime !== undefined && GTE(time, stopTime))
+				) {
+					break;
+				}
+				if (
+					time < segStart ||
+					(minExclusiveTime !== null && !GT(time, minExclusiveTime))
+				) {
+					continue;
+				}
+				try {
+					callback(time, Math.round(this.getTicksAtTime(time)));
+				} catch (e) {
+					error = e as Error;
+					break;
+				}
+				if (this.disposed) {
+					break;
+				}
+				if (this._stateVersion !== stateVersion) {
+					mutatedAt = time;
+					break;
+				}
+			}
+			if (error || this.disposed || mutatedAt !== null) {
+				break;
+			}
+		}
+
+		if (error) {
+			throw error;
+		}
+
+		return mutatedAt;
+	}
+
+	/**
 	 * Invoke the callback event at all scheduled ticks between the
 	 * start time and the end time
 	 * @param  startTime  The beginning of the search range
@@ -544,73 +621,19 @@ export class TickSource<
 
 		let cursor = startTime;
 		let minNextTime: Seconds | null = null;
-		let error: Error | null = null;
 
-		while (cursor < endTime && !this.disposed && !error) {
-			const stateVersion = this._stateVersion;
-			const segments = this._getStartedSegments(cursor, endTime);
-			let restarted = false;
-
-			for (const { originTime, segStart, segEnd, stopTime } of segments) {
-				const origin = this.frequency.getTicksAtTime(originTime);
-				const firstTickTime =
-					this._getFrequencyResumeTimeAt(originTime);
-				if (!isFinite(firstTickTime) || firstTickTime >= segEnd) {
-					continue;
-				}
-				let t = Math.max(
-					0,
-					Math.floor(
-						this.frequency.getTicksAtTime(segStart) - origin
-					) - 1
-				);
-				while (true) {
-					const time =
-						t === 0
-							? firstTickTime
-							: this.frequency.getTimeOfTick(origin + t);
-					t++;
-					if (
-						!isFinite(time) ||
-						time >= segEnd ||
-						(stopTime !== undefined && GTE(time, stopTime))
-					) {
-						break;
-					}
-					if (
-						time < segStart ||
-						(minNextTime !== null && !GT(time, minNextTime))
-					) {
-						continue;
-					}
-					try {
-						callback(time, Math.round(this.getTicksAtTime(time)));
-					} catch (e) {
-						error = e as Error;
-						break;
-					}
-					if (this.disposed) {
-						break;
-					}
-					if (this._stateVersion !== stateVersion) {
-						cursor = time;
-						minNextTime = time;
-						restarted = true;
-						break;
-					}
-				}
-				if (error || this.disposed || restarted) {
-					break;
-				}
-			}
-
-			if (!restarted) {
+		while (cursor < endTime && !this.disposed) {
+			const mutatedAt = this.forEachTickUntilStateChange(
+				cursor,
+				endTime,
+				callback,
+				minNextTime
+			);
+			if (mutatedAt === null) {
 				break;
 			}
-		}
-
-		if (error) {
-			throw error;
+			cursor = mutatedAt;
+			minNextTime = mutatedAt;
 		}
 
 		return this;
