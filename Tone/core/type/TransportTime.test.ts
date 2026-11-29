@@ -2,9 +2,10 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
+import { OfflineContext } from "../context/OfflineContext.js";
 import { getContext } from "../Global.js";
 import { Frequency } from "./Frequency.js";
-import { Ticks } from "./Ticks.js";
+import { Ticks, TicksClass } from "./Ticks.js";
 import { Time, TimeClass } from "./Time.js";
 import { TransportTime, TransportTimeClass } from "./TransportTime.js";
 
@@ -528,6 +529,76 @@ describe("TransportTimeClass", () => {
 			expect(midNoArgTicks).to.equal(371);
 			expect(midPlusZeroTicks).to.equal(371);
 			expect(midPlusQuarterTicks).to.equal(563);
+		});
+
+		it("converts wrapped cross-context TransportTimeClass and TicksClass values using target context BPM and PPQ", () => {
+			const ctx1 = new OfflineContext(1, 0.1, 44100);
+			const ctx2 = new OfflineContext(1, 0.1, 44100);
+			try {
+				ctx1.transport.bpm.value = 120;
+				ctx2.transport.bpm.value = 60;
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, 1)
+					).toTicks()
+				).to.equal(192);
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, "4n")
+					).toTicks()
+				).to.equal(96);
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TicksClass(ctx1, 192)
+					).toTicks()
+				).to.equal(96);
+
+				ctx1.transport.bpm.value = 0;
+				ctx2.transport.bpm.value = 120;
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, 1)
+					).toTicks()
+				).to.equal(384);
+				expect(
+					new TransportTimeClass(
+						ctx1,
+						new TicksClass(ctx1, 192)
+					).toTicks()
+				).to.equal(192);
+
+				ctx1.transport.bpm.value = 120;
+				ctx2.transport.bpm.value = 0;
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, 1)
+					).toTicks()
+				).to.equal(0);
+
+				ctx1.transport.bpm.value = 120;
+				ctx2.transport.bpm.value = 120;
+				ctx2.transport.PPQ = 384;
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, "4n")
+					).toTicks()
+				).to.equal(384);
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TicksClass(ctx1, 192)
+					).toTicks()
+				).to.equal(384);
+			} finally {
+				ctx1.dispose();
+				ctx2.dispose();
+			}
 		});
 	});
 });

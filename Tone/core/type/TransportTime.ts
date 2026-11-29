@@ -62,7 +62,10 @@ export class TransportTimeClass<
 	 * Return the time in ticks.
 	 */
 	toTicks(): Ticks {
-		if (this._val instanceof TransportTimeClass) {
+		if (
+			this._val instanceof TransportTimeClass &&
+			this._val.context === this.context
+		) {
 			return this._val.toTicks();
 		}
 		if (isUndef(this._val)) {
