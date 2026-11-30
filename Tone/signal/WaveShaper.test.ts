@@ -153,6 +153,62 @@ describe("WaveShaper", () => {
 			}
 		});
 
+		it("validates invalid curves synchronously and clones deferred curves while suspended", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			let bad: WaveShaper | undefined;
+			let good: WaveShaper | undefined;
+			let cloned: WaveShaper | undefined;
+			try {
+				await ac.suspend();
+				expect(ctx.state).to.equal("suspended");
+				bad = new WaveShaper({ context: ctx });
+				good = new WaveShaper({ context: ctx, mapping: [-1, 1] });
+				cloned = new WaveShaper({ context: ctx });
+
+				expect(() => {
+					bad!.curve = new Float32Array([0]);
+				}).to.throw();
+				expect(() => {
+					bad!.curve = new Float32Array(0);
+				}).to.throw();
+				expect(() => {
+					bad!.setMap(() => 0, 1);
+				}).to.throw();
+				expect(bad.curve).to.equal(null);
+
+				const sourceCurve = new Float32Array([-1, 1]);
+				cloned.curve = sourceCurve;
+				sourceCurve[0] = 0.5;
+				sourceCurve[1] = 0.5;
+				expect(Array.from(cloned.curve!)).to.deep.equal([-1, 1]);
+
+				const running = new Promise<void>((resolve) => {
+					const onStateChange = (state: AudioContextState) => {
+						if (state === "running") {
+							ctx.off("statechange", onStateChange);
+							resolve();
+						}
+					};
+					ctx.on("statechange", onStateChange);
+				});
+				await ctx.resume();
+				await running;
+
+				expect(bad.input.curve).to.equal(null);
+				expect(good.input.curve).to.not.equal(null);
+				expect(Array.from(good.input.curve!)).to.deep.equal([-1, 1]);
+				expect(cloned.input.curve).to.not.equal(null);
+				expect(Array.from(cloned.input.curve!)).to.deep.equal([-1, 1]);
+			} finally {
+				bad?.dispose();
+				good?.dispose();
+				cloned?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
 		it("honors options.curve in constructor with mapping taking precedence", () => {
 			const waveshaper = new WaveShaper({ curve: [-1, -1, 1] });
 			const typedWaveshaper = new WaveShaper({

@@ -133,7 +133,14 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 			return;
 		}
 		if (!this.context.isOffline && this.context.state === "suspended") {
-			this._pendingCurve = mapping;
+			if (
+				mapping !== null &&
+				(!(mapping instanceof Float32Array) || mapping.length < 2)
+			) {
+				this._shaper.curve = mapping;
+				return;
+			}
+			this._pendingCurve = mapping ? new Float32Array(mapping) : null;
 			this._hasPendingCurve = true;
 			if (!this._waitingForRunning) {
 				this._waitingForRunning = true;
@@ -150,9 +157,9 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 			}
 			return;
 		}
+		this._shaper.curve = mapping;
 		this._pendingCurve = null;
 		this._hasPendingCurve = false;
-		this._shaper.curve = mapping;
 	}
 
 	/**
