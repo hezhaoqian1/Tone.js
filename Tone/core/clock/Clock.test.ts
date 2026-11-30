@@ -947,6 +947,47 @@ describe("Clock", () => {
 			}, 200);
 		});
 
+		it("emits resolved tick offset on immediate 'start' events without an explicit offset", async () => {
+			const freshStarts: Array<[number, number | undefined]> = [];
+			await Offline(() => {
+				const clock = new Clock(noOp, 20);
+				clock.on("start", (time, offset) => {
+					freshStarts.push([time, offset]);
+				});
+				return atTime(0.08, () => {
+					clock.start(0.02);
+				});
+			}, 0.12);
+			expect(freshStarts).to.have.lengthOf(1);
+			expect(freshStarts[0][0]).to.be.closeTo(0.02, 1e-6);
+			expect(freshStarts[0][1]).to.equal(0);
+
+			const resumedStarts: Array<[number, number | undefined]> = [];
+			await Offline(() => {
+				const clock = new Clock(noOp, 20);
+				clock.on("start", (time, offset) => {
+					resumedStarts.push([time, offset]);
+				});
+				clock.start(0).pause(0.05);
+				const resumePast = atTime(0.08, () => {
+					clock.start(0.06);
+				});
+				const restartExplicit = atTime(0.12, () => {
+					clock.stop(0.1).start(0.11, 7);
+				});
+				return (time) => {
+					resumePast(time);
+					restartExplicit(time);
+				};
+			}, 0.16);
+			expect(resumedStarts).to.have.lengthOf(3);
+			expect(resumedStarts[0][1]).to.equal(0);
+			expect(resumedStarts[1][0]).to.be.closeTo(0.06, 1e-6);
+			expect(resumedStarts[1][1]).to.be.closeTo(1, 1e-6);
+			expect(resumedStarts[2][0]).to.be.closeTo(0.11, 1e-6);
+			expect(resumedStarts[2][1]).to.equal(7);
+		});
+
 		it("clears all mixed-in Emitter listeners on dispose", () => {
 			const clock = new Clock(noOp, 10);
 			let calls = 0;

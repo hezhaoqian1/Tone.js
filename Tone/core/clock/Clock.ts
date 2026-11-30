@@ -180,7 +180,11 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 			this._tickSource.start(computedTime, offset);
 			if (this._shouldEmitImmediately(computedTime)) {
 				this._markActiveRangeEventEmitted(stateEvent);
-				this.emit("start", computedTime, offset);
+				this.emit(
+					"start",
+					computedTime,
+					offset ?? this._tickSource.getTicksAtTime(computedTime)
+				);
 			}
 		}
 		return this;
