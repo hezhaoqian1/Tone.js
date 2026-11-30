@@ -336,5 +336,55 @@ describe("Meter", () => {
 				fft.dispose();
 			}
 		});
+
+		it("preserves smoothing release decay when input drops to silence before clamping below minValue", () => {
+			const meter = new Meter({ smoothing: 0.8, normalRange: true });
+			const stereoMeter = new Meter({
+				smoothing: 0.5,
+				normalRange: true,
+				channelCount: 2,
+			});
+			try {
+				const loud = new Float32Array(256).fill(0.5);
+				const silent = new Float32Array(256).fill(0);
+				const monoAnalyser = (
+					meter as unknown as {
+						_analyser: { getValue: () => Float32Array };
+					}
+				)._analyser;
+				const monoStub = sinon.stub(monoAnalyser, "getValue");
+				monoStub.onFirstCall().returns(loud);
+				monoStub.returns(silent);
+
+				expect(meter.getValue()).to.be.closeTo(0.5, 1e-6);
+				expect(meter.getValue()).to.be.closeTo(0.4, 1e-6);
+				expect(meter.getValue()).to.be.closeTo(0.32, 1e-6);
+				let decayed = 0;
+				for (let i = 0; i < 50; i++) {
+					decayed = meter.getValue();
+				}
+				expect(decayed).to.equal(0);
+
+				const stereoAnalyser = (
+					stereoMeter as unknown as {
+						_analyser: { getValue: () => Float32Array[] };
+					}
+				)._analyser;
+				const stereoStub = sinon.stub(stereoAnalyser, "getValue");
+				stereoStub.onFirstCall().returns([loud, silent]);
+				stereoStub.returns([silent, silent]);
+
+				const firstStereo = stereoMeter.getValue();
+				expect(firstStereo[0]).to.be.closeTo(0.5, 1e-6);
+				expect(firstStereo[1]).to.equal(0);
+				const secondStereo = stereoMeter.getValue();
+				expect(secondStereo[0]).to.be.closeTo(0.25, 1e-6);
+				expect(secondStereo[1]).to.equal(0);
+			} finally {
+				sinon.restore();
+				meter.dispose();
+				stereoMeter.dispose();
+			}
+		});
 	});
 });

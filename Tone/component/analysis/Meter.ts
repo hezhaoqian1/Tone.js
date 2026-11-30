@@ -110,16 +110,10 @@ export class Meter<ChannelCount extends number = 1> extends MeterBase<
 				0
 			);
 			const rms = Math.sqrt(totalSquared / values.length);
-			if (rms < this.minValue) {
-				this._rms[channel] = 0;
-			} else {
-				// the rms can only fall at the rate of the smoothing
-				// but can jump up instantly
-				this._rms[channel] = Math.max(
-					rms,
-					this._rms[channel] * this.smoothing
-				);
-			}
+			// the rms can only fall at the rate of the smoothing
+			// but can jump up instantly
+			const smoothed = Math.max(rms, this._rms[channel] * this.smoothing);
+			this._rms[channel] = smoothed < this.minValue ? 0 : smoothed;
 			return this.normalRange
 				? this._rms[channel]
 				: gainToDb(this._rms[channel]);
