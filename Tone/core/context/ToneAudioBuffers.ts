@@ -146,6 +146,22 @@ export class ToneAudioBuffers extends Tone {
 	}
 
 	/**
+	 * Wrap a callback so it does not fire after this instance is disposed.
+	 */
+	private _guardCallback<T extends unknown[]>(
+		callback?: (...args: T) => void
+	): (...args: T) => void {
+		if (!callback || callback === noOp) {
+			return noOp;
+		}
+		return (...args: T) => {
+			if (!this.disposed) {
+				callback(...args);
+			}
+		};
+	}
+
+	/**
 	 * Add a buffer by name and url to the Buffers
 	 * @param  name      A unique name to give the buffer
 	 * @param  url  Either the url of the buffer, or a buffer which will be added with the given name.
@@ -158,6 +174,8 @@ export class ToneAudioBuffers extends Tone {
 		callback: () => void = noOp,
 		onerror: (e: Error) => void = noOp
 	): this {
+		const guardedCallback = this._guardCallback(callback);
+		const guardedError = this._guardCallback(onerror);
 		if (isString(url)) {
 			// don't include the baseUrl if the url is a base64 encoded sound
 			if (
@@ -168,12 +186,16 @@ export class ToneAudioBuffers extends Tone {
 			}
 			this._buffers.set(
 				name.toString(),
-				new ToneAudioBuffer(this.baseUrl + url, callback, onerror)
+				new ToneAudioBuffer(
+					this.baseUrl + url,
+					guardedCallback,
+					guardedError
+				)
 			);
 		} else {
 			this._buffers.set(
 				name.toString(),
-				new ToneAudioBuffer(url, callback, onerror)
+				new ToneAudioBuffer(url, guardedCallback, guardedError)
 			);
 		}
 		return this;

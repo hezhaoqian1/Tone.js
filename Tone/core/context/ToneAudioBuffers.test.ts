@@ -229,4 +229,56 @@ describe("ToneAudioBuffers", () => {
 		await ToneAudioBuffer.loaded();
 		expect(onloadCalled).to.be.false;
 	});
+
+	it("does not invoke onerror or add() callbacks after dispose when pending URL loads settle", async () => {
+		let ctorErrorCalled = false;
+		const ctorBuffers = new ToneAudioBuffers({
+			urls: {
+				missing: "./nosuchfile.wav",
+			},
+			onerror: () => {
+				ctorErrorCalled = true;
+			},
+		});
+		ctorBuffers.dispose();
+
+		let addLoadCalled = false;
+		let addErrorCalled = false;
+		const addBuffers = new ToneAudioBuffers();
+		addBuffers.add(
+			"sine",
+			testFile,
+			() => {
+				addLoadCalled = true;
+			},
+			() => {
+				addErrorCalled = true;
+			}
+		);
+		addBuffers.add(
+			"missing",
+			"./nosuchfile.wav",
+			() => {
+				addLoadCalled = true;
+			},
+			() => {
+				addErrorCalled = true;
+			}
+		);
+		addBuffers.dispose();
+
+		while (ToneAudioBuffer.downloads.length > 0) {
+			try {
+				await ToneAudioBuffer.loaded();
+			} catch {
+				// expected rejection from ./nosuchfile.wav
+			}
+		}
+		await Promise.resolve();
+		await Promise.resolve();
+
+		expect(ctorErrorCalled).to.be.false;
+		expect(addLoadCalled).to.be.false;
+		expect(addErrorCalled).to.be.false;
+	});
 });
