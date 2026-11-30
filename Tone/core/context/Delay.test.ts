@@ -2,7 +2,9 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { connectFrom, connectTo } from "../../../test/helper/Connect.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Signal } from "../../signal/Signal.js";
 import { connect } from "../context/ToneAudioNode.js";
 import { Delay } from "./Delay.js";
 
@@ -101,5 +103,44 @@ describe("Delay", () => {
 			const delay = new Delay().toDestination();
 			connect(input, delay);
 		});
+	});
+
+	it("delays audio beyond default maxDelay when constructor delayTime exceeds maxDelay", async () => {
+		const buffer = await Offline(
+			() => {
+				const delay = new Delay(1.5).toDestination();
+				expect(delay.maxDelay).to.equal(1.5);
+				const sig = new Signal(0).connect(delay);
+				sig.setValueAtTime(1, 0);
+				sig.setValueAtTime(0, 0.05);
+			},
+			1.8,
+			1,
+			44100
+		);
+		expect(buffer.getValueAtTime(0.02)).to.equal(0);
+		expect(buffer.getValueAtTime(1.02)).to.equal(0);
+		expect(buffer.getValueAtTime(1.52)).to.be.closeTo(1, 0.01);
+		expect(buffer.getValueAtTime(1.65)).to.equal(0);
+
+		const explicitBuffer = await Offline(
+			() => {
+				const delay = new Delay({
+					delayTime: 1.5,
+					maxDelay: 0.5,
+				}).toDestination();
+				expect(delay.maxDelay).to.equal(1.5);
+				const sig = new Signal(0).connect(delay);
+				sig.setValueAtTime(1, 0);
+				sig.setValueAtTime(0, 0.05);
+			},
+			1.8,
+			1,
+			44100
+		);
+		expect(explicitBuffer.getValueAtTime(0.52)).to.equal(0);
+		expect(explicitBuffer.getValueAtTime(1.02)).to.equal(0);
+		expect(explicitBuffer.getValueAtTime(1.52)).to.be.closeTo(1, 0.01);
+		expect(explicitBuffer.getValueAtTime(1.65)).to.equal(0);
 	});
 });

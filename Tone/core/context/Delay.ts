@@ -69,7 +69,7 @@ export class Delay extends ToneAudioNode<DelayOptions> {
 		this._delayNode =
 			this.input =
 			this.output =
-				this.context.createDelay(maxDelayInSeconds);
+				this.context.createDelay(this._maxDelay);
 
 		this.delayTime = new Param({
 			context: this.context,
