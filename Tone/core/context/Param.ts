@@ -479,12 +479,7 @@ export class Param<TypeName extends UnitName = "number">
 
 	setRampPoint(time: Time): this {
 		time = this.toSeconds(time);
-		let currentVal = this.getValueAtTime(time);
 		this.cancelAndHoldAtTime(time);
-		if (this._fromType(currentVal) === 0) {
-			currentVal = this._toType(this._minOutput);
-		}
-		this.setValueAtTime(currentVal, time);
 		return this;
 	}
 
@@ -511,10 +506,33 @@ export class Param<TypeName extends UnitName = "number">
 		endTime: Time
 	): this {
 		let numericValue = this._fromType(value);
-		// the value can't be 0
-		numericValue = EQ(numericValue, 0) ? this._minOutput : numericValue;
-		this._assertRange(numericValue);
 		const computedTime = this.toSeconds(endTime);
+		// the value can't be 0
+		if (EQ(numericValue, 0)) {
+			const rawMin = this._fromType(this.minValue);
+			const rawMax = this._fromType(this.maxValue);
+			let startVal = this._initialValue;
+			if (isFinite(computedTime)) {
+				let prev = this._events.get(computedTime);
+				while (prev && prev.time > computedTime) {
+					prev = this._events.previousEvent(prev);
+				}
+				if (prev !== null) {
+					startVal =
+						prev.type === "setTargetAtTime"
+							? this._getValueBeforeEvent(prev)
+							: prev.value;
+				}
+			}
+			const useNegative =
+				!this.overridden &&
+				rawMin <= -this._minOutput &&
+				(rawMax < this._minOutput ||
+					startVal < 0 ||
+					(startVal === 0 && numericValue < 0));
+			numericValue = useNegative ? -this._minOutput : this._minOutput;
+		}
+		this._assertRange(numericValue);
 		assert(
 			isFinite(numericValue) && isFinite(computedTime),
 			`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
@@ -542,6 +560,20 @@ export class Param<TypeName extends UnitName = "number">
 	): this {
 		startTime = this.toSeconds(startTime);
 		this.setRampPoint(startTime);
+		if (!this.overridden && this._getRawValueAtTime(startTime) === 0) {
+			const targetVal = this._fromType(value);
+			const minStart =
+				targetVal < 0 || this._fromType(this.maxValue) < this._minOutput
+					? -this._minOutput
+					: this._minOutput;
+			if (
+				isFinite(targetVal) &&
+				minStart >= this._fromType(this.minValue) &&
+				minStart <= this._fromType(this.maxValue)
+			) {
+				this.setValueAtTime(this._toType(minStart), startTime);
+			}
+		}
 		this.exponentialRampToValueAtTime(
 			value,
 			startTime + this.toSeconds(rampTime)
@@ -742,7 +774,7 @@ export class Param<TypeName extends UnitName = "number">
 		if (
 			this.units === "frequency" ||
 			this.units === "bpm" ||
-			this.units === "decibels"
+			(this.units === "decibels" && this.convert)
 		) {
 			this.exponentialRampTo(value, rampTime, startTime);
 		} else {

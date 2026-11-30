@@ -1,6 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { Compressor } from "./Compressor.js";
 
@@ -85,6 +86,45 @@ describe("Compressor", () => {
 			expect(comp.attack.value).to.be.closeTo(values.attack, 0.01);
 			expect(comp.knee.value).to.equal(values.knee);
 			comp.dispose();
+		});
+
+		it("can ramp threshold and knee across 0 dB without throwing", async () => {
+			await Offline(() => {
+				const comp = new Compressor().toDestination();
+				comp.threshold.value = -24;
+				comp.threshold.rampTo(-6, 0.2, 0);
+				expect(comp.threshold.getValueAtTime(0.1)).to.be.closeTo(
+					-15,
+					0.5
+				);
+				expect(() => {
+					comp.threshold.rampTo(0, 0.2, 0.2);
+				}).to.not.throw();
+				expect(comp.threshold.getValueAtTime(0.3)).to.be.closeTo(
+					-3,
+					0.5
+				);
+				expect(comp.threshold.getValueAtTime(0.4)).to.be.closeTo(
+					0,
+					0.01
+				);
+				expect(() => {
+					comp.threshold.rampTo(-20, 0.2, 0.4);
+				}).to.not.throw();
+				expect(comp.threshold.getValueAtTime(0.5)).to.be.closeTo(
+					-10,
+					0.5
+				);
+				expect(comp.threshold.getValueAtTime(0.6)).to.be.closeTo(
+					-20,
+					0.01
+				);
+
+				comp.knee.value = 0;
+				comp.knee.rampTo(30, 0.2, 0);
+				expect(comp.knee.getValueAtTime(0.1)).to.be.closeTo(15, 0.5);
+				expect(comp.knee.getValueAtTime(0.2)).to.be.closeTo(30, 0.01);
+			}, 0.65);
 		});
 	});
 });

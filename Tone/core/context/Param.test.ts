@@ -573,6 +573,234 @@ describe("Param", () => {
 			);
 			expect(testBuffer.getValueAtTime(0)).to.be.closeTo(-10, 0.01);
 		});
+
+		it("ramps convert:false decibels linearly and handles 0 dB on maxValue <= 0 params", async () => {
+			let param!: Param<"decibels">;
+			const buffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					param = new Param<"decibels">({
+						context,
+						convert: false,
+						maxValue: 0,
+						minValue: -100,
+						param: source.offset,
+						units: "decibels",
+						value: -24,
+					});
+					param.rampTo(-6, 0.2, 0);
+					expect(() => {
+						param.rampTo(0, 0.2, 0.2);
+					}).to.not.throw();
+					expect(() => {
+						param.rampTo(-20, 0.2, 0.4);
+					}).to.not.throw();
+				},
+				0.65,
+				1
+			);
+			expect(param.getValueAtTime(0.1)).to.be.closeTo(-15, 0.5);
+			expect(buffer.getValueAtTime(0.1)).to.be.closeTo(-15, 0.5);
+			expect(param.getValueAtTime(0.3)).to.be.closeTo(-3, 0.5);
+			expect(buffer.getValueAtTime(0.3)).to.be.closeTo(-3, 0.5);
+			expect(param.getValueAtTime(0.4)).to.be.closeTo(0, 0.01);
+			expect(buffer.getValueAtTime(0.4)).to.be.closeTo(0, 0.05);
+			expect(param.getValueAtTime(0.5)).to.be.closeTo(-10, 0.5);
+			expect(buffer.getValueAtTime(0.5)).to.be.closeTo(-10, 0.5);
+			expect(param.getValueAtTime(0.6)).to.be.closeTo(-20, 0.01);
+			expect(buffer.getValueAtTime(0.6)).to.be.closeTo(-20, 0.05);
+		});
+
+		it("preserves exact zero in setRampPoint, linearRampTo, and targetRampTo while keeping exponentialRampTo from zero", async () => {
+			let linearParam!: Param<"decibels">;
+			const linearBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					linearParam = new Param<"decibels">({
+						context,
+						convert: false,
+						maxValue: 0,
+						minValue: -100,
+						param: source.offset,
+						units: "decibels",
+						value: 0,
+					});
+					expect(() => {
+						linearParam.setRampPoint(0);
+					}).to.not.throw();
+					expect(linearParam.getValueAtTime(0)).to.equal(0);
+					expect(() => {
+						linearParam.linearRampTo(-20, 0.1, 0);
+					}).to.not.throw();
+				},
+				0.15,
+				1
+			);
+			expect(linearParam.getValueAtTime(0)).to.equal(0);
+			expect(linearParam.getValueAtTime(0.05)).to.be.closeTo(-10, 0.5);
+			expect(linearBuffer.getValueAtTime(0.05)).to.be.closeTo(-10, 0.5);
+			expect(linearParam.getValueAtTime(0.1)).to.be.closeTo(-20, 0.01);
+			expect(linearBuffer.getValueAtTime(0.1)).to.be.closeTo(-20, 0.05);
+
+			let targetParam!: Param<"decibels">;
+			const targetBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					targetParam = new Param<"decibels">({
+						context,
+						convert: false,
+						maxValue: 0,
+						minValue: -100,
+						param: source.offset,
+						units: "decibels",
+						value: 0,
+					});
+					expect(() => {
+						targetParam.targetRampTo(-20, 0.1, 0);
+					}).to.not.throw();
+				},
+				0.15,
+				1
+			);
+			expect(targetParam.getValueAtTime(0)).to.equal(0);
+			expect(targetParam.getValueAtTime(0.1)).to.be.closeTo(-20, 0.01);
+			expect(targetBuffer.getValueAtTime(0.1)).to.be.closeTo(-20, 0.05);
+
+			let exponentialParam!: Param<"decibels">;
+			const exponentialBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					exponentialParam = new Param<"decibels">({
+						context,
+						convert: false,
+						maxValue: 0,
+						minValue: -100,
+						param: source.offset,
+						units: "decibels",
+						value: 0,
+					});
+					expect(() => {
+						exponentialParam.exponentialRampTo(-20, 0.1, 0);
+					}).to.not.throw();
+					expect(() => {
+						exponentialParam.exponentialRampTo(0, 0.1, 0.12);
+					}).to.not.throw();
+				},
+				0.25,
+				1
+			);
+			expect(exponentialParam.getValueAtTime(0.11)).to.be.closeTo(
+				-20,
+				0.01
+			);
+			expect(exponentialBuffer.getValueAtTime(0.11)).to.be.closeTo(
+				-20,
+				0.05
+			);
+			expect(exponentialParam.getValueAtTime(0.23)).to.be.closeTo(
+				0,
+				0.01
+			);
+			expect(exponentialBuffer.getValueAtTime(0.23)).to.be.closeTo(
+				0,
+				0.05
+			);
+
+			let bipolarParam!: Param<"decibels">;
+			const bipolarBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					bipolarParam = new Param<"decibels">({
+						context,
+						convert: false,
+						maxValue: 40,
+						minValue: -40,
+						param: source.offset,
+						units: "decibels",
+						value: -12,
+					});
+					bipolarParam.exponentialRampTo(0, 0.2, 0);
+				},
+				0.25,
+				1
+			);
+			const expectedBipolarQuarter = -12 * Math.pow(1e-7 / 12, 0.25);
+			const expectedBipolarMid = -12 * Math.sqrt(1e-7 / 12);
+			expect(bipolarParam.getValueAtTime(0.05)).to.be.closeTo(
+				expectedBipolarQuarter,
+				0.001
+			);
+			expect(bipolarBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				expectedBipolarQuarter,
+				0.01
+			);
+			expect(bipolarParam.getValueAtTime(0.1)).to.be.closeTo(
+				expectedBipolarMid,
+				0.0001
+			);
+			expect(bipolarBuffer.getValueAtTime(0.1)).to.be.closeTo(
+				expectedBipolarMid,
+				0.0005
+			);
+			expect(bipolarParam.getValueAtTime(0.2)).to.be.closeTo(0, 0.01);
+
+			await Offline((context) => {
+				const linearSource = context.createConstantSource();
+				const standardLinear = new Param({
+					context,
+					param: linearSource.offset,
+					value: 0,
+				});
+				standardLinear.linearRampTo(1, 0.1, 0);
+				expect(standardLinear.getValueAtTime(0)).to.equal(0);
+				expect(standardLinear.getValueAtTime(0.1)).to.be.closeTo(
+					1,
+					0.01
+				);
+
+				const targetSource = context.createConstantSource();
+				const standardTarget = new Param({
+					context,
+					param: targetSource.offset,
+					value: 0,
+				});
+				standardTarget.targetRampTo(1, 0.1, 0);
+				expect(standardTarget.getValueAtTime(0)).to.equal(0);
+				expect(standardTarget.getValueAtTime(0.1)).to.be.closeTo(
+					1,
+					0.01
+				);
+			}, 0.15);
+
+			const decibelBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					const decibelParam = new Param<"decibels">({
+						context,
+						param: source.offset,
+						units: "decibels",
+						value: -Infinity,
+					});
+					decibelParam.rampTo(0, 0.2, 0);
+				},
+				0.25,
+				1
+			);
+			expect(decibelBuffer.getValueAtTime(0.1)).to.be.above(0);
+			expect(decibelBuffer.getValueAtTime(0.2)).to.be.closeTo(1, 0.01);
+		});
 	});
 
 	context("apply", () => {
