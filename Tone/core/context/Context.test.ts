@@ -9,6 +9,7 @@ import { createAudioContext } from "./AudioContext.js";
 import { Context } from "./Context.js";
 import { DestinationInstance } from "./Destination.js";
 import { ListenerInstance } from "./Listener.js";
+import { OfflineContext } from "./OfflineContext.js";
 import { connect } from "./ToneAudioNode.js";
 
 describe("Context", () => {
@@ -534,6 +535,160 @@ describe("Context", () => {
 			// Double dispose and subsequent close must be idempotent no-ops
 			testCtx.dispose();
 			await testCtx.close();
+		});
+
+		it("cleans up ticker, timeouts, cached constants, and onstatechange on close() without dispose()", async () => {
+			const createdUrls: string[] = [];
+			const revokedUrls: string[] = [];
+			const origCreate = URL.createObjectURL;
+			const origRevoke = URL.revokeObjectURL;
+			URL.createObjectURL = (...args: Parameters<typeof origCreate>) => {
+				const url = origCreate.apply(URL, args);
+				createdUrls.push(url);
+				return url;
+			};
+			URL.revokeObjectURL = (url: string) => {
+				revokedUrls.push(url);
+				origRevoke.call(URL, url);
+			};
+
+			let workerCtx: Context | undefined;
+			let timeoutCtx: Context | undefined;
+			let offlineClockCtx: Context | undefined;
+			let offlineCtx: OfflineContext | undefined;
+			let preClosedCtx: Context | undefined;
+			try {
+				workerCtx = new Context({
+					clockSource: "worker",
+					updateInterval: 0.01,
+				});
+				const cachedConstant = workerCtx.getConstant(1);
+				let constantStopped = false;
+				let constantDisconnected = false;
+				const origStop = cachedConstant.stop.bind(cachedConstant);
+				const origDisconnect =
+					cachedConstant.disconnect.bind(cachedConstant);
+				cachedConstant.stop = (
+					...args: Parameters<typeof cachedConstant.stop>
+				) => {
+					constantStopped = true;
+					return origStop(...args);
+				};
+				cachedConstant.disconnect = () => {
+					constantDisconnected = true;
+					origDisconnect();
+				};
+
+				const stateChanges: AudioContextState[] = [];
+				let resolveClosedState!: () => void;
+				const closedStatePromise = new Promise<void>((resolve) => {
+					resolveClosedState = resolve;
+				});
+				workerCtx.on("statechange", (state: AudioContextState) => {
+					stateChanges.push(state);
+					if (state === "closed") {
+						expect(workerCtx?.rawContext.onstatechange).to.equal(
+							null
+						);
+						resolveClosedState();
+					}
+				});
+
+				let workerTicksAfterClose = 0;
+				let closed = false;
+				workerCtx.on("tick", () => {
+					if (closed) {
+						workerTicksAfterClose++;
+					}
+				});
+
+				await workerCtx.close();
+				closed = true;
+				expect(createdUrls.length).to.equal(1);
+				expect(revokedUrls).to.deep.equal([createdUrls[0]]);
+				expect(constantStopped).to.equal(true);
+				expect(constantDisconnected).to.equal(true);
+
+				await Promise.race([
+					closedStatePromise,
+					new Promise((resolve) => setTimeout(resolve, 100)),
+				]);
+				expect(stateChanges).to.include("closed");
+				expect(workerCtx.rawContext.onstatechange).to.equal(null);
+
+				await new Promise((resolve) => setTimeout(resolve, 40));
+				expect(workerTicksAfterClose).to.equal(0);
+
+				// Repeated close() and dispose() are idempotent without double revocation
+				await workerCtx.close();
+				workerCtx.dispose();
+				expect(revokedUrls).to.deep.equal([createdUrls[0]]);
+
+				// Deterministic verification that close() clears pending setTimeout and setInterval
+				offlineClockCtx = new Context({
+					clockSource: "offline",
+					lookAhead: 0,
+				});
+				let timeoutFired = false;
+				let intervalFired = false;
+				offlineClockCtx.setTimeout(() => {
+					timeoutFired = true;
+				}, 0);
+				offlineClockCtx.setInterval(() => {
+					intervalFired = true;
+				}, 0);
+				await offlineClockCtx.close();
+				offlineClockCtx.emit("tick");
+				expect(timeoutFired).to.equal(false);
+				expect(intervalFired).to.equal(false);
+
+				timeoutCtx = new Context({
+					clockSource: "timeout",
+					updateInterval: 0.01,
+				});
+				let timeoutTicksAfterClose = 0;
+				let timeoutClosed = false;
+				timeoutCtx.on("tick", () => {
+					if (timeoutClosed) {
+						timeoutTicksAfterClose++;
+					}
+				});
+				await timeoutCtx.close();
+				timeoutClosed = true;
+				await new Promise((resolve) => setTimeout(resolve, 40));
+				expect(timeoutTicksAfterClose).to.equal(0);
+
+				offlineCtx = new OfflineContext(1, 0.05, 44100);
+				let offlineTimeoutFired = false;
+				offlineCtx.setTimeout(() => {
+					offlineTimeoutFired = true;
+				}, 0);
+				expect(offlineCtx.rawContext.onstatechange).to.be.a("function");
+				await offlineCtx.close();
+				expect(offlineCtx.rawContext.onstatechange).to.equal(null);
+				offlineCtx.emit("tick");
+				expect(offlineTimeoutFired).to.equal(false);
+
+				const preClosedRaw = createAudioContext();
+				await preClosedRaw.close();
+				preClosedCtx = new Context({
+					context: preClosedRaw,
+					clockSource: "offline",
+				});
+				expect(preClosedCtx.rawContext.onstatechange).to.be.a(
+					"function"
+				);
+				await preClosedCtx.close();
+				expect(preClosedCtx.rawContext.onstatechange).to.equal(null);
+			} finally {
+				URL.createObjectURL = origCreate;
+				URL.revokeObjectURL = origRevoke;
+				workerCtx?.dispose();
+				timeoutCtx?.dispose();
+				offlineClockCtx?.dispose();
+				offlineCtx?.dispose();
+				preClosedCtx?.dispose();
+			}
 		});
 	});
 

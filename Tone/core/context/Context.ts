@@ -151,7 +151,11 @@ export class Context extends BaseContext {
 
 		// fwd events from the context
 		this._context.onstatechange = () => {
-			this.emit("statechange", this.state);
+			const state = this.state;
+			if (state === "closed") {
+				this._context.onstatechange = null;
+			}
+			this.emit("statechange", state);
 		};
 
 		// if no custom updateInterval provided, updateInterval will be derived by lookAhead setter
@@ -528,10 +532,32 @@ export class Context extends BaseContext {
 	}
 
 	/**
+	 * Dispose ticker, scheduled timeouts, cached constants, and initialized submodules.
+	 * Safe to call multiple times from close() and dispose().
+	 */
+	protected _cleanupResources(): void {
+		this._ticker.dispose();
+		this._timeouts.dispose();
+		this._timeoutMap.clear();
+		this._constants.forEach((constant) => {
+			try {
+				constant.stop();
+			} catch {
+				// ignore if already stopped or context is closed
+			}
+			constant.disconnect();
+		});
+		this._constants.clear();
+		this._closeSubmodules();
+	}
+
+	/**
 	 * Close the context. Once closed, the context can no longer be used and
 	 * any AudioNodes created from the context will be silent.
 	 */
 	async close(): Promise<void> {
+		let closeRejected = false;
+		let alreadyClosedOrNonAudio = false;
 		try {
 			if (
 				isAudioContext(this._context) &&
@@ -540,9 +566,20 @@ export class Context extends BaseContext {
 			) {
 				this._closeStarted = true;
 				await this._context.close();
+			} else if (
+				!isAudioContext(this._context) ||
+				(this.state === "closed" && !this._closeStarted)
+			) {
+				alreadyClosedOrNonAudio = true;
 			}
+		} catch (err) {
+			closeRejected = true;
+			throw err;
 		} finally {
-			this._closeSubmodules();
+			if (closeRejected || alreadyClosedOrNonAudio) {
+				this._context.onstatechange = null;
+			}
+			this._cleanupResources();
 		}
 	}
 
@@ -580,19 +617,7 @@ export class Context extends BaseContext {
 	dispose(): this {
 		super.dispose();
 		this._context.onstatechange = null;
-		this._ticker.dispose();
-		this._timeouts.dispose();
-		this._timeoutMap.clear();
-		this._constants.forEach((constant) => {
-			try {
-				constant.stop();
-			} catch {
-				// ignore if already stopped or context is closed
-			}
-			constant.disconnect();
-		});
-		this._constants.clear();
-		this._closeSubmodules();
+		this._cleanupResources();
 		this.close().catch(noOp);
 		return this;
 	}

@@ -121,7 +121,8 @@ export class OfflineContext extends Context {
 	 * Close the context
 	 */
 	close(): Promise<void> {
-		this._closeSubmodules();
+		this._context.onstatechange = null;
+		this._cleanupResources();
 		return Promise.resolve();
 	}
 }
