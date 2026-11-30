@@ -60,6 +60,50 @@ describe("BiquadFilter", () => {
 			filter.dispose();
 		});
 
+		it("reflects detune in getFrequencyResponse", () => {
+			const detuned = new BiquadFilter({
+				frequency: 500,
+				detune: 1200,
+				type: "lowpass",
+				Q: 1,
+			});
+			const octaveUp = new BiquadFilter({
+				frequency: 1000,
+				detune: 0,
+				type: "lowpass",
+				Q: 1,
+			});
+			const base = new BiquadFilter({
+				frequency: 500,
+				detune: 0,
+				type: "lowpass",
+				Q: 1,
+			});
+			try {
+				const detunedCurve = detuned.getFrequencyResponse(64);
+				const octaveUpCurve = octaveUp.getFrequencyResponse(64);
+				const baseCurve = base.getFrequencyResponse(64);
+				for (let i = 0; i < detunedCurve.length; i++) {
+					expect(detunedCurve[i]).to.be.closeTo(
+						octaveUpCurve[i],
+						1e-4
+					);
+				}
+				let maxDiffFromBase = 0;
+				for (let i = 0; i < detunedCurve.length; i++) {
+					maxDiffFromBase = Math.max(
+						maxDiffFromBase,
+						Math.abs(detunedCurve[i] - baseCurve[i])
+					);
+				}
+				expect(maxDiffFromBase).to.be.greaterThan(0.2);
+			} finally {
+				detuned.dispose();
+				octaveUp.dispose();
+				base.dispose();
+			}
+		});
+
 		it("passes the incoming signal through", () => {
 			return PassAudio((input) => {
 				const filter = new BiquadFilter().toDestination();

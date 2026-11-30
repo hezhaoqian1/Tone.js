@@ -157,6 +157,7 @@ export class BiquadFilter extends ToneAudioNode<BiquadFilterOptions> {
 		filterClone.Q.value = this.Q.value;
 		filterClone.frequency.value = this.frequency.value as number;
 		filterClone.gain.value = this.gain.value as number;
+		filterClone.detune.value = this.detune.value;
 		filterClone.getFrequencyResponse(freqValues, magValues, phaseValues);
 		return magValues;
 	}
