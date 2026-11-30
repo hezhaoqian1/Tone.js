@@ -61,15 +61,12 @@ export class Volume extends ToneAudioNode<VolumeOptions> {
 
 		this.input = this.output = new Gain({
 			context: this.context,
-			gain: options.volume,
+			gain: options.mute ? -Infinity : options.volume,
 			units: "decibels",
 		});
 		this.volume = this.output.gain;
 		readOnly(this, "volume");
 		this._unmutedVolume = options.volume;
-
-		// set the mute initially
-		this.mute = options.mute;
 	}
 
 	static getDefaults(): VolumeOptions {

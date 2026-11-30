@@ -4,6 +4,7 @@ import { BasicTests } from "../../../test/helper/Basic.js";
 import { connectFrom, connectTo } from "../../../test/helper/Connect.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { Volume } from "./Volume.js";
 
@@ -120,6 +121,57 @@ describe("Volume", () => {
 			vol.mute = false;
 			expect(vol.volume.value).to.be.closeTo(-20, 0.5);
 			vol.dispose();
+		});
+
+		it("initializes muted immediately before lookAhead and preserves unmuted volume", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			try {
+				const vol = new Volume({
+					context: ctx,
+					volume: -6,
+					mute: true,
+				});
+				expect(vol.volume.getValueAtTime(vol.immediate())).to.equal(
+					-Infinity
+				);
+				expect(vol.mute).to.equal(true);
+				vol.mute = true;
+				vol.mute = false;
+				expect(vol.volume.value).to.be.closeTo(-6, 0.1);
+				expect(vol.mute).to.equal(false);
+				vol.dispose();
+
+				const defaultVol = new Volume({
+					context: ctx,
+					mute: true,
+				});
+				expect(
+					defaultVol.volume.getValueAtTime(defaultVol.immediate())
+				).to.equal(-Infinity);
+				expect(defaultVol.mute).to.equal(true);
+				defaultVol.mute = false;
+				expect(defaultVol.volume.value).to.be.closeTo(0, 0.1);
+				defaultVol.dispose();
+			} finally {
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("outputs silence before lookAhead when constructed muted", async () => {
+			const buffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const vol = new Volume({
+					volume: -6,
+					mute: true,
+				}).toDestination();
+				new Signal(1).connect(vol);
+			}, 0.2);
+			expect(buffer.isSilent()).to.equal(true);
 		});
 	});
 });

@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { PanVol } from "./PanVol.js";
 
@@ -49,6 +50,44 @@ describe("PanVol", () => {
 				new Signal(1).connect(vol);
 				vol.mute = true;
 			});
+			expect(buffer.isSilent()).to.be.true;
+		});
+
+		it("initializes muted immediately before lookAhead and preserves unmuted volume", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			try {
+				const panVol = new PanVol({
+					context: ctx,
+					volume: -6,
+					mute: true,
+				});
+				expect(
+					panVol.volume.getValueAtTime(panVol.immediate())
+				).to.equal(-Infinity);
+				expect(panVol.mute).to.be.true;
+				panVol.mute = false;
+				expect(panVol.volume.value).to.be.closeTo(-6, 0.1);
+				expect(panVol.mute).to.be.false;
+				panVol.dispose();
+			} finally {
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("outputs silence before lookAhead when constructed muted", async () => {
+			const buffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const panVol = new PanVol({
+					volume: -6,
+					mute: true,
+				}).toDestination();
+				new Signal(1).connect(panVol);
+			}, 0.2);
 			expect(buffer.isSilent()).to.be.true;
 		});
 	});

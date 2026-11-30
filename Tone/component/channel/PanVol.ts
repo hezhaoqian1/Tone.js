@@ -76,12 +76,12 @@ export class PanVol extends ToneAudioNode<PanVolOptions> {
 		this._volume = this.output = new Volume({
 			context: this.context,
 			volume: options.volume,
+			mute: options.mute,
 		});
 		this.volume = this._volume.volume;
 
 		// connections
 		this._panner.connect(this._volume);
-		this.mute = options.mute;
 
 		readOnly(this, ["pan", "volume"]);
 	}
