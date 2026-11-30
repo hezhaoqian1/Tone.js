@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
+import { Offline } from "../../test/helper/Offline.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { PingPongDelay } from "./PingPongDelay.js";
 
@@ -38,6 +39,51 @@ describe("PingPongDelay", () => {
 			});
 			expect(pingPong.get().delayTime).to.be.closeTo(0.21, 0.01);
 			pingPong.dispose();
+		});
+
+		it("expands internal Delay maxDelay when constructor delayTime exceeds default maxDelay", async () => {
+			const buffer = await Offline(
+				() => {
+					const delay = new PingPongDelay({
+						delayTime: 1.2,
+						feedback: 0,
+						wet: 1,
+					}).toDestination();
+					const pulse = new Oscillator(440, "sine").connect(delay);
+					pulse.start(0).stop(0.05);
+				},
+				2.6,
+				2
+			);
+			const [left, right] = buffer.toArray() as Float32Array[];
+			const sampleRate = buffer.sampleRate;
+			const rmsAround = (samples: Float32Array, sec: number): number => {
+				const start = Math.floor(sec * sampleRate);
+				const len = Math.floor(0.02 * sampleRate);
+				let sum = 0;
+				for (let i = start; i < start + len; i++) {
+					sum += samples[i] * samples[i];
+				}
+				return Math.sqrt(sum / len);
+			};
+			expect(rmsAround(left, 1.01)).to.equal(0);
+			expect(rmsAround(left, 1.21)).to.be.greaterThan(0.1);
+			expect(rmsAround(right, 2.01)).to.equal(0);
+			expect(rmsAround(right, 2.41)).to.be.greaterThan(0.1);
+
+			const musicalDelay = new PingPongDelay("1m", 0);
+			try {
+				const internal = musicalDelay as unknown as {
+					_leftDelay: { maxDelay: number };
+					_rightDelay: { maxDelay: number };
+					_rightPreDelay: { maxDelay: number };
+				};
+				expect(internal._leftDelay.maxDelay).to.be.closeTo(2, 0.01);
+				expect(internal._rightDelay.maxDelay).to.be.closeTo(2, 0.01);
+				expect(internal._rightPreDelay.maxDelay).to.be.closeTo(2, 0.01);
+			} finally {
+				musicalDelay.dispose();
+			}
 		});
 	});
 });

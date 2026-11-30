@@ -64,17 +64,21 @@ export class PingPongDelay extends StereoXFeedbackEffect<PingPongDelayOptions> {
 		);
 		super(options);
 
+		const maxDelay = Math.max(
+			this.toSeconds(options.maxDelay),
+			this.toSeconds(options.delayTime)
+		);
 		this._leftDelay = new Delay({
 			context: this.context,
-			maxDelay: options.maxDelay,
+			maxDelay,
 		});
 		this._rightDelay = new Delay({
 			context: this.context,
-			maxDelay: options.maxDelay,
+			maxDelay,
 		});
 		this._rightPreDelay = new Delay({
 			context: this.context,
-			maxDelay: options.maxDelay,
+			maxDelay,
 		});
 		this.delayTime = new Signal({
 			context: this.context,
