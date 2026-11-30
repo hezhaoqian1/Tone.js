@@ -311,7 +311,7 @@ export class Param<TypeName extends UnitName = "number">
 	/**
 	 * Make sure the value is always in the defined range
 	 */
-	private _assertRange(value: number): number {
+	protected _assertRange(value: number): number {
 		if (isDefined(this.maxValue) && isDefined(this.minValue)) {
 			assertRange(
 				value,

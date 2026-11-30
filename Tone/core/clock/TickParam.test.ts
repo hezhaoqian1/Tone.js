@@ -610,5 +610,119 @@ describe("TickParam", () => {
 			}, 2.5);
 			expect(firedNever).to.have.lengthOf(0);
 		});
+
+		it("validates setTargetAtTime arguments and caps segments for tiny time constants", () => {
+			const param = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				param.setValueAtTime(240, 2);
+				for (const badConstant of [-0.1, NaN, Infinity, 0]) {
+					expect(() =>
+						param.setTargetAtTime(180, 1, badConstant)
+					).to.throw("timeConstant must be a number greater than 0");
+				}
+				for (const badValue of [-10, NaN, Infinity]) {
+					expect(() =>
+						param.setTargetAtTime(badValue, 1, 0.5)
+					).to.throw();
+				}
+				for (const badTime of [-1, NaN, Infinity]) {
+					expect(() =>
+						param.setTargetAtTime(180, badTime, 0.5)
+					).to.throw();
+				}
+				expect(param.getValueAtTime(1)).to.be.closeTo(120, 1e-6);
+				expect(param.getValueAtTime(2)).to.be.closeTo(240, 1e-6);
+
+				const boundedHighMult = new TickParam({
+					context: testAudioContext,
+					maxValue: 300,
+					minValue: 40,
+					multiplier: 192,
+					param: testAudioContext.createOscillator().frequency,
+					units: "bpm",
+					value: 120,
+				});
+				try {
+					boundedHighMult.setTargetAtTime(180, 1, 0.5);
+					expect(boundedHighMult.getValueAtTime(2)).to.be.closeTo(
+						171.88,
+						0.1
+					);
+				} finally {
+					boundedHighMult.dispose();
+				}
+
+				const boundedUnitMult = new TickParam({
+					context: testAudioContext,
+					maxValue: 200,
+					minValue: 40,
+					multiplier: 1,
+					param: testAudioContext.createOscillator().frequency,
+					units: "bpm",
+					value: 120,
+				});
+				try {
+					boundedUnitMult.setValueAtTime(180, 2);
+					expect(() =>
+						boundedUnitMult.setTargetAtTime(500, 1, 0.5)
+					).to.throw(RangeError);
+					expect(boundedUnitMult.getValueAtTime(1)).to.be.closeTo(
+						120,
+						1e-6
+					);
+					expect(boundedUnitMult.getValueAtTime(2)).to.be.closeTo(
+						180,
+						1e-6
+					);
+				} finally {
+					boundedUnitMult.dispose();
+				}
+
+				param.setTargetAtTime(240, 1, 0.005);
+				const events = (
+					param as unknown as { _events: { length: number } }
+				)._events;
+				expect(events.length).to.be.at.most(45);
+				expect(param.getValueAtTime(1.2)).to.be.closeTo(240, 1e-4);
+
+				const tinyParam = new TickParam({
+					context: testAudioContext,
+					multiplier: 192,
+					param: testAudioContext.createOscillator().frequency,
+					units: "bpm",
+					value: 120,
+				});
+				try {
+					tinyParam.setTargetAtTime(240, 1, 1e-6);
+					const tinyEvents = (
+						tinyParam as unknown as { _events: { length: number } }
+					)._events;
+					expect(tinyEvents.length).to.be.at.most(45);
+					expect(tinyParam.getValueAtTime(1.001)).to.be.closeTo(
+						240,
+						1e-4
+					);
+					expect(
+						tinyParam.getDurationOfTicks(192, 1.5)
+					).to.be.closeTo(0.25, 1e-6);
+
+					tinyParam.setTargetAtTime(60, 10, 1e-20);
+					expect(tinyParam.getValueAtTime(10)).to.be.closeTo(
+						60,
+						1e-6
+					);
+				} finally {
+					tinyParam.dispose();
+				}
+			} finally {
+				param.dispose();
+			}
+		});
 	});
 });

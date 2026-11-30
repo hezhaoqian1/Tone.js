@@ -1,5 +1,6 @@
 import { AutomationEvent, Param, ParamOptions } from "../context/Param.js";
 import { Seconds, Ticks, Time, UnitMap, UnitName } from "../type/Units.js";
+import { assert, assertRange } from "../util/Debug.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { Timeline } from "../util/Timeline.js";
 
@@ -97,15 +98,34 @@ export class TickParam<
 		constant: number
 	): this {
 		// approximate it with multiple linear ramps
-		time = this.toSeconds(time);
-		this.setRampPoint(time);
+		const computedTime = this.toSeconds(time);
 		const computedValue = this._fromType(value);
+		assert(
+			isFinite(constant) && constant > 0,
+			"timeConstant must be a number greater than 0"
+		);
+		this._assertRange(computedValue);
+		assert(
+			isFinite(computedValue) && isFinite(computedTime),
+			`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
+		);
+		assertRange(computedTime, 0);
+		// After 40 time constants (e^-40 ≈ 4.2e-18), the curve has converged
+		// past float64 precision; capping prevents unbounded ramps for tiny constants.
+		const segments = Math.min(Math.round(Math.max(1 / constant, 1)), 40);
+		assert(
+			isFinite(computedTime + constant * segments),
+			`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
+		);
+		this.setRampPoint(computedTime);
 
 		// start from previously scheduled value
-		const prevEvent = this._events.get(time) as TickAutomationEvent;
-		const segments = Math.round(Math.max(1 / constant, 1));
+		const prevEvent = this._events.get(computedTime) as TickAutomationEvent;
+		if (computedTime + constant * segments === computedTime) {
+			return this.setValueAtTime(value, computedTime);
+		}
 		for (let i = 0; i <= segments; i++) {
-			const segTime = constant * i + time;
+			const segTime = constant * i + computedTime;
 			const rampVal = this._exponentialApproach(
 				prevEvent.time,
 				prevEvent.value,
