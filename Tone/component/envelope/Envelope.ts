@@ -463,6 +463,8 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 					currentValue
 				);
 			}
+		} else {
+			this._sig.cancelAndHoldAtTime(time);
 		}
 		return this;
 	}

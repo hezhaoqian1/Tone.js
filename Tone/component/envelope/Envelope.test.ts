@@ -716,6 +716,64 @@ describe("Envelope", () => {
 				0.3
 			);
 		});
+
+		it("cancels a future scheduled attack when triggerRelease is called while value is 0", async () => {
+			let futureAttackValue = -1;
+			const futureAttackBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					decay: 0.1,
+					sustain: 0.8,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0.1);
+				env.triggerRelease(0.05);
+				futureAttackValue = env.getValueAtTime(0.25);
+			}, 0.4);
+			expect(futureAttackBuffer.isSilent()).to.be.true;
+			expect(futureAttackValue).to.equal(0);
+
+			let sameTimeSineValue = -1;
+			const sameTimeSineBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: "sine",
+					decay: 0.1,
+					sustain: 0.8,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0.1);
+				env.triggerRelease(0.1);
+				sameTimeSineValue = env.getValueAtTime(0.25);
+			}, 0.4);
+			expect(sameTimeSineBuffer.isSilent()).to.be.true;
+			expect(sameTimeSineValue).to.equal(0);
+		});
+
+		it("preserves a release ramp ending at 0 while cancelling a future attack", async () => {
+			const buffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.03125,
+					decay: 0,
+					sustain: 1,
+					release: 0.0625,
+					releaseCurve: "linear",
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerRelease(0.0625);
+				env.triggerAttack(0.2);
+				env.triggerRelease(0.125);
+			}, 0.3);
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(0.09375)).to.be.closeTo(0.5, 0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.13,
+				0.3
+			);
+		});
 	});
 
 	context("Attack/Release Curves", () => {
