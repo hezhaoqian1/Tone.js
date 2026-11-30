@@ -35,6 +35,11 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 	private _reverseDelayWorklet: ReverseDelayWorklet;
 
 	/**
+	 * Previous worklets currently fading out, mapped to their scheduled cleanup timeout IDs.
+	 */
+	private _fadingWorklets: Map<ReverseDelayWorklet, number> = new Map();
+
+	/**
 	 * @param delayTime The amount of time the incoming signal will be delayed and reversed.
 	 * @param feedback The amount of signal which is fed back through the delay.
 	 */
@@ -68,6 +73,23 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		return worklet;
 	}
 
+	private _cleanupWorklet(worklet: ReverseDelayWorklet): void {
+		const idx = this._internalChannels.indexOf(worklet);
+		if (idx !== -1) {
+			this._internalChannels.splice(idx, 1);
+		}
+		if (!this.effectSend.disposed) {
+			try {
+				this.effectSend.disconnect(worklet);
+			} catch {
+				// ignore if already disconnected
+			}
+		}
+		if (!worklet.disposed) {
+			worklet.dispose();
+		}
+	}
+
 	/**
 	 * The amount of time the incoming signal is delayed and reversed
 	 */
@@ -76,6 +98,9 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 	}
 
 	set delayTime(delayTime) {
+		if (this.disposed) {
+			return;
+		}
 		const prev = this._reverseDelayWorklet;
 		this._reverseDelayWorklet = this._connectWorklet(
 			delayTime,
@@ -83,11 +108,13 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		);
 
 		// Prevent sudden stop when disposing previous worklet
-		prev.output.gain.linearRampTo(0, this.toSeconds(this.delayTime));
-		this.context.setTimeout(
-			() => prev.dispose(),
-			this.toSeconds(this.delayTime)
-		);
+		const fadeTime = this.toSeconds(this.delayTime);
+		prev.output.gain.linearRampTo(0, fadeTime);
+		const timeoutId = this.context.setTimeout(() => {
+			this._fadingWorklets.delete(prev);
+			this._cleanupWorklet(prev);
+		}, fadeTime);
+		this._fadingWorklets.set(prev, timeoutId);
 	}
 
 	/**
@@ -98,6 +125,9 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 	}
 
 	set feedback(feedback) {
+		if (this.disposed) {
+			return;
+		}
 		this._reverseDelayWorklet.set({ feedback });
 	}
 
@@ -110,8 +140,19 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
+		const fadingWorklets = Array.from(this._fadingWorklets.entries());
+		this._fadingWorklets.clear();
+		for (const [worklet, timeoutId] of fadingWorklets) {
+			this.context.clearTimeout(timeoutId);
+			this._cleanupWorklet(worklet);
+		}
 		super.dispose();
-		this._reverseDelayWorklet.dispose();
+		if (!this._reverseDelayWorklet.disposed) {
+			this._reverseDelayWorklet.dispose();
+		}
 		return this;
 	}
 }

@@ -1,8 +1,14 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
+import { Offline } from "../../test/helper/Offline.js";
+import { createAudioContext } from "../core/context/AudioContext.js";
+import { Context } from "../core/context/Context.js";
+import { Param } from "../core/context/Param.js";
+import { ToneAudioWorklet } from "../core/worklet/ToneAudioWorklet.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { ReverseDelay } from "./ReverseDelay.js";
 
@@ -47,6 +53,112 @@ describe("ReverseDelay", () => {
 			expect(reverse.get().delayTime).to.be.closeTo(1, 0.01);
 			expect(reverse.get().feedback).to.be.closeTo(0.5, 0.01);
 			reverse.dispose();
+		});
+
+		it("disposes all fading worklets and clears pending timeouts on dispose", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			let reverse: ReverseDelay | undefined;
+			try {
+				await ac.suspend();
+				const workletDisposeSpy = sinon.spy(
+					ToneAudioWorklet.prototype,
+					"dispose"
+				);
+				const setTimeoutSpy = sinon.spy(ctx, "setTimeout");
+				const clearTimeoutSpy = sinon.spy(ctx, "clearTimeout");
+				reverse = new ReverseDelay({
+					context: ctx,
+					delayTime: 1,
+					feedback: 0.5,
+				});
+				reverse.delayTime = 2;
+				reverse.delayTime = 3;
+				expect(setTimeoutSpy.callCount).to.equal(2);
+				expect(workletDisposeSpy.callCount).to.equal(0);
+
+				reverse.dispose();
+				expect(workletDisposeSpy.callCount).to.equal(3);
+				for (const id of setTimeoutSpy.returnValues) {
+					expect(clearTimeoutSpy.calledWith(id)).to.equal(true);
+				}
+
+				reverse.dispose();
+				expect(workletDisposeSpy.callCount).to.equal(3);
+			} finally {
+				sinon.restore();
+				reverse?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("prunes faded worklets from internal channels and disconnects effectSend after delayTime changes", async () => {
+			let reverse!: ReverseDelay;
+			const fadedWorklets: unknown[] = [];
+			let disconnectSpy!: sinon.SinonSpy;
+			try {
+				await Offline(() => {
+					reverse = new ReverseDelay({
+						delayTime: 0.05,
+						feedback: 0.5,
+					}).toDestination();
+					const effectSend = (
+						reverse as unknown as {
+							effectSend: {
+								disconnect: (node?: unknown) => void;
+							};
+						}
+					).effectSend;
+					disconnectSpy = sinon.spy(effectSend, "disconnect");
+					const getActiveWorklet = () =>
+						(
+							reverse as unknown as {
+								_reverseDelayWorklet: unknown;
+							}
+						)._reverseDelayWorklet;
+					for (const nextDelay of [0.06, 0.07, 0.08, 0.09]) {
+						fadedWorklets.push(getActiveWorklet());
+						reverse.delayTime = nextDelay;
+					}
+				}, 0.5);
+				expect(
+					(reverse as unknown as { _internalChannels: unknown[] })
+						._internalChannels.length
+				).to.equal(3);
+				expect(disconnectSpy.callCount).to.equal(4);
+				for (const worklet of fadedWorklets) {
+					expect(disconnectSpy.calledWith(worklet)).to.equal(true);
+				}
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("ignores delayTime and feedback writes after dispose without leaking worklets or timeouts", () => {
+			const reverse = new ReverseDelay({
+				delayTime: 0.5,
+				feedback: 0.5,
+			});
+			reverse.dispose();
+			const feedbackAfterDispose = reverse.feedback;
+			try {
+				const setTimeoutSpy = sinon.spy(reverse.context, "setTimeout");
+				const createGainSpy = sinon.spy(reverse.context, "createGain");
+				const setValueAtTimeSpy = sinon.spy(
+					Param.prototype,
+					"setValueAtTime"
+				);
+				reverse.delayTime = 0.25;
+				reverse.feedback = 0.2;
+				expect(setTimeoutSpy.callCount).to.equal(0);
+				expect(createGainSpy.callCount).to.equal(0);
+				expect(setValueAtTimeSpy.callCount).to.equal(0);
+				expect(reverse.delayTime).to.equal(0.5);
+				expect(reverse.feedback).to.equal(feedbackAfterDispose);
+			} finally {
+				sinon.restore();
+			}
 		});
 	});
 });
