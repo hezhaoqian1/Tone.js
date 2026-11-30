@@ -107,6 +107,9 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	 * shaper.setMap((val, index) => (val + 1) * 5);
 	 */
 	setMap(mapping: WaveShaperMappingFn, length = 1024): this {
+		if (this.disposed) {
+			return this;
+		}
 		const array = new Float32Array(length);
 		for (let i = 0, len = length; i < len; i++) {
 			const normalized = (i / (len - 1)) * 2 - 1;
@@ -126,6 +129,9 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	}
 
 	set curve(mapping: Float32Array | null) {
+		if (this.disposed) {
+			return;
+		}
 		if (!this.context.isOffline && this.context.state === "suspended") {
 			this._pendingCurve = mapping;
 			this._hasPendingCurve = true;

@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { ConstantOutput } from "../../test/helper/ConstantOutput.js";
@@ -101,6 +102,52 @@ describe("WaveShaper", () => {
 			} finally {
 				waveshaper?.dispose();
 				clearedShaper?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("ignores curve and setMap writes after dispose without leaking statechange listeners", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			let waveshaper: WaveShaper | undefined;
+			const onSpy = sinon.spy(ctx, "on");
+			try {
+				await ac.suspend();
+				expect(ctx.state).to.equal("suspended");
+				waveshaper = new WaveShaper({
+					context: ctx,
+					mapping: [-1, 1],
+				});
+				waveshaper.dispose();
+				onSpy.resetHistory();
+
+				let mapCalls = 0;
+				waveshaper.curve = new Float32Array([-0.5, 0.5]);
+				waveshaper.setMap(() => {
+					mapCalls++;
+					return 0.25;
+				}, 4);
+
+				expect(onSpy.calledWith("statechange")).to.equal(false);
+				expect(waveshaper.curve).to.equal(null);
+				expect(mapCalls).to.equal(0);
+
+				const running = new Promise<void>((resolve) => {
+					const onStateChange = (state: AudioContextState) => {
+						if (state === "running") {
+							ctx.off("statechange", onStateChange);
+							resolve();
+						}
+					};
+					ctx.on("statechange", onStateChange);
+				});
+				await ctx.resume();
+				await running;
+				expect(waveshaper.input.curve).to.equal(null);
+			} finally {
+				onSpy.restore();
+				waveshaper?.dispose();
 				await ctx.close();
 				ctx.dispose();
 			}
