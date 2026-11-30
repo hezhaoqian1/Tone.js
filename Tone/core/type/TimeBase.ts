@@ -251,6 +251,9 @@ export abstract class TimeBaseClass<
 	 * Return the value of the beats in the current units
 	 */
 	protected _beatsToUnits(beats: number): Type {
+		if (beats === 0) {
+			return 0 as Type;
+		}
 		return ((60 / this._getBpm()) * beats) as Type;
 	}
 
@@ -265,6 +268,9 @@ export abstract class TimeBaseClass<
 	 * Returns the value of a tick in the current time units
 	 */
 	protected _ticksToUnits(ticks: Ticks): Type {
+		if (ticks === 0) {
+			return 0 as Type;
+		}
 		return ((ticks * this._beatsToUnits(1)) / this._getPPQ()) as Type;
 	}
 

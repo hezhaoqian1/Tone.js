@@ -45,6 +45,9 @@ export class TicksClass extends TransportTimeClass<Ticks> {
 	 * Returns the value of a second in the current units
 	 */
 	protected _secondsToUnits(seconds: Seconds): Ticks {
+		if (!isFinite(seconds)) {
+			return seconds;
+		}
 		const ticks = (seconds / (60 / this._getBpm())) * this._getPPQ();
 		if (!isFinite(ticks)) {
 			return ticks;
@@ -70,7 +73,11 @@ export class TicksClass extends TransportTimeClass<Ticks> {
 	 * Return the time in seconds
 	 */
 	toSeconds(): Seconds {
-		return (this.valueOf() / this._getPPQ()) * (60 / this._getBpm());
+		const ticks = this.valueOf();
+		if (ticks === 0) {
+			return 0;
+		}
+		return (ticks / this._getPPQ()) * (60 / this._getBpm());
 	}
 }
 

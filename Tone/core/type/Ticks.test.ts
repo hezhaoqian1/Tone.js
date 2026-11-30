@@ -326,5 +326,17 @@ describe("TicksClass", () => {
 				).to.equal("0:3:0");
 			});
 		});
+
+		it("avoids NaN for zero ticks and infinite seconds at 0 BPM", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				expect(Ticks(0).toSeconds()).to.equal(0);
+				expect(Ticks("0i").toSeconds()).to.equal(0);
+				expect(Ticks(Infinity, "s").valueOf()).to.equal(Infinity);
+				expect(Ticks(-Infinity, "s").valueOf()).to.equal(-Infinity);
+				expect(Ticks(192).toSeconds()).to.equal(Infinity);
+				expect(Ticks("1s").valueOf()).to.equal(0);
+			});
+		});
 	});
 });

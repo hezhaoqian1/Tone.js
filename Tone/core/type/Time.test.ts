@@ -402,5 +402,16 @@ describe("TimeClass", () => {
 				);
 			});
 		});
+
+		it("avoids NaN when converting zero beats, measures, or ticks at 0 BPM", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				expect(Time(0, "i").toSeconds()).to.equal(0);
+				expect(Time("0i").toSeconds()).to.equal(0);
+				expect(Time("0m").toSeconds()).to.equal(0);
+				expect(Time("0:0:0").toSeconds()).to.equal(0);
+				expect(transport.loopStart).to.equal(0);
+			});
+		});
 	});
 });
