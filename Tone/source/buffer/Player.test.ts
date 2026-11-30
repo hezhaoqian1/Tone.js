@@ -1353,5 +1353,44 @@ describe("Player", () => {
 			expect(observedBefore).to.be.closeTo(0.12, 0.015);
 			expect(observedAfter).to.be.closeTo(0.62, 0.015);
 		});
+
+		it("stops cleanly when loop is enabled after scheduling a future start", async () => {
+			let stateMid = "";
+			let stateAfterStop = "";
+			const stoppedLoopBuffer = await Offline((ctx) => {
+				const ones = new Float32Array(Math.floor(ctx.sampleRate * 0.5));
+				ones.fill(0.5);
+				const player = new Player({
+					url: ToneAudioBuffer.fromArray(ones),
+				}).toDestination();
+				player.start(0.1);
+				player.loop = true;
+				player.stop(0.25);
+				return [
+					atTime(0.15, () => {
+						stateMid = player.state;
+					}),
+					atTime(0.3, () => {
+						stateAfterStop = player.state;
+					}),
+				];
+			}, 0.45);
+			expect(stateMid).to.equal("started");
+			expect(stateAfterStop).to.equal("stopped");
+			expect(stoppedLoopBuffer.getRmsAtTime(0.15)).to.be.above(0.1);
+			expect(stoppedLoopBuffer.getRmsAtTime(0.35)).to.equal(0);
+
+			const cancelledFutureBuffer = await Offline((ctx) => {
+				const ones = new Float32Array(Math.floor(ctx.sampleRate * 0.5));
+				ones.fill(0.5);
+				const player = new Player({
+					url: ToneAudioBuffer.fromArray(ones),
+				}).toDestination();
+				player.loop = true;
+				player.start(0.2);
+				player.stop(0.1);
+			}, 0.35);
+			expect(cancelledFutureBuffer.isSilent()).to.equal(true);
+		});
 	});
 });

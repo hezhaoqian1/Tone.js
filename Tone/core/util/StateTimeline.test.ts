@@ -85,4 +85,23 @@ describe("StateTimeline", () => {
 		expect(sched.getNextState("stopped", 0.9)?.time).is.equal(1);
 		sched.dispose();
 	});
+
+	it("returns strictly future events in getNextState including when query precedes first event", () => {
+		const sched = new StateTimeline();
+		sched.setStateAtTime("started", 0.5);
+		sched.setStateAtTime("stopped", 0.8);
+		expect(sched.getNextState("stopped", 0)?.time).to.equal(0.8);
+		expect(sched.getNextState("stopped", 0.1)?.time).to.equal(0.8);
+		expect(sched.getNextState("stopped", 0.8)).to.equal(undefined);
+		expect(sched.getNextState("started", 0.5)).to.equal(undefined);
+
+		sched.cancel(0);
+		sched.setStateAtTime("started", 0.5);
+		expect(sched.getNextState("started", 0.2)?.time).to.equal(0.5);
+
+		sched.cancel(0);
+		sched.setStateAtTime("started", 5e-7);
+		expect(sched.getNextState("started", 0)?.time).to.equal(5e-7);
+		sched.dispose();
+	});
 });

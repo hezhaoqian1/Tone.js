@@ -93,13 +93,14 @@ export class StateTimeline<
 		time: number
 	): (StateTimelineEvent & AdditionalOptions) | undefined {
 		// time = this.toSeconds(time);
-		const index = this._search(time);
-		if (index !== -1) {
-			for (let i = index; i < this._timeline.length; i++) {
-				const event = this._timeline[i];
-				if (event.state === state) {
-					return event;
-				}
+		let index = this._search(time);
+		while (index >= 0 && this._timeline[index].time > time) {
+			index--;
+		}
+		for (let i = index + 1; i < this._timeline.length; i++) {
+			const event = this._timeline[i];
+			if (event.state === state && event.time > time) {
+				return event;
 			}
 		}
 	}
