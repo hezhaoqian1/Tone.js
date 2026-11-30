@@ -110,10 +110,15 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		// Prevent sudden stop when disposing previous worklet
 		const fadeTime = this.toSeconds(this.delayTime);
 		prev.output.gain.linearRampTo(0, fadeTime);
+		const cleanupDelay =
+			fadeTime +
+			(this.context.lookAhead > 0
+				? this.context.lookAhead + this.blockTime
+				: 0);
 		const timeoutId = this.context.setTimeout(() => {
 			this._fadingWorklets.delete(prev);
 			this._cleanupWorklet(prev);
-		}, fadeTime);
+		}, cleanupDelay);
 		this._fadingWorklets.set(prev, timeoutId);
 	}
 

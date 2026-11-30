@@ -160,5 +160,73 @@ describe("ReverseDelay", () => {
 				sinon.restore();
 			}
 		});
+
+		it("defers fading worklet cleanup past lookAhead while preserving offline timing", async () => {
+			let prevWorklet!: { disposed: boolean };
+			let setTimeoutSpy!: sinon.SinonSpy;
+			let disposedBeforeFadeStart: boolean | undefined;
+			let disposedMidFade: boolean | undefined;
+			let expectedMinDelay = 0;
+			try {
+				await Offline((context) => {
+					context.lookAhead = 0.1;
+					context.now = () => context.currentTime + context.lookAhead;
+					const reverse = new ReverseDelay({
+						delayTime: 0.2,
+						feedback: 0.5,
+					}).toDestination();
+					prevWorklet = (
+						reverse as unknown as {
+							_reverseDelayWorklet: { disposed: boolean };
+						}
+					)._reverseDelayWorklet;
+					setTimeoutSpy = sinon.spy(context, "setTimeout");
+					expectedMinDelay =
+						0.05 + context.lookAhead + reverse.blockTime;
+					reverse.delayTime = 0.05;
+					return () => {
+						if (
+							disposedBeforeFadeStart === undefined &&
+							context.currentTime >= 0.08
+						) {
+							disposedBeforeFadeStart = prevWorklet.disposed;
+						}
+						if (
+							disposedMidFade === undefined &&
+							context.currentTime >= 0.12
+						) {
+							disposedMidFade = prevWorklet.disposed;
+						}
+					};
+				}, 0.25);
+
+				expect(setTimeoutSpy.callCount).to.equal(1);
+				expect(setTimeoutSpy.firstCall.args[1]).to.be.closeTo(
+					expectedMinDelay,
+					1e-6
+				);
+				expect(disposedBeforeFadeStart).to.equal(false);
+				expect(disposedMidFade).to.equal(false);
+				expect(prevWorklet.disposed).to.equal(true);
+			} finally {
+				sinon.restore();
+			}
+
+			let offlineSpy!: sinon.SinonSpy;
+			try {
+				await Offline((context) => {
+					const reverse = new ReverseDelay({
+						delayTime: 0.2,
+						feedback: 0.5,
+					}).toDestination();
+					offlineSpy = sinon.spy(context, "setTimeout");
+					reverse.delayTime = 0.05;
+				}, 0.15);
+				expect(offlineSpy.callCount).to.equal(1);
+				expect(offlineSpy.firstCall.args[1]).to.be.closeTo(0.05, 1e-6);
+			} finally {
+				sinon.restore();
+			}
+		});
 	});
 });
