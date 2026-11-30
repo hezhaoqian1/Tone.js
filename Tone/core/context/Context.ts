@@ -628,6 +628,10 @@ export class Context extends BaseContext {
 	private _timeoutLoop(): void {
 		const now = this.now();
 		this._timeouts.forEachBefore(now, (event) => {
+			if (this.disposed || this._timeoutMap.get(event.id) !== event) {
+				return;
+			}
+			this._timeouts.remove(event);
 			try {
 				event.callback();
 			} finally {

@@ -332,6 +332,65 @@ describe("Context", () => {
 			const id1 = ctx.setTimeout(() => checkDone(id1), 0.01);
 			const id2 = ctx.setTimeout(() => checkDone(id2), 0.01);
 		});
+
+		it("skips sibling timeouts/intervals cleared or disposed during the same tick and prevents re-entrant double-firing", async () => {
+			let siblingTimeoutFired = false;
+			let siblingIntervalFired = false;
+			await Offline((context) => {
+				let timeoutId = -1;
+				let intervalId = -1;
+				context.setTimeout(() => {
+					context.clearTimeout(timeoutId);
+					context.clearInterval(intervalId);
+				}, 0.01);
+				timeoutId = context.setTimeout(() => {
+					siblingTimeoutFired = true;
+				}, 0.01);
+				intervalId = context.setInterval(() => {
+					siblingIntervalFired = true;
+				}, 0.01);
+			}, 0.05);
+			expect(siblingTimeoutFired).to.equal(false);
+			expect(siblingIntervalFired).to.equal(false);
+
+			const disposeCtx = new Context({
+				clockSource: "offline",
+				lookAhead: 0,
+			});
+			let afterDisposeFired = false;
+			try {
+				disposeCtx.setTimeout(() => {
+					disposeCtx.dispose();
+				}, 0);
+				disposeCtx.setTimeout(() => {
+					afterDisposeFired = true;
+				}, 0);
+				disposeCtx.emit("tick");
+				expect(afterDisposeFired).to.equal(false);
+			} finally {
+				disposeCtx.dispose();
+				await disposeCtx.close();
+			}
+
+			const reentrantCtx = new Context({
+				clockSource: "offline",
+				lookAhead: 0,
+			});
+			let reentrantCount = 0;
+			try {
+				reentrantCtx.setTimeout(() => {
+					reentrantCount++;
+					if (reentrantCount === 1) {
+						reentrantCtx.emit("tick");
+					}
+				}, 0);
+				reentrantCtx.emit("tick");
+				expect(reentrantCount).to.equal(1);
+			} finally {
+				reentrantCtx.dispose();
+				await reentrantCtx.close();
+			}
+		});
 	});
 
 	context("setInterval", () => {
