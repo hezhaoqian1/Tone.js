@@ -126,7 +126,7 @@ export class FrequencyShifter extends Effect<FrequencyShifterOptions> {
 		this._sineMultiply.connect(this._negate);
 
 		this._cosineMultiply.connect(this._add);
-		this._negate.connect(this._add.addend);
+		this._negate.connect(this._add);
 
 		this._add.connect(this.effectReturn);
 
