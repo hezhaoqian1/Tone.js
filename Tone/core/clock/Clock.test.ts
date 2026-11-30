@@ -136,6 +136,57 @@ describe("Clock", () => {
 				};
 			}, 0.5);
 		});
+
+		it("keeps Clock and TickSource synchronized when rescheduling a future stop and never resurrects an already-processed stop", async () => {
+			// Case 1: Moving an unprocessed future stop forward replaces the earlier stop in both Clock and TickSource
+			const firedTicks: number[] = [];
+			const stopEvents: number[] = [];
+			await Offline(() => {
+				const clock = new Clock((_t, ticks) => {
+					if (ticks !== undefined) {
+						firedTicks.push(ticks);
+					}
+				}, 10);
+				clock.on("stop", (time) => stopEvents.push(time));
+				clock.start(0).stop(0.15).stop(0.35);
+				return (time) => {
+					whenBetween(time, 0.16, 0.34, () => {
+						expect(clock.state).to.equal("started");
+					});
+					whenBetween(time, 0.36, 0.45, () => {
+						expect(clock.state).to.equal("stopped");
+					});
+				};
+			}, 0.45);
+			expect(firedTicks).to.deep.equal([0, 1, 2, 3]);
+			expect(stopEvents).to.have.lengthOf(1);
+			expect(stopEvents[0]).to.be.closeTo(0.35, 1e-6);
+
+			// Case 2: Calling stop() again after an earlier stop was already processed must NOT resurrect TickSource
+			const postStopTicks: number[] = [];
+			let midWindowTicks = -1;
+			await Offline(() => {
+				const clock = new Clock((time, ticks) => {
+					if (time > 0.12 && ticks !== undefined) {
+						postStopTicks.push(ticks);
+					}
+				}, 20);
+				clock.start(0).stop(0.1);
+				const secondStop = atTime(0.2, () => {
+					clock.stop(0.3);
+					midWindowTicks = clock.getTicksAtTime(0.25);
+				});
+				return (time) => {
+					secondStop(time);
+					whenBetween(time, 0.21, 0.35, () => {
+						expect(clock.state).to.equal("stopped");
+						expect(clock.getTicksAtTime(time)).to.equal(0);
+					});
+				};
+			}, 0.35);
+			expect(midWindowTicks).to.equal(0);
+			expect(postStopTicks).to.deep.equal([]);
+		});
 	});
 
 	context("Scheduling", () => {

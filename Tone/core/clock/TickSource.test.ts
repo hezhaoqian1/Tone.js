@@ -176,6 +176,20 @@ describe("TickSource", () => {
 			source.dispose();
 		});
 
+		it("stop() uses exact timestamp lookup without Timeline epsilon lookahead", () => {
+			const source = new TickSource(1);
+			source
+				.start(0)
+				.stop(0.5)
+				.start(1 + 5e-7);
+			source.stop(1);
+			expect(source.getStateAtTime(0.75)).to.equal("started");
+			expect(source.getTicksAtTime(0.75)).to.be.closeTo(0.75, 1e-6);
+			expect(source.getStateAtTime(1)).to.equal("stopped");
+			expect(source.getTicksAtTime(2)).to.equal(0);
+			source.dispose();
+		});
+
 		it("can set multiple setTicksAtTime", () => {
 			const source = new TickSource(1);
 			source.start(0, 1).pause(3);

@@ -150,15 +150,29 @@ export class TickSource<
 	}
 
 	/**
+	 * Find the latest state event with exact timestamp <= computedTime.
+	 */
+	private _getExactStateEventAtOrBefore(
+		computedTime: Seconds
+	): StateTimelineEvent | null {
+		let event = this._state.get(computedTime);
+		while (event && event.time > computedTime) {
+			event = this._state.previousEvent(event);
+		}
+		return event;
+	}
+
+	/**
 	 * Stop the clock. Stopping the clock resets the tick counter to 0.
 	 * @param time The time when the clock should stop.
+	 * @param replacePreviousStop Whether an earlier scheduled stop at or before `time` should be replaced.
 	 */
-	stop(time: Time): this {
+	stop(time: Time, replacePreviousStop = true): this {
 		const computedTime = this.toSeconds(time);
 		// cancel the previous stop
-		if (this._state.getValueAtTime(computedTime) === "stopped") {
-			const event = this._state.get(computedTime);
-			if (event && event.time > 0) {
+		if (replacePreviousStop) {
+			const event = this._getExactStateEventAtOrBefore(computedTime);
+			if (event && event.state === "stopped" && event.time > 0) {
 				this._tickOffset.cancel(event.time);
 				this._state.cancel(event.time);
 				this._ticksAtTime.cancel(event.time);

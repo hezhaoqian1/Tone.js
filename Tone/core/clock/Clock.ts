@@ -217,6 +217,19 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 				return this;
 			}
 		}
+		let prevEvent = this._state.get(computedTime);
+		while (prevEvent && prevEvent.time > computedTime) {
+			prevEvent = this._state.previousEvent(prevEvent);
+		}
+		const replacePreviousStop = Boolean(
+			prevEvent &&
+				prevEvent.state === "stopped" &&
+				prevEvent.time > 0 &&
+				!this._shouldEmitImmediately(prevEvent.time)
+		);
+		if (replacePreviousStop && prevEvent) {
+			this._state.cancel(prevEvent.time);
+		}
 		this._state.cancel(computedTime);
 		this._state.setStateAtTime("stopped", computedTime);
 		const stateEvent =
@@ -224,7 +237,7 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 				? this._state.get(computedTime)
 				: null;
 		this._stateVersion++;
-		this._tickSource.stop(computedTime);
+		this._tickSource.stop(computedTime, replacePreviousStop);
 		if (this._shouldEmitImmediately(computedTime)) {
 			this._markActiveRangeEventEmitted(stateEvent);
 			this.emit("stop", computedTime);
