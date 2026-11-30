@@ -57,6 +57,21 @@ export abstract class OneShotSource<
 	private _timeout = -1;
 
 	/**
+	 * Whether the onended lifecycle has already been handled
+	 */
+	private _hasEnded = false;
+
+	/**
+	 * The id of the scheduled idle callback for online auto-disposal
+	 */
+	private _disposeIdleId: number | null = null;
+
+	/**
+	 * The id of the scheduled fallback timeout for online auto-disposal
+	 */
+	private _disposeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+
+	/**
 	 * The public output node
 	 */
 	output: Gain = new Gain({
@@ -218,21 +233,65 @@ export abstract class OneShotSource<
 	 * Invoke the onended callback
 	 */
 	protected _onended(): void {
-		if (this.onended === noOp) {
+		if (this._hasEnded || this.disposed) {
 			return;
 		}
-
-		this.onended(this);
+		this._hasEnded = true;
+		const onended = this.onended;
 		// overwrite onended to make sure it only is called once
 		this.onended = noOp;
-		// dispose when it's ended to free up for garbage collection only in the online context
-		if (!this.context.isOffline) {
-			const disposeCallback = () => this.dispose();
-			if (typeof requestIdleCallback !== "undefined") {
-				requestIdleCallback(disposeCallback);
-			} else {
-				setTimeout(disposeCallback, 10);
+		try {
+			if (onended !== noOp && typeof onended === "function") {
+				onended(this);
 			}
+		} finally {
+			// dispose when it's ended to free up for garbage collection only in the online context
+			if (!this.context.isOffline && !this.disposed) {
+				this._scheduleDispose();
+			}
+		}
+	}
+
+	/**
+	 * Schedule asynchronous disposal after ending in an online context
+	 */
+	private _scheduleDispose(): void {
+		if (
+			this.disposed ||
+			this._disposeIdleId !== null ||
+			this._disposeTimeoutId !== null
+		) {
+			return;
+		}
+		const disposeCallback = () => {
+			this._disposeIdleId = null;
+			this._disposeTimeoutId = null;
+			if (!this.disposed) {
+				this.dispose();
+			}
+		};
+		if (typeof requestIdleCallback === "function") {
+			this._disposeIdleId = requestIdleCallback(disposeCallback);
+		} else {
+			this._disposeTimeoutId = setTimeout(disposeCallback, 10);
+		}
+	}
+
+	/**
+	 * Cancel any pending asynchronous disposal callback
+	 */
+	private _clearDisposeCallback(): void {
+		if (this._disposeIdleId !== null) {
+			const idleId = this._disposeIdleId;
+			this._disposeIdleId = null;
+			if (typeof cancelIdleCallback === "function") {
+				cancelIdleCallback(idleId);
+			}
+		}
+		if (this._disposeTimeoutId !== null) {
+			const timeoutId = this._disposeTimeoutId;
+			this._disposeTimeoutId = null;
+			clearTimeout(timeoutId);
 		}
 	}
 
@@ -278,6 +337,8 @@ export abstract class OneShotSource<
 
 	dispose(): this {
 		super.dispose();
+		this._hasEnded = true;
+		this._clearDisposeCallback();
 		this.context.clearTimeout(this._timeout);
 		this._timeout = -1;
 		this._stopStartTime = -1;

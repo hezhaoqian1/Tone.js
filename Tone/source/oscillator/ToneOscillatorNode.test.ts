@@ -133,6 +133,222 @@ describe("ToneOscillatorNode", () => {
 			}, 0.4);
 			expect(wasInvoked).to.equal(true);
 		});
+
+		function waitForAutoDispose(): Promise<void> {
+			return new Promise((resolve) => {
+				if (typeof requestIdleCallback === "function") {
+					requestIdleCallback(() => setTimeout(resolve, 20));
+				} else {
+					setTimeout(resolve, 30);
+				}
+			});
+		}
+
+		it("auto-disposes in the online context with default onended", async () => {
+			const osc = new ToneOscillatorNode();
+			const disposeSpy = sinon.spy(osc, "dispose");
+			try {
+				osc.start();
+				osc.stop("+0.05");
+				await new Promise<void>((resolve) => {
+					osc.context.setTimeout(
+						resolve,
+						osc.context.lookAhead + 0.1
+					);
+				});
+				await waitForAutoDispose();
+				expect(osc.disposed).to.equal(true);
+				expect(disposeSpy.callCount).to.equal(1);
+			} finally {
+				sinon.restore();
+				if (!osc.disposed) {
+					osc.dispose();
+				}
+			}
+		});
+
+		it("fires custom onended once and auto-disposes once in the online context", async () => {
+			const osc = new ToneOscillatorNode();
+			const disposeSpy = sinon.spy(osc, "dispose");
+			let callCount = 0;
+			try {
+				osc.start();
+				osc.stop("+0.05");
+				await new Promise<void>((resolve) => {
+					osc.onended = () => {
+						callCount++;
+						resolve();
+					};
+				});
+				await waitForAutoDispose();
+				expect(callCount).to.equal(1);
+				expect(osc.disposed).to.equal(true);
+				expect(disposeSpy.callCount).to.equal(1);
+			} finally {
+				sinon.restore();
+				if (!osc.disposed) {
+					osc.dispose();
+				}
+			}
+		});
+
+		it("does not double-dispose when disposed during onended or before idle callback", async () => {
+			const oscInCallback = new ToneOscillatorNode();
+			const oscAfterCallback = new ToneOscillatorNode();
+			const disposeInCallbackSpy = sinon.spy(oscInCallback, "dispose");
+			const disposeAfterCallbackSpy = sinon.spy(
+				oscAfterCallback,
+				"dispose"
+			);
+			try {
+				oscInCallback.start();
+				oscInCallback.stop("+0.05");
+				await new Promise<void>((resolve) => {
+					oscInCallback.onended = () => {
+						oscInCallback.dispose();
+						resolve();
+					};
+				});
+
+				oscAfterCallback.start();
+				oscAfterCallback.stop("+0.05");
+				await new Promise<void>((resolve) => {
+					oscAfterCallback.onended = () => resolve();
+				});
+				oscAfterCallback.dispose();
+
+				await waitForAutoDispose();
+				expect(oscInCallback.disposed).to.equal(true);
+				expect(disposeInCallbackSpy.callCount).to.equal(1);
+				expect(oscAfterCallback.disposed).to.equal(true);
+				expect(disposeAfterCallbackSpy.callCount).to.equal(1);
+			} finally {
+				sinon.restore();
+				if (!oscInCallback.disposed) {
+					oscInCallback.dispose();
+				}
+				if (!oscAfterCallback.disposed) {
+					oscAfterCallback.dispose();
+				}
+			}
+		});
+
+		it("still auto-disposes once if onended throws or _onended is re-invoked", async () => {
+			const osc = new ToneOscillatorNode();
+			const disposeSpy = sinon.spy(osc, "dispose");
+			try {
+				osc.onended = () => {
+					throw new Error("onended failure");
+				};
+				const internalOsc = osc as unknown as { _onended(): void };
+				expect(() => internalOsc._onended()).to.throw(
+					"onended failure"
+				);
+				expect(() => internalOsc._onended()).to.not.throw();
+				await waitForAutoDispose();
+				expect(osc.disposed).to.equal(true);
+				expect(disposeSpy.callCount).to.equal(1);
+			} finally {
+				sinon.restore();
+				if (!osc.disposed) {
+					osc.dispose();
+				}
+			}
+		});
+
+		it("does not invoke onended or schedule auto-dispose if _onended runs after dispose", async () => {
+			const osc = new ToneOscillatorNode();
+			const disposeSpy = sinon.spy(osc, "dispose");
+			const onendedSpy = sinon.spy();
+			try {
+				osc.dispose();
+				osc.onended = onendedSpy;
+				(osc as unknown as { _onended(): void })._onended();
+				await waitForAutoDispose();
+				expect(onendedSpy.callCount).to.equal(0);
+				expect(disposeSpy.callCount).to.equal(1);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("falls back to setTimeout when requestIdleCallback is unavailable", async () => {
+			const hasOwn = Object.prototype.hasOwnProperty.call(
+				globalThis,
+				"requestIdleCallback"
+			);
+			const originalDescriptor = hasOwn
+				? Object.getOwnPropertyDescriptor(
+						globalThis,
+						"requestIdleCallback"
+					)
+				: undefined;
+			const oscAuto = new ToneOscillatorNode();
+			const oscManual = new ToneOscillatorNode();
+			const autoDisposeSpy = sinon.spy(oscAuto, "dispose");
+			const manualDisposeSpy = sinon.spy(oscManual, "dispose");
+			try {
+				Object.defineProperty(globalThis, "requestIdleCallback", {
+					configurable: true,
+					value: undefined,
+					writable: true,
+				});
+				(oscAuto as unknown as { _onended(): void })._onended();
+				(oscManual as unknown as { _onended(): void })._onended();
+				oscManual.dispose();
+				await new Promise<void>((resolve) => setTimeout(resolve, 30));
+				expect(oscAuto.disposed).to.equal(true);
+				expect(autoDisposeSpy.callCount).to.equal(1);
+				expect(oscManual.disposed).to.equal(true);
+				expect(manualDisposeSpy.callCount).to.equal(1);
+			} finally {
+				if (hasOwn && originalDescriptor) {
+					Object.defineProperty(
+						globalThis,
+						"requestIdleCallback",
+						originalDescriptor
+					);
+				} else {
+					Reflect.deleteProperty(globalThis, "requestIdleCallback");
+				}
+				sinon.restore();
+				if (!oscAuto.disposed) {
+					oscAuto.dispose();
+				}
+				if (!oscManual.disposed) {
+					oscManual.dispose();
+				}
+			}
+		});
+
+		it("does not auto-dispose in the offline context after ending", async () => {
+			let defaultOsc!: ToneOscillatorNode;
+			let customOsc!: ToneOscillatorNode;
+			let customEnded = false;
+			try {
+				await Offline(() => {
+					defaultOsc = new ToneOscillatorNode();
+					defaultOsc.start(0).stop(0.05);
+
+					customOsc = new ToneOscillatorNode();
+					customOsc.onended = () => {
+						customEnded = true;
+					};
+					customOsc.start(0).stop(0.05);
+				}, 0.15);
+				await waitForAutoDispose();
+				expect(customEnded).to.equal(true);
+				expect(defaultOsc.disposed).to.equal(false);
+				expect(customOsc.disposed).to.equal(false);
+			} finally {
+				if (defaultOsc && !defaultOsc.disposed) {
+					defaultOsc.dispose();
+				}
+				if (customOsc && !customOsc.disposed) {
+					customOsc.dispose();
+				}
+			}
+		});
 	});
 
 	context("Scheduling", () => {
