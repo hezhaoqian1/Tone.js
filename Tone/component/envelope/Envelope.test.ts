@@ -1057,5 +1057,56 @@ describe("Envelope", () => {
 			expect(buffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
 			expect(buffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
 		});
+
+		it("preserves prior attack, decay, and release ramps when triggerAttack resolves to zero attack time", async () => {
+			const legatoBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					decay: 0,
+					sustain: 1,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerAttack(0.1);
+			}, 0.2);
+			expect(legatoBuffer.getValueAtTime(0.05)).to.be.closeTo(0.5, 0.01);
+			expect(legatoBuffer.getValueAtTime(0.09)).to.be.closeTo(0.9, 0.01);
+			expect(legatoBuffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+
+			const decayBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0,
+					decay: 0.2,
+					decayCurve: "linear",
+					sustain: 0.2,
+					release: 0.2,
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerAttack(0.1);
+			}, 0.35);
+			expect(decayBuffer.getValueAtTime(0.05)).to.be.closeTo(0.8, 0.01);
+			expect(decayBuffer.getValueAtTime(0.095)).to.be.closeTo(0.62, 0.02);
+			expect(decayBuffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+			expect(decayBuffer.getValueAtTime(0.2)).to.be.closeTo(0.6, 0.01);
+
+			const releaseBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0,
+					decay: 0,
+					sustain: 1,
+					release: 0.2,
+					releaseCurve: "linear",
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerRelease(0.05);
+				env.triggerAttack(0.15);
+			}, 0.25);
+			expect(releaseBuffer.getValueAtTime(0.1)).to.be.closeTo(0.75, 0.01);
+			expect(releaseBuffer.getValueAtTime(0.14)).to.be.closeTo(
+				0.55,
+				0.02
+			);
+			expect(releaseBuffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
+		});
 	});
 });
