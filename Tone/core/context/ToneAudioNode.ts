@@ -374,18 +374,40 @@ export function disconnect(
 	outputNumber = 0,
 	inputNumber = 0
 ): void {
+	assert(isDefined(srcNode), "Cannot disconnect from undefined node");
+	assert(
+		srcNode.numberOfOutputs > 0,
+		"Cannot disconnect from node with no outputs"
+	);
+
 	// resolve the destination node
 	if (isDefined(dstNode)) {
+		if (dstNode instanceof ToneAudioNode || isAudioNode(dstNode)) {
+			assert(
+				dstNode.numberOfInputs > 0,
+				"Cannot disconnect from node with no inputs"
+			);
+		}
 		while (dstNode instanceof ToneAudioNode || dstNode instanceof Param) {
+			assert(
+				isDefined(dstNode.input),
+				"Cannot disconnect from node with no inputs"
+			);
 			dstNode = dstNode.input;
 		}
+		assert(
+			isAudioParam(dstNode) || isAudioNode(dstNode),
+			"Cannot disconnect from invalid destination node"
+		);
 	}
 
 	// resolve the src node
-	while (!isAudioNode(srcNode)) {
-		if (isDefined(srcNode.output)) {
-			srcNode = srcNode.output;
-		}
+	while (srcNode instanceof ToneAudioNode) {
+		assert(
+			isDefined(srcNode.output),
+			"Cannot disconnect from node with no outputs"
+		);
+		srcNode = srcNode.output;
 	}
 
 	if (isAudioParam(dstNode)) {

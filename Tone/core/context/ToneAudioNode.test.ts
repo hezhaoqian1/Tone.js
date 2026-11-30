@@ -3,9 +3,13 @@ import { expect } from "chai";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { Channel } from "../../component/channel/Channel.js";
+import { CrossFade } from "../../component/channel/CrossFade.js";
+import { MidSideSplit } from "../../component/channel/MidSideSplit.js";
+import { MultibandSplit } from "../../component/channel/MultibandSplit.js";
 import { PanVol } from "../../component/channel/PanVol.js";
 import { Split } from "../../component/channel/Split.js";
 import { Merge } from "../../component/index.js";
+import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "../../source/index.js";
 import { Gain } from "./Gain.js";
 import { connect, disconnect, fanIn, ToneAudioNode } from "./ToneAudioNode.js";
@@ -363,6 +367,42 @@ describe("ToneAudioNode", () => {
 				const input2 = new Gain();
 				fanIn(input0, input1, input2, output);
 			});
+		});
+
+		it("rejects disconnecting from 0-input destinations without dropping active connections and rejects 0-output sources", async () => {
+			const buffer = await Offline(() => {
+				const sig = new Signal(1);
+				const gain = new Gain().toDestination();
+				const osc = new Oscillator();
+				const xf = new CrossFade();
+				sig.connect(gain);
+
+				// 0-input destinations must throw instead of silently disconnecting all active outputs
+				expect(() => gain.disconnect(osc)).to.throw(
+					"Cannot disconnect from node with no inputs"
+				);
+				expect(() => gain.disconnect(xf)).to.throw(
+					"Cannot disconnect from node with no inputs"
+				);
+				osc.dispose();
+				xf.dispose();
+			}, 0.1);
+			expect(buffer.getValueAtTime(0.05)).to.be.closeTo(1, 1e-4);
+
+			// 0-output sources must throw cleanly instead of hanging in an infinite loop
+			const midSideSplit = new MidSideSplit();
+			const multibandSplit = new MultibandSplit();
+			try {
+				expect(() => midSideSplit.disconnect()).to.throw(
+					"Cannot disconnect from node with no outputs"
+				);
+				expect(() => multibandSplit.disconnect()).to.throw(
+					"Cannot disconnect from node with no outputs"
+				);
+			} finally {
+				midSideSplit.dispose();
+				multibandSplit.dispose();
+			}
 		});
 	});
 });
