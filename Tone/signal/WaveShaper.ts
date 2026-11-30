@@ -35,6 +35,14 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	private _shaper: WaveShaperNode = this.context.createWaveShaper();
 
 	/**
+	 * Curve deferred until a suspended AudioContext starts running,
+	 * avoiding standardized-audio-context DC-curve autoplay warnings.
+	 */
+	private _pendingCurve: Float32Array | null = null;
+	private _hasPendingCurve = false;
+	private _waitingForRunning = false;
+
+	/**
 	 * The input to the waveshaper node.
 	 */
 	input = this._shaper;
@@ -66,9 +74,7 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 		);
 		super(options);
 
-		this._onContextRunning(() => {
-			this.initCurve(options.mapping, options.length);
-		});
+		this.initCurve(options.mapping ?? options.curve, options.length);
 	}
 
 	static getDefaults(): WaveShaperOptions {
@@ -78,8 +84,7 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	}
 
 	/**
-	 * Set the curve for the first time. This is run only after the audio context is
-	 * running to avoid any context warnings.
+	 * Set the initial curve from a mapping function or array.
 	 */
 	private initCurve(mapping?: WaveShaperMapping, length?: number): void {
 		if (isArray(mapping) || mapping instanceof Float32Array) {
@@ -117,10 +122,30 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	 * longer arrays will provide smoother interpolation.
 	 */
 	get curve(): Float32Array | null {
-		return this._shaper.curve;
+		return this._hasPendingCurve ? this._pendingCurve : this._shaper.curve;
 	}
 
 	set curve(mapping: Float32Array | null) {
+		if (!this.context.isOffline && this.context.state === "suspended") {
+			this._pendingCurve = mapping;
+			this._hasPendingCurve = true;
+			if (!this._waitingForRunning) {
+				this._waitingForRunning = true;
+				this._onContextRunning(() => {
+					this._waitingForRunning = false;
+					if (this.disposed || !this._hasPendingCurve) {
+						return;
+					}
+					const pending = this._pendingCurve;
+					this._pendingCurve = null;
+					this._hasPendingCurve = false;
+					this._shaper.curve = pending;
+				});
+			}
+			return;
+		}
+		this._pendingCurve = null;
+		this._hasPendingCurve = false;
 		this._shaper.curve = mapping;
 	}
 
@@ -148,6 +173,9 @@ export class WaveShaper extends SignalOperator<WaveShaperOptions> {
 	 */
 	dispose(): this {
 		super.dispose();
+		this._pendingCurve = null;
+		this._hasPendingCurve = false;
+		this._waitingForRunning = false;
 		this._shaper.disconnect();
 		return this;
 	}

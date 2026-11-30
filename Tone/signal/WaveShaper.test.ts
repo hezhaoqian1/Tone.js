@@ -3,6 +3,8 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { ConstantOutput } from "../../test/helper/ConstantOutput.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { createAudioContext } from "../core/context/AudioContext.js";
+import { Context } from "../core/context/Context.js";
 import { Signal } from "./Signal.js";
 import { WaveShaper } from "./WaveShaper.js";
 
@@ -40,6 +42,97 @@ describe("WaveShaper", () => {
 				// @ts-ignore
 				waveshaper.oversample = "3x";
 			}).to.throw(Error);
+		});
+
+		it("preserves curve updates on a suspended context without touching native curve until running", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			let waveshaper: WaveShaper | undefined;
+			let clearedShaper: WaveShaper | undefined;
+			try {
+				await ac.suspend();
+				expect(ctx.state).to.equal("suspended");
+				waveshaper = new WaveShaper({
+					context: ctx,
+					mapping: [-1, -1, 1],
+				});
+				expect(waveshaper.curve).to.not.equal(null);
+				expect(Array.from(waveshaper.curve!)).to.deep.equal([
+					-1, -1, 1,
+				]);
+				// Native WaveShaperNode.curve stays null while suspended to avoid SAC autoplay warnings
+				expect(waveshaper.input.curve).to.equal(null);
+
+				waveshaper.setMap(() => 0.5, 4);
+				expect(Array.from(waveshaper.curve!)).to.deep.equal([
+					0.5, 0.5, 0.5, 0.5,
+				]);
+				expect(waveshaper.input.curve).to.equal(null);
+
+				clearedShaper = new WaveShaper({
+					context: ctx,
+					mapping: [-1, 0, 1],
+				});
+				clearedShaper.curve = null;
+				expect(clearedShaper.curve).to.equal(null);
+
+				const running = new Promise<void>((resolve) => {
+					const onStateChange = (state: AudioContextState) => {
+						if (state === "running") {
+							ctx.off("statechange", onStateChange);
+							resolve();
+						}
+					};
+					ctx.on("statechange", onStateChange);
+				});
+				await ctx.resume();
+				await running;
+				expect(ctx.state).to.equal("running");
+				expect(waveshaper.curve).to.not.equal(null);
+				expect(waveshaper.input.curve).to.not.equal(null);
+				expect(Array.from(waveshaper.curve!)).to.deep.equal([
+					0.5, 0.5, 0.5, 0.5,
+				]);
+				expect(Array.from(waveshaper.input.curve!)).to.deep.equal([
+					0.5, 0.5, 0.5, 0.5,
+				]);
+				expect(clearedShaper.curve).to.equal(null);
+				expect(clearedShaper.input.curve).to.equal(null);
+			} finally {
+				waveshaper?.dispose();
+				clearedShaper?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("honors options.curve in constructor with mapping taking precedence", () => {
+			const waveshaper = new WaveShaper({ curve: [-1, -1, 1] });
+			const typedWaveshaper = new WaveShaper({
+				curve: new Float32Array([-0.5, 0.5]),
+			});
+			const bothWaveshaper = new WaveShaper({
+				mapping: [0.25, 0.75],
+				curve: [-1, 1],
+			});
+			try {
+				expect(waveshaper.curve).to.not.equal(null);
+				expect(Array.from(waveshaper.curve!)).to.deep.equal([
+					-1, -1, 1,
+				]);
+				expect(typedWaveshaper.curve).to.not.equal(null);
+				expect(Array.from(typedWaveshaper.curve!)).to.deep.equal([
+					-0.5, 0.5,
+				]);
+				expect(bothWaveshaper.curve).to.not.equal(null);
+				expect(Array.from(bothWaveshaper.curve!)).to.deep.equal([
+					0.25, 0.75,
+				]);
+			} finally {
+				waveshaper.dispose();
+				typedWaveshaper.dispose();
+				bothWaveshaper.dispose();
+			}
 		});
 	});
 
