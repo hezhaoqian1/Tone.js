@@ -522,5 +522,73 @@ describe("LFO", () => {
 			expect(max).to.be.gt(1.5);
 			expect(max).to.be.lt(2.0);
 		});
+
+		it("preserves decibels min and max when connect() changes convert mode", async () => {
+			let rawMin = NaN;
+			let rawMax = NaN;
+			const rawBuffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 20,
+					min: -20,
+					max: 5,
+					units: "decibels",
+				});
+				const rawDecibelSignal = new Signal({
+					convert: false,
+					units: "decibels",
+					value: 0,
+				}).toDestination();
+				lfo.connect(rawDecibelSignal);
+				rawMin = lfo.min;
+				rawMax = lfo.max;
+				lfo.start(0);
+			}, 0.1);
+			expect(rawMin).to.be.closeTo(-20, 1e-6);
+			expect(rawMax).to.be.closeTo(5, 1e-6);
+			let minRawSample = Infinity;
+			let maxRawSample = -Infinity;
+			rawBuffer.forEach((sample) => {
+				minRawSample = Math.min(minRawSample, sample);
+				maxRawSample = Math.max(maxRawSample, sample);
+			});
+			expect(minRawSample).to.be.closeTo(-20, 0.05);
+			expect(maxRawSample).to.be.closeTo(5, 0.05);
+
+			let gainMin = NaN;
+			let gainMax = NaN;
+			const gainBuffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 20,
+					min: -20,
+					max: 0,
+				});
+				const rawDecibelSignal = new Signal({
+					convert: false,
+					units: "decibels",
+					value: 0,
+				});
+				const convertedDecibelSignal = new Signal({
+					convert: true,
+					units: "decibels",
+					value: 0,
+				}).toDestination();
+				lfo.connect(rawDecibelSignal);
+				lfo.disconnect(rawDecibelSignal);
+				lfo.connect(convertedDecibelSignal);
+				gainMin = lfo.min;
+				gainMax = lfo.max;
+				lfo.start(0);
+			}, 0.1);
+			expect(gainMin).to.be.closeTo(-20, 1e-6);
+			expect(gainMax).to.be.closeTo(0, 1e-6);
+			let minGainSample = Infinity;
+			let maxGainSample = -Infinity;
+			gainBuffer.forEach((sample) => {
+				minGainSample = Math.min(minGainSample, sample);
+				maxGainSample = Math.max(maxGainSample, sample);
+			});
+			expect(minGainSample).to.be.closeTo(0.1, 1e-3);
+			expect(maxGainSample).to.be.closeTo(1, 1e-3);
+		});
 	});
 });

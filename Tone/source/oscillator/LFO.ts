@@ -324,8 +324,12 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	connect(node: InputNode, outputNum?: number, inputNum?: number): this {
 		if (node instanceof Param || node instanceof Signal) {
 			if (this.convert !== node.convert || this._units !== node.units) {
+				const currentMin = this.min;
+				const currentMax = this.max;
 				this.convert = node.convert;
-				this.units = node.units;
+				this._units = node.units;
+				this.min = currentMin;
+				this.max = currentMax;
 			}
 		}
 		connectSignal(this, node, outputNum, inputNum);
