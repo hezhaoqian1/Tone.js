@@ -10,7 +10,12 @@ import { Decibels } from "../core/type/Units.js";
 import { assert } from "../core/util/Debug.js";
 import { deepMerge, optionsFromArguments } from "../core/util/Defaults.js";
 import { readOnly } from "../core/util/Interface.js";
-import { isDefined, isNumber, isObject } from "../core/util/TypeCheck.js";
+import {
+	isDefined,
+	isFunction,
+	isNumber,
+	isObject,
+} from "../core/util/TypeCheck.js";
 
 export interface UserMediaOptions extends ToneAudioNodeOptions {
 	volume: Decibels;
@@ -56,6 +61,11 @@ export class UserMedia extends ToneAudioNode<UserMediaOptions> {
 	 * The open device
 	 */
 	private _device?: MediaDeviceInfo;
+
+	/**
+	 * Monotonic counter to invalidate stale in-flight open() requests
+	 */
+	private _openRequestId = 0;
 
 	/**
 	 * The output volume node
@@ -108,10 +118,14 @@ export class UserMedia extends ToneAudioNode<UserMediaOptions> {
 		labelOrIdOrConstraints?: string | number | MediaStreamConstraints
 	): Promise<this> {
 		assert(UserMedia.supported, "UserMedia is not supported");
-		// close the previous stream
-		if (this.state === "started") {
+		if (this.disposed) {
+			return this;
+		}
+		// close any previous active or externally-ended stream
+		if (this._stream || this._mediaStream) {
 			this.close();
 		}
+		const requestId = ++this._openRequestId;
 		let constraints: MediaStreamConstraints = {
 			audio: {
 				echoCancellation: false,
@@ -119,59 +133,88 @@ export class UserMedia extends ToneAudioNode<UserMediaOptions> {
 				noiseSuppression: false,
 			},
 		};
+		let selectedDevice: MediaDeviceInfo | undefined;
 		if (isObject(labelOrIdOrConstraints)) {
 			// if the user passed in a constraints object
 			constraints = deepMerge(constraints, labelOrIdOrConstraints);
 		} else {
 			// if the user passed in a label or id
 			const devices = await UserMedia.enumerateDevices();
+			if (this.disposed || requestId !== this._openRequestId) {
+				return this;
+			}
 			if (isNumber(labelOrIdOrConstraints)) {
-				this._device = devices[labelOrIdOrConstraints];
+				selectedDevice = devices[labelOrIdOrConstraints];
 			} else {
-				this._device = devices.find((device) => {
+				selectedDevice = devices.find((device) => {
 					return (
 						device.label === labelOrIdOrConstraints ||
 						device.deviceId === labelOrIdOrConstraints
 					);
 				});
 				// didn't find a matching device
-				if (!this._device && devices.length > 0) {
-					this._device = devices[0];
+				if (!selectedDevice && devices.length > 0) {
+					selectedDevice = devices[0];
 				}
 				assert(
-					isDefined(this._device),
+					isDefined(selectedDevice),
 					`No matching device ${labelOrIdOrConstraints}`
 				);
 			}
 			// if there is a device, set the deviceId
-			if (this._device) {
-				// @ts-ignore
-				constraints.audio.deviceId = this._device.deviceId;
+			if (selectedDevice && isObject(constraints.audio)) {
+				constraints.audio.deviceId = selectedDevice.deviceId;
 			}
 		}
 		const stream = await navigator.mediaDevices.getUserMedia(constraints);
+		if (this.disposed || requestId !== this._openRequestId) {
+			this._stopStreamTracks(stream);
+			return this;
+		}
 		// start a new source only if the previous one is closed
 		if (!this._stream) {
-			this._stream = stream;
-			// Wrap a MediaStreamSourceNode around the live input stream.
-			const mediaStreamNode =
-				this.context.createMediaStreamSource(stream);
-			// Connect the MediaStreamSourceNode to a gate gain node
-			connect(mediaStreamNode, this.output);
-			this._mediaStream = mediaStreamNode;
+			let mediaStreamNode: MediaStreamAudioSourceNode | undefined;
+			try {
+				// Wrap a MediaStreamSourceNode around the live input stream.
+				mediaStreamNode = this.context.createMediaStreamSource(stream);
+				// Connect the MediaStreamSourceNode to a gate gain node
+				connect(mediaStreamNode, this.output);
+				this._stream = stream;
+				this._mediaStream = mediaStreamNode;
+				this._device = selectedDevice;
+			} catch (err) {
+				mediaStreamNode?.disconnect();
+				this._stopStreamTracks(stream);
+				throw err;
+			}
+		} else {
+			this._stopStreamTracks(stream);
 		}
 		return this;
+	}
+
+	/**
+	 * Stop all tracks on a MediaStream.
+	 */
+	private _stopStreamTracks(stream: MediaStream): void {
+		const tracks = isFunction(stream.getTracks)
+			? stream.getTracks()
+			: stream.getAudioTracks();
+		tracks.forEach((track) => {
+			track.stop();
+		});
 	}
 
 	/**
 	 * Close the media stream
 	 */
 	close(): this {
-		if (this._stream && this._mediaStream) {
-			this._stream.getAudioTracks().forEach((track) => {
-				track.stop();
-			});
+		this._openRequestId++;
+		if (this._stream) {
+			this._stopStreamTracks(this._stream);
 			this._stream = undefined;
+		}
+		if (this._mediaStream) {
 			// remove the old media stream
 			this._mediaStream.disconnect();
 			this._mediaStream = undefined;
