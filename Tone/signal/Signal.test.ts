@@ -2365,6 +2365,291 @@ describe("Signal", () => {
 			}, 2);
 		});
 
+		it("restores backing AudioParam original value when signals disconnect or dispose after a non-swappable Param is disposed", async () => {
+			// Case A: sig.connect(param), param.dispose(), sig.dispose() restores nativeParam to 4
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				gainA.gain.value = 4;
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const param = new Param({
+					context,
+					param: gainA.gain,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(param);
+				expect(param.overridden).to.be.true;
+
+				param.dispose();
+				sig.dispose();
+			}, 4);
+
+			// Case B: without manual gainB.gain.value assignment, paramB.dispose() transfers originalRawValue (4)
+			// so a subsequent raw AudioParam connection preserves and restores 4 instead of native default 1
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainB = context.createGain();
+				carrier.connect(gainB);
+				connect(gainB, context.destination);
+
+				const paramB = new Param({
+					context,
+					param: gainB.gain,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 2 }).connect(paramB);
+				paramB.dispose();
+
+				const sigB = new Signal({ context, value: 3 }).connect(
+					gainB.gain
+				);
+				sigA.dispose();
+				sigB.dispose();
+			}, 4);
+
+			// Case C: fan-in keeps backing AudioParam at 0 while a second signal remains, then restores 4
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainC = context.createGain();
+				carrier.connect(gainC);
+				connect(gainC, context.destination);
+
+				const paramC = new Param({
+					context,
+					param: gainC.gain,
+					value: 4,
+				});
+				const sig1 = new Signal({ context, value: 2 }).connect(paramC);
+				const sig2 = new Signal({ context, value: 3 }).connect(paramC);
+				paramC.dispose();
+
+				sig1.disconnect(gainC.gain);
+				expect(sig2.disposed).to.be.false;
+			}, 3);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainC = context.createGain();
+				carrier.connect(gainC);
+				connect(gainC, context.destination);
+
+				const paramC = new Param({
+					context,
+					param: gainC.gain,
+					value: 4,
+				});
+				const sig1 = new Signal({ context, value: 2 }).connect(paramC);
+				const sig2 = new Signal({ context, value: 3 }).connect(paramC);
+				paramC.dispose();
+
+				sig1.disconnect(gainC.gain);
+				sig2.disconnect(paramC);
+			}, 4);
+
+			// No-arg disconnect() restores backing AudioParam after non-swappable Param dispose
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainNoArg = context.createGain();
+				carrier.connect(gainNoArg);
+				connect(gainNoArg, context.destination);
+
+				const paramNoArg = new Param({
+					context,
+					param: gainNoArg.gain,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(
+					paramNoArg
+				);
+				paramNoArg.dispose();
+
+				sig.disconnect();
+			}, 4);
+
+			// Case D: decibels non-swappable Param (Volume) restores raw linear gain dbToGain(-6) instead of 0
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const vol = new Volume({ context, volume: -6 }).toDestination();
+				carrier.connect(vol);
+				const sig = new Signal({ context, value: 0.25 }).connect(
+					vol.volume
+				);
+				expect(vol.volume.overridden).to.be.true;
+				expect(vol.volume.value).to.equal(-Infinity);
+
+				vol.volume.dispose();
+				sig.dispose();
+			}, dbToGain(-6));
+
+			// Pre-existing raw AudioParam override alongside Param override keeps backing AudioParam at 0
+			// when raw signal disposes after non-swappable Param dispose, then restores 4 when Param signal disposes
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainE = context.createGain();
+				carrier.connect(gainE);
+				connect(gainE, context.destination);
+
+				const paramE = new Param({
+					context,
+					param: gainE.gain,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 2 }).connect(paramE);
+				const sigB = new Signal({ context, value: 3 }).connect(
+					gainE.gain
+				);
+				paramE.dispose();
+
+				sigB.dispose();
+				expect(sigA.disposed).to.be.false;
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainE = context.createGain();
+				carrier.connect(gainE);
+				connect(gainE, context.destination);
+
+				const paramE = new Param({
+					context,
+					param: gainE.gain,
+					value: 4,
+				});
+				const sigA = new Signal({ context, value: 2 }).connect(paramE);
+				const sigB = new Signal({ context, value: 3 }).connect(
+					gainE.gain
+				);
+				paramE.dispose();
+
+				sigB.dispose();
+				sigA.dispose();
+			}, 4);
+
+			// Newly attached Param on the backing AudioParam after non-swappable Param dispose is suppressed
+			// while the original signal remains connected, then restored when the signal disposes
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainF = context.createGain();
+				carrier.connect(gainF);
+				connect(gainF, context.destination);
+
+				const paramF = new Param({
+					context,
+					param: gainF.gain,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(paramF);
+				paramF.dispose();
+
+				const replacement = new Param({
+					context,
+					param: gainF.gain,
+					value: 8,
+				});
+				expect(replacement.overridden).to.be.true;
+				expect(replacement.value).to.equal(0);
+				expect(sig.disposed).to.be.false;
+			}, 2);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainF = context.createGain();
+				carrier.connect(gainF);
+				connect(gainF, context.destination);
+
+				const paramF = new Param({
+					context,
+					param: gainF.gain,
+					value: 4,
+				});
+				const sig = new Signal({ context, value: 2 }).connect(paramF);
+				paramF.dispose();
+
+				const replacement = new Param({
+					context,
+					param: gainF.gain,
+					value: 8,
+				});
+				sig.dispose();
+				expect(replacement.overridden).to.be.false;
+				expect(replacement.value).to.equal(8);
+			}, 8);
+
+			// Connecting to an already-disposed non-swappable Param routes through rawOverrides and restores 4,
+			// while connecting to an already-disposed swappable Param does not clobber the backing AudioParam
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainG = context.createGain();
+				gainG.gain.value = 4;
+				carrier.connect(gainG);
+				connect(gainG, context.destination);
+
+				const disposedParam = new Param({
+					context,
+					param: gainG.gain,
+					value: 4,
+				});
+				disposedParam.dispose();
+
+				const sig = new Signal({ context, value: 2 }).connect(
+					disposedParam
+				);
+				sig.dispose();
+			}, 4);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainH = context.createGain();
+				carrier.connect(gainH);
+				connect(gainH, context.destination);
+
+				const disposedSwappable = new Param({
+					context,
+					param: gainH.gain,
+					swappable: true,
+					value: 4,
+				});
+				disposedSwappable.dispose();
+
+				const sig = new Signal({ context, value: 2 }).connect(
+					disposedSwappable
+				);
+				sig.dispose();
+			}, 4);
+
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainLive = context.createGain();
+				carrier.connect(gainLive);
+				connect(gainLive, context.destination);
+				const liveParam = new Param({
+					context,
+					param: gainLive.gain,
+					value: 5,
+				});
+
+				const gainDisposed = context.createGain();
+				const disposedSwappable = new Param({
+					context,
+					param: gainDisposed.gain,
+					swappable: true,
+					value: 4,
+				});
+				disposedSwappable.dispose();
+
+				const sig = new Signal({ context, value: 2 });
+				sig.connect(liveParam);
+				sig.connect(disposedSwappable);
+				expect(() => sig.disconnect(disposedSwappable)).to.not.throw();
+				expect(liveParam.overridden).to.be.true;
+				sig.disconnect(liveParam);
+				expect(liveParam.overridden).to.be.false;
+				sig.dispose();
+			}, 5);
+		});
+
 		it("overrides convert:false decibels Param to 0 and restores swappable Param via disconnect(swappable.input)", async () => {
 			// units: "decibels", convert: false (minValue: -100, maxValue: 0, value: -24)
 			// must override to 0 (not -Infinity) and restore -24
