@@ -2,7 +2,10 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { ConstantOutput } from "../../../test/helper/ConstantOutput.js";
+import { Offline } from "../../../test/helper/Offline.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
+import { Channel } from "./Channel.js";
 import { Solo } from "./Solo.js";
 
 describe("Solo", () => {
@@ -211,6 +214,63 @@ describe("Solo", () => {
 			const solC = new Solo();
 			expect(solC.muted).to.be.false;
 			solC.dispose();
+		});
+
+		it("initializes gain to 0 before lookAhead when another Solo is already active", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let solA: Solo | undefined;
+			let solB: Solo | undefined;
+			let solC: Solo | undefined;
+			try {
+				solA = new Solo({ context: ctx, solo: true });
+				solB = new Solo({ context: ctx });
+				expect(
+					solA.input.gain.getValueAtTime(solA.immediate())
+				).to.equal(1);
+				expect(
+					solB.input.gain.getValueAtTime(solB.immediate())
+				).to.equal(0);
+				expect(solB.muted).to.equal(true);
+
+				solA.solo = false;
+				expect(solB.muted).to.equal(false);
+
+				solC = new Solo({ context: ctx, solo: true });
+				expect(
+					solC.input.gain.getValueAtTime(solC.immediate())
+				).to.equal(1);
+				expect(solC.muted).to.equal(false);
+				expect(solB.muted).to.equal(true);
+			} finally {
+				solC?.dispose();
+				solB?.dispose();
+				solA?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("outputs silence before lookAhead when constructed while another Solo or Channel is soloed", async () => {
+			const soloBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				new Solo(true);
+				const soloB = new Solo().toDestination();
+				new Signal(1).connect(soloB);
+			}, 0.2);
+			expect(soloBuffer.isSilent()).to.equal(true);
+
+			const channelBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				new Channel({ solo: true });
+				const chB = new Channel().toDestination();
+				new Signal(1).connect(chB);
+			}, 0.2);
+			expect(channelBuffer.isSilent()).to.equal(true);
 		});
 	});
 });

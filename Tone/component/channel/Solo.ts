@@ -39,8 +39,10 @@ export class Solo extends ToneAudioNode<SoloOptions> {
 		]);
 		super(options);
 
+		const initiallyMuted = !options.solo && !this._noSolos();
 		this.input = this.output = new Gain({
 			context: this.context,
+			gain: initiallyMuted ? 0 : 1,
 		});
 
 		let allSolos = Solo._allSolos.get(this.context);
@@ -51,7 +53,9 @@ export class Solo extends ToneAudioNode<SoloOptions> {
 		allSolos.add(this);
 
 		// set initially
-		this.solo = options.solo;
+		if (options.solo) {
+			this.solo = true;
+		}
 	}
 
 	static getDefaults(): SoloOptions {
