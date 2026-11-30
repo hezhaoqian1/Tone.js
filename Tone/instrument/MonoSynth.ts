@@ -159,10 +159,11 @@ export class MonoSynth extends Monophonic<MonoSynthOptions> {
 				}
 			),
 			oscillator: Object.assign(
-				omitFromObject(
-					OmniOscillator.getDefaults(),
-					Object.keys(Source.getDefaults())
-				),
+				omitFromObject(OmniOscillator.getDefaults(), [
+					...Object.keys(Source.getDefaults()),
+					"frequency",
+					"detune",
+				]),
 				{
 					type: "sawtooth",
 				}

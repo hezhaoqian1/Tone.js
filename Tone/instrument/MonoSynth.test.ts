@@ -5,6 +5,7 @@ import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
 import { Offline } from "../../test/helper/Offline.js";
 import { MonoSynth } from "./MonoSynth.js";
+import { PolySynth } from "./PolySynth.js";
 
 describe("MonoSynth", () => {
 	BasicTests(MonoSynth);
@@ -83,6 +84,63 @@ describe("MonoSynth", () => {
 				synth.triggerAttack("C4", 0);
 			}, 0.5);
 			expect(buffer.getTimeOfLastSound()).to.be.closeTo(0.2, 0.01);
+		});
+
+		it("does not include frequency or detune in oscillator get() and preserves chord pitches on PolySynth set(get())", async () => {
+			const monoSynth = new MonoSynth();
+			try {
+				const oscillator = monoSynth.get().oscillator;
+				expect(oscillator).to.not.have.property("frequency");
+				expect(oscillator).to.not.have.property("detune");
+				expect(Object.keys(oscillator)).to.include("type");
+			} finally {
+				monoSynth.dispose();
+			}
+
+			await Offline(() => {
+				const poly = new PolySynth(MonoSynth);
+				try {
+					poly.triggerAttack(["C4", "E4", "G4"], 0);
+					poly.set(poly.get());
+
+					const { _activeVoices } = poly as unknown as {
+						_activeVoices: Array<{ voice: MonoSynth }>;
+					};
+					expect(_activeVoices).to.have.lengthOf(3);
+					const freqs = _activeVoices
+						.map(({ voice }) =>
+							Number(voice.frequency.getValueAtTime(0.05))
+						)
+						.sort((a, b) => a - b);
+					expect(freqs[0]).to.be.closeTo(261.63, 1);
+					expect(freqs[1]).to.be.closeTo(329.63, 1);
+					expect(freqs[2]).to.be.closeTo(392.0, 1);
+				} finally {
+					poly.dispose();
+				}
+
+				const synthA = new MonoSynth();
+				const synthB = new MonoSynth();
+				try {
+					synthB.triggerAttack("C4", 0);
+					synthB.set(synthA.get());
+					expect(synthB.frequency.getValueAtTime(0.05)).to.be.closeTo(
+						261.63,
+						0.5
+					);
+					synthB.set({
+						detune: 50,
+						oscillator: synthA.get().oscillator,
+					});
+					expect(synthB.detune.getValueAtTime(0.05)).to.be.closeTo(
+						50,
+						0.5
+					);
+				} finally {
+					synthA.dispose();
+					synthB.dispose();
+				}
+			}, 0.1);
 		});
 	});
 });
