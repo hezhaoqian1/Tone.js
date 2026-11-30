@@ -79,13 +79,22 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 			solo: options.solo,
 			context: this.context,
 		});
-		this._panVol = this.output = new PanVol({
-			context: this.context,
-			pan: options.pan,
-			volume: options.volume,
-			mute: options.mute,
-			channelCount: options.channelCount,
-		});
+		let panVol: PanVol | undefined;
+		try {
+			panVol = new PanVol({
+				context: this.context,
+				pan: options.pan,
+				volume: options.volume,
+				mute: options.mute,
+				channelCount: options.channelCount,
+			});
+			this._solo.channelCount = options.channelCount;
+		} catch (e) {
+			panVol?.dispose();
+			super.dispose();
+			throw e;
+		}
+		this._panVol = this.output = panVol;
 		this.pan = this._panVol.pan;
 		this.volume = this._panVol.volume;
 

@@ -191,5 +191,48 @@ describe("Channel", () => {
 			expect(channelB.muted).to.be.false;
 			channelB.dispose();
 		});
+
+		it("preserves channelCount and gain across set(get()) and cleans up Solo on constructor error", async () => {
+			const channel = new Channel();
+			expect(channel.channelCount).to.equal(1);
+			expect(channel.get().channelCount).to.equal(1);
+			channel.dispose();
+
+			const hardLeftBuffer = await Offline(
+				() => {
+					const ch = new Channel({ pan: -1 }).toDestination();
+					ch.set(ch.get());
+					new Signal(1).connect(ch);
+				},
+				0.05,
+				2
+			);
+			const [leftPanL, leftPanR] = hardLeftBuffer.toArray();
+			const idx = Math.floor(0.025 * hardLeftBuffer.sampleRate);
+			expect(leftPanL[idx]).to.be.closeTo(1, 0.01);
+			expect(leftPanR[idx]).to.be.closeTo(0, 0.01);
+
+			const centerBuffer = await Offline(
+				() => {
+					const ch = new Channel({ pan: 0 }).toDestination();
+					ch.set(ch.get());
+					new Signal(1).connect(ch);
+				},
+				0.05,
+				2
+			);
+			const [centerL, centerR] = centerBuffer.toArray();
+			const centerIdx = Math.floor(0.025 * centerBuffer.sampleRate);
+			expect(centerL[centerIdx]).to.be.closeTo(Math.SQRT1_2, 0.01);
+			expect(centerR[centerIdx]).to.be.closeTo(Math.SQRT1_2, 0.01);
+
+			const sibling = new Channel();
+			try {
+				expect(() => new Channel({ solo: true, pan: 2 })).to.throw();
+				expect(sibling.muted).to.be.false;
+			} finally {
+				sibling.dispose();
+			}
+		});
 	});
 });
