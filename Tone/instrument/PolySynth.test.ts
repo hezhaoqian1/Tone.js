@@ -428,5 +428,59 @@ describe("PolySynth", () => {
 			expect(poly.disposed).to.be.true;
 			expect(poly.activeVoices).to.equal(0);
 		});
+
+		it("releases voices consistently across mixed Hertz, note name, and close-frequency inputs", async () => {
+			const pairs: Array<[number | string, number | string]> = [
+				[440, "A4"],
+				["A4", 440],
+				["440hz", 440],
+				[261.63, "C4"],
+			];
+			for (const [attackNote, releaseNote] of pairs) {
+				let poly!: PolySynth;
+				const buffer = await Offline(() => {
+					poly = new PolySynth(Synth, {
+						envelope: {
+							attack: 0.01,
+							release: 0.05,
+						},
+					}).toDestination();
+					poly.triggerAttack(attackNote, 0);
+					poly.triggerRelease(releaseNote, 0.1);
+				}, 0.4);
+				expect(buffer.getRmsAtTime(0.05)).to.be.greaterThan(0.05);
+				expect(buffer.getRmsAtTime(0.3)).to.be.below(0.001);
+				expect(poly.activeVoices).to.equal(0);
+				poly.dispose();
+			}
+
+			// Detuned voices sharing the same rounded MIDI note release by exact frequency first
+			let microPoly!: PolySynth;
+			const microBuffer = await Offline(() => {
+				microPoly = new PolySynth(Synth, {
+					envelope: {
+						attack: 0.01,
+						release: 0.05,
+					},
+				}).toDestination();
+				microPoly.triggerAttack(440, 0);
+				microPoly.triggerAttack(445, 0);
+				microPoly.triggerRelease(445, 0.1);
+			}, 0.4);
+			expect(microBuffer.getRmsAtTime(0.3)).to.be.greaterThan(0.05);
+			expect(microPoly.activeVoices).to.equal(1);
+			const remainingFrequencies = (
+				microPoly as unknown as {
+					_activeVoices: Array<{
+						voice: Synth;
+						released: boolean;
+					}>;
+				}
+			)._activeVoices
+				.filter((v) => !v.released)
+				.map((v) => v.voice.frequency.getValueAtTime(0.25));
+			expect(remainingFrequencies).to.deep.equal([440]);
+			microPoly.dispose();
+		});
 	});
 });

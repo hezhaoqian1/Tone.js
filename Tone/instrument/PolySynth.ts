@@ -1,6 +1,8 @@
-import { MidiClass } from "../core/type/Midi.js";
+import { ftom } from "../core/type/Conversions.js";
+import { FrequencyClass } from "../core/type/Frequency.js";
 import {
 	Frequency,
+	Hertz,
 	MidiNote,
 	NormalRange,
 	Seconds,
@@ -87,6 +89,7 @@ export class PolySynth<
 	 * The currently active voices
 	 */
 	private _activeVoices: Array<{
+		frequency: Hertz;
 		midi: MidiNote;
 		voice: Voice;
 		released: boolean;
@@ -271,11 +274,16 @@ export class PolySynth<
 		velocity?: NormalRange
 	): void {
 		notes.forEach((note) => {
-			const midiNote = new MidiClass(this.context, note).toMidi();
+			const frequency = new FrequencyClass(
+				this.context,
+				note
+			).toFrequency();
+			const midiNote = ftom(frequency);
 			const voice = this._getNextAvailableVoice();
 			if (voice) {
 				voice.triggerAttack(note, time, velocity);
 				this._activeVoices.push({
+					frequency,
 					midi: midiNote,
 					voice,
 					released: false,
@@ -290,10 +298,19 @@ export class PolySynth<
 	 */
 	private _triggerRelease(notes: Frequency[], time: Seconds): void {
 		notes.forEach((note) => {
-			const midiNote = new MidiClass(this.context, note).toMidi();
-			const event = this._activeVoices.find(
-				({ midi, released }) => midi === midiNote && !released
-			);
+			const frequency = new FrequencyClass(
+				this.context,
+				note
+			).toFrequency();
+			const midiNote = ftom(frequency);
+			const event =
+				this._activeVoices.find(
+					({ frequency: activeFreq, released }) =>
+						!released && activeFreq === frequency
+				) ??
+				this._activeVoices.find(
+					({ midi, released }) => !released && midi === midiNote
+				);
 			if (event) {
 				// trigger release on that note
 				event.voice.triggerRelease(time);
