@@ -28,12 +28,14 @@ interface TickSourceOffsetEvent extends TimelineEvent {
 }
 
 interface TickSourceTicksAtTimeEvent extends TimelineEvent {
+	event: StateTimelineEvent;
 	state: PlaybackState;
 	time: number;
 	ticks: number;
 }
 
 interface TickSourceSecondsAtTimeEvent extends TimelineEvent {
+	event: StateTimelineEvent;
 	state: PlaybackState;
 	time: number;
 	seconds: number;
@@ -267,9 +269,20 @@ export class TickSource<
 		let eventToMemoize: TickSourceTicksAtTimeEvent | null = null;
 
 		// iterate through all the events since the last stop or memo without mutating _state
+		let passedMemo = memoizedEvent === null;
 		this._state.forEachBetween(lastState.time, computedTime + 1e-5, (e) => {
 			if (e.time < lastState.time || e.time > computedTime) {
 				return;
+			}
+			if (memoizedEvent && !passedMemo) {
+				if (e === memoizedEvent.event) {
+					passedMemo = true;
+					return;
+				}
+				if (!GT(e.time, memoizedEvent.time)) {
+					return;
+				}
+				passedMemo = true;
 			}
 			let periodStartTime = lastState.time;
 			// if there is an offset event in this period use that
@@ -283,6 +296,7 @@ export class TickSource<
 					this.frequency.getTicksAtTime(e.time) -
 					this.frequency.getTicksAtTime(periodStartTime);
 				eventToMemoize = {
+					event: e,
 					state: e.state,
 					time: e.time,
 					ticks: elapsedTicks,
@@ -363,9 +377,20 @@ export class TickSource<
 		let eventToMemoize: TickSourceSecondsAtTimeEvent | null = null;
 
 		// iterate through all the events since the last stop or memo without mutating _state
+		let passedMemo = memoizedEvent === null;
 		this._state.forEachBetween(lastState.time, computedTime + 1e-5, (e) => {
 			if (e.time < lastState.time || e.time > computedTime) {
 				return;
+			}
+			if (memoizedEvent && !passedMemo) {
+				if (e === memoizedEvent.event) {
+					passedMemo = true;
+					return;
+				}
+				if (!GT(e.time, memoizedEvent.time)) {
+					return;
+				}
+				passedMemo = true;
 			}
 			let periodStartTime = lastState.time;
 			// if there is an offset event in this period use that
@@ -377,6 +402,7 @@ export class TickSource<
 			if (lastState.state === "started" && e.state !== "started") {
 				elapsedSeconds += e.time - periodStartTime;
 				eventToMemoize = {
+					event: e,
 					state: e.state,
 					time: e.time,
 					seconds: elapsedSeconds,

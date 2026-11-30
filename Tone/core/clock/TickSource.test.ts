@@ -1028,6 +1028,46 @@ describe("TickSource", () => {
 			expect(source.getTicksAtTime(5)).to.equal(0);
 			source.dispose();
 		});
+
+		it("does not append duplicate memos when start and pause share a timestamp", () => {
+			const source = new TickSource(10);
+			const source2 = new TickSource(2);
+			try {
+				source.start(0).pause(0).start(1);
+				for (let i = 0; i < 200; i++) {
+					const t = 1 + i * 0.01;
+					expect(source.getTicksAtTime(t)).to.be.closeTo(
+						(t - 1) * 10,
+						1e-6
+					);
+					expect(source.getSecondsAtTime(t)).to.be.closeTo(
+						t - 1,
+						1e-6
+					);
+				}
+				const internal = source as unknown as {
+					_ticksAtTime: { length: number };
+					_secondsAtTime: { length: number };
+				};
+				expect(internal._ticksAtTime.length).to.equal(1);
+				expect(internal._secondsAtTime.length).to.equal(1);
+
+				source2.start(0).pause(1).start(1).pause(1).start(1);
+				for (let i = 0; i < 20; i++) {
+					expect(source2.getTicksAtTime(2)).to.be.closeTo(4, 1e-6);
+					expect(source2.getSecondsAtTime(2)).to.be.closeTo(2, 1e-6);
+				}
+				const internal2 = source2 as unknown as {
+					_ticksAtTime: { length: number };
+					_secondsAtTime: { length: number };
+				};
+				expect(internal2._ticksAtTime.length).to.equal(1);
+				expect(internal2._secondsAtTime.length).to.equal(1);
+			} finally {
+				source.dispose();
+				source2.dispose();
+			}
+		});
 	});
 
 	context("Frequency", () => {
