@@ -164,6 +164,85 @@ describe("FeedbackCombFilter", () => {
 				expect(Number.isFinite(channels[0][i])).to.equal(true);
 			}
 		});
+
+		it("delays accurately at max delayTime = 1 without wrapping to 0-sample feedback explosion", async () => {
+			const buffer = await Offline(
+				() => {
+					const fbcf = new FeedbackCombFilter({
+						delayTime: 1,
+						resonance: 0.9,
+					}).toDestination();
+					const sig = new Signal(0).connect(fbcf);
+					sig.setValueAtTime(1, 0);
+					sig.setValueAtTime(0, 0.05);
+				},
+				1.2,
+				1,
+				44100
+			);
+			const samples = buffer.toArray()[0];
+			const startSample = Math.floor(0.01 * buffer.sampleRate);
+			const endSample = Math.floor(0.99 * buffer.sampleRate);
+			let maxAbsBeforeDelay = 0;
+			for (let i = startSample; i <= endSample; i++) {
+				maxAbsBeforeDelay = Math.max(
+					maxAbsBeforeDelay,
+					Math.abs(samples[i])
+				);
+			}
+			expect(maxAbsBeforeDelay).to.equal(0);
+			expect(buffer.getValueAtTime(1.02)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(1.1)).to.equal(0);
+
+			const zeroDelayBuffer = await Offline(
+				() => {
+					const fbcf = new FeedbackCombFilter({
+						delayTime: 0,
+						resonance: 0,
+					}).toDestination();
+					const sig = new Signal(0).connect(fbcf);
+					sig.setValueAtTime(1, 0);
+					sig.setValueAtTime(0, 0.05);
+				},
+				0.1,
+				1,
+				44100
+			);
+			expect(zeroDelayBuffer.getValueAtTime(0.02)).to.be.closeTo(1, 0.01);
+			expect(zeroDelayBuffer.getValueAtTime(0.08)).to.equal(0);
+		});
+
+		it("does not wrap or explode when ramping delayTime up to 1", async () => {
+			const buffer = await Offline(
+				() => {
+					const fbcf = new FeedbackCombFilter({
+						delayTime: 0.5,
+						resonance: 0.9,
+					}).toDestination();
+					fbcf.delayTime.setValueAtTime(0.5, 0);
+					fbcf.delayTime.linearRampToValueAtTime(1, 0.05);
+					const sig = new Signal(0).connect(fbcf);
+					sig.setValueAtTime(1, 0);
+					sig.setValueAtTime(0, 0.1);
+				},
+				2.15,
+				1,
+				44100
+			);
+			const samples = buffer.toArray()[0];
+			const endSample = Math.floor(0.99 * buffer.sampleRate);
+			let maxAbsBeforeDelay = 0;
+			for (let i = 0; i <= endSample; i++) {
+				maxAbsBeforeDelay = Math.max(
+					maxAbsBeforeDelay,
+					Math.abs(samples[i])
+				);
+			}
+			expect(maxAbsBeforeDelay).to.equal(0);
+			expect(buffer.getValueAtTime(1.07)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(1.12)).to.equal(0);
+			expect(buffer.getValueAtTime(2.07)).to.be.closeTo(0.9, 0.01);
+		});
 	});
 
 	it("should be usable with the BitCrusher", (done) => {

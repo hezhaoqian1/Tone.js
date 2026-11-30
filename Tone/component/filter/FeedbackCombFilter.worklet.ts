@@ -10,7 +10,7 @@ const feedbackCombFilter = /* javascript */ `
 
 		constructor(options) {
 			super(options);
-			this.delayLine = new DelayLine(this.sampleRate, options.channelCount || 2);
+			this.delayLine = new DelayLine(Math.ceil(this.sampleRate) + 1, options.channelCount || 2);
 		}
 
 		static get parameterDescriptors() {
