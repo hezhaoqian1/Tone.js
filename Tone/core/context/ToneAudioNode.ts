@@ -116,12 +116,22 @@ export abstract class ToneAudioNode<
 	 * channelCount, etc.
 	 * @param options
 	 */
-	private _setChannelProperties(options: ChannelProperties): void {
+	private _setChannelProperties(options: Partial<ChannelProperties>): void {
 		const nodeList = this._getInternalNodes();
+		assert(
+			nodeList.length > 0,
+			"ToneAudioNode does not have any internal nodes"
+		);
 		nodeList.forEach((node) => {
-			node.channelCount = options.channelCount;
-			node.channelCountMode = options.channelCountMode;
-			node.channelInterpretation = options.channelInterpretation;
+			if (isDefined(options.channelCount)) {
+				node.channelCount = options.channelCount;
+			}
+			if (isDefined(options.channelCountMode)) {
+				node.channelCountMode = options.channelCountMode;
+			}
+			if (isDefined(options.channelInterpretation)) {
+				node.channelInterpretation = options.channelInterpretation;
+			}
 		});
 	}
 
@@ -154,9 +164,7 @@ export abstract class ToneAudioNode<
 		return this._getChannelProperties().channelCount;
 	}
 	set channelCount(channelCount) {
-		const props = this._getChannelProperties();
-		// merge it with the other properties
-		this._setChannelProperties(Object.assign(props, { channelCount }));
+		this._setChannelProperties({ channelCount });
 	}
 
 	/**
@@ -171,9 +179,7 @@ export abstract class ToneAudioNode<
 		return this._getChannelProperties().channelCountMode;
 	}
 	set channelCountMode(channelCountMode) {
-		const props = this._getChannelProperties();
-		// merge it with the other properties
-		this._setChannelProperties(Object.assign(props, { channelCountMode }));
+		this._setChannelProperties({ channelCountMode });
 	}
 
 	/**
@@ -185,11 +191,7 @@ export abstract class ToneAudioNode<
 		return this._getChannelProperties().channelInterpretation;
 	}
 	set channelInterpretation(channelInterpretation) {
-		const props = this._getChannelProperties();
-		// merge it with the other properties
-		this._setChannelProperties(
-			Object.assign(props, { channelInterpretation })
-		);
+		this._setChannelProperties({ channelInterpretation });
 	}
 
 	//-------------------------------------

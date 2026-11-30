@@ -2,11 +2,13 @@ import { expect } from "chai";
 
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Channel } from "../../component/channel/Channel.js";
+import { PanVol } from "../../component/channel/PanVol.js";
 import { Split } from "../../component/channel/Split.js";
 import { Merge } from "../../component/index.js";
 import { Oscillator } from "../../source/index.js";
 import { Gain } from "./Gain.js";
-import { connect, disconnect, fanIn } from "./ToneAudioNode.js";
+import { connect, disconnect, fanIn, ToneAudioNode } from "./ToneAudioNode.js";
 
 describe("ToneAudioNode", () => {
 	context("constructor", () => {
@@ -82,6 +84,30 @@ describe("ToneAudioNode", () => {
 			gainNode.channelCountMode = "clamped-max";
 			expect(gainNode.channelCountMode).to.equal("clamped-max");
 			gainNode.dispose();
+		});
+
+		it("sets channelCount without overwriting sibling internal nodes' channelCountMode", () => {
+			const channel = new Channel();
+			const panVol = new PanVol();
+			try {
+				expect(() => {
+					channel.channelCount = 2;
+				}).to.not.throw();
+				expect(channel.channelCount).to.equal(2);
+				expect(() => {
+					channel.set(channel.get());
+				}).to.not.throw();
+
+				panVol.channelCount = 2;
+				expect(panVol.channelCount).to.equal(2);
+				expect(panVol.output.channelCountMode).to.equal("max");
+				expect(
+					(panVol.input as ToneAudioNode).channelCountMode
+				).to.equal("explicit");
+			} finally {
+				channel.dispose();
+				panVol.dispose();
+			}
 		});
 	});
 
