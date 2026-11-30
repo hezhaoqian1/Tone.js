@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
+import { Offline } from "../../test/helper/Offline.js";
 import { NoiseSynth } from "./NoiseSynth.js";
 
 describe("NoiseSynth", () => {
@@ -83,6 +84,64 @@ describe("NoiseSynth", () => {
 			});
 			expect(noiseSynth.get().envelope.decay).to.equal(0.24);
 			noiseSynth.dispose();
+		});
+
+		it("releases sustained notes on Transport stop, pause, and loopEnd when synced", async () => {
+			const stopBuffer = await Offline(({ transport }) => {
+				const synth = new NoiseSynth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.01,
+						sustain: 0.8,
+						release: 0.05,
+					},
+				})
+					.toDestination()
+					.sync();
+				synth.triggerAttack(0);
+				transport.start(0);
+				transport.stop(0.15);
+			}, 0.4);
+			expect(stopBuffer.getRmsAtTime(0.08)).to.be.above(0.05);
+			expect(stopBuffer.getRmsAtTime(0.3)).to.equal(0);
+
+			const pauseBuffer = await Offline(({ transport }) => {
+				const synth = new NoiseSynth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.01,
+						sustain: 0.8,
+						release: 0.05,
+					},
+				})
+					.toDestination()
+					.sync();
+				synth.triggerAttack(0);
+				transport.start(0);
+				transport.pause(0.15);
+			}, 0.4);
+			expect(pauseBuffer.getRmsAtTime(0.08)).to.be.above(0.05);
+			expect(pauseBuffer.getRmsAtTime(0.3)).to.equal(0);
+
+			const loopBuffer = await Offline(({ transport }) => {
+				const synth = new NoiseSynth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.01,
+						sustain: 0.8,
+						release: 0.05,
+					},
+				})
+					.toDestination()
+					.sync();
+				synth.triggerAttack(0.02);
+				transport.loop = true;
+				transport.loopStart = 0.08;
+				transport.loopEnd = 0.2;
+				transport.start(0);
+			}, 0.45);
+			expect(loopBuffer.getRmsAtTime(0.12)).to.be.above(0.05);
+			expect(loopBuffer.getRmsAtTime(0.35)).to.equal(0);
 		});
 	});
 });
