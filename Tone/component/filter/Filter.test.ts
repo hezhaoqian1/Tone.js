@@ -5,6 +5,7 @@ import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { Gain } from "../../core/context/Gain.js";
+import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { Merge } from "../channel/Merge.js";
@@ -291,6 +292,94 @@ describe("Filter", () => {
 			} finally {
 				sinon.restore();
 			}
+		});
+
+		it("does not rebuild internal filters when rolloff is set to the same value", () => {
+			const filter = new Filter({
+				frequency: 400,
+				type: "lowpass",
+				Q: 8,
+				rolloff: -24,
+			});
+			try {
+				const createSpy = sinon.spy(
+					filter.context,
+					"createBiquadFilter"
+				);
+				const disposeSpy = sinon.spy(BiquadFilter.prototype, "dispose");
+				filter.rolloff = -24;
+				filter.rolloff = "-24" as unknown as FilterRollOff;
+				filter.set(filter.get());
+				expect(createSpy.callCount).to.equal(0);
+				expect(disposeSpy.callCount).to.equal(0);
+				expect(filter.rolloff).to.equal(-24);
+			} finally {
+				sinon.restore();
+				filter.dispose();
+			}
+		});
+
+		it("preserves continuous audio without clicking when set(get()) runs mid-render", async () => {
+			const sampleRate = 44100;
+			const duration = 0.1;
+			const suspendTime = (128 * 17) / sampleRate;
+
+			const renderWithMidSet = async (
+				invokeSameSet: boolean
+			): Promise<Float32Array> => {
+				const nativeCtx = new window.OfflineAudioContext(
+					1,
+					Math.round(duration * sampleRate),
+					sampleRate
+				);
+				const context = new OfflineContext(nativeCtx);
+				const osc = new Oscillator({
+					context,
+					frequency: 220,
+					type: "sawtooth",
+				});
+				const f = new Filter({
+					context,
+					frequency: 400,
+					type: "lowpass",
+					Q: 8,
+					rolloff: -24,
+				});
+				try {
+					osc.connect(f);
+					f.connect(context.destination);
+					osc.start(0);
+					const suspendPromise = invokeSameSet
+						? nativeCtx.suspend(suspendTime).then(() => {
+								try {
+									f.set(f.get());
+								} finally {
+									void nativeCtx.resume();
+								}
+							})
+						: Promise.resolve();
+					const [rendered] = await Promise.all([
+						nativeCtx.startRendering(),
+						suspendPromise,
+					]);
+					return rendered.getChannelData(0);
+				} finally {
+					osc.dispose();
+					f.dispose();
+					context.dispose();
+				}
+			};
+
+			const refSamples = await renderWithMidSet(false);
+			const setSamples = await renderWithMidSet(true);
+			let maxDiff = 0;
+			for (let i = 0; i < refSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(refSamples[i] - setSamples[i])
+				);
+			}
+			expect(maxDiff).to.equal(0);
 		});
 	});
 });

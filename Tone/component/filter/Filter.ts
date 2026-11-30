@@ -163,6 +163,13 @@ export class Filter extends ToneAudioNode<FilterOptions> {
 		);
 		cascadingCount += 1;
 
+		if (
+			this._rolloff === rolloffNum &&
+			this._filters.length === cascadingCount
+		) {
+			return;
+		}
+
 		this._rolloff = rolloffNum;
 		this.input.disconnect();
 		this._disposeFilters();
