@@ -83,12 +83,19 @@ export class ToneAudioBuffers extends Tone {
 		this.baseUrl = options.baseUrl;
 		// add each one
 		Object.keys(options.urls).forEach((name) => {
-			this._loadingCount++;
 			const url = options.urls[name];
+			const isAlreadyLoaded =
+				!isString(url) &&
+				(!(url instanceof ToneAudioBuffer) || url.loaded);
+			if (!isAlreadyLoaded) {
+				this._loadingCount++;
+			}
 			this.add(
 				name,
 				url,
-				this._bufferLoaded.bind(this, options.onload),
+				isAlreadyLoaded
+					? noOp
+					: this._bufferLoaded.bind(this, options.onload),
 				options.onerror
 			);
 		});
@@ -126,7 +133,7 @@ export class ToneAudioBuffers extends Tone {
 	 */
 	private _bufferLoaded(callback: () => void): void {
 		this._loadingCount--;
-		if (this._loadingCount === 0 && callback) {
+		if (this._loadingCount === 0 && callback && !this.disposed) {
 			callback();
 		}
 	}

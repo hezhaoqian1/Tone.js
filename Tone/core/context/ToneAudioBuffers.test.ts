@@ -170,4 +170,63 @@ describe("ToneAudioBuffers", () => {
 		});
 		expect(buffer.get("buff").get()).to.equal(buff.get());
 	});
+
+	it("invokes onload when mixing preloaded AudioBuffer/ToneAudioBuffer with async URLs", async () => {
+		const audioBuffer = await ToneAudioBuffer.load(testFile);
+		const toneBuffer = new ToneAudioBuffer(audioBuffer);
+		let onloadCount = 0;
+		let buffers!: ToneAudioBuffers;
+		try {
+			await new Promise<void>((resolve, reject) => {
+				const timer = setTimeout(
+					() =>
+						reject(
+							new Error(
+								"ToneAudioBuffers onload never fired for mixed preloaded and URL entries"
+							)
+						),
+					2000
+				);
+				buffers = new ToneAudioBuffers({
+					urls: {
+						preloadedRaw: audioBuffer,
+						preloadedTone: toneBuffer,
+						remote: testFile2,
+					},
+					onload: () => {
+						onloadCount++;
+						clearTimeout(timer);
+						resolve();
+					},
+					onerror: (err) => {
+						clearTimeout(timer);
+						reject(err);
+					},
+				});
+			});
+			expect(onloadCount).to.equal(1);
+			expect(buffers.loaded).to.be.true;
+			expect(buffers.get("preloadedRaw").get()).to.equal(audioBuffer);
+			expect(buffers.get("preloadedTone").get()).to.equal(audioBuffer);
+			expect(buffers.get("remote").loaded).to.be.true;
+		} finally {
+			buffers?.dispose();
+			toneBuffer.dispose();
+		}
+	});
+
+	it("does not invoke onload after dispose when pending URL loads complete", async () => {
+		let onloadCalled = false;
+		const buffers = new ToneAudioBuffers({
+			urls: {
+				sine: testFile,
+			},
+			onload: () => {
+				onloadCalled = true;
+			},
+		});
+		buffers.dispose();
+		await ToneAudioBuffer.loaded();
+		expect(onloadCalled).to.be.false;
+	});
 });
