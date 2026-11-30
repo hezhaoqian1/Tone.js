@@ -65,6 +65,7 @@ export class Multiply<
 			["value"]
 		);
 		super(options);
+		this._constantSource.dispose();
 
 		this._mult =
 			this.input =
