@@ -505,8 +505,27 @@ export class Param<TypeName extends UnitName = "number">
 		value: UnitMap[TypeName],
 		endTime: Time
 	): this {
-		let numericValue = this._fromType(value);
 		const computedTime = this.toSeconds(endTime);
+		if (this.overridden) {
+			assert(
+				isFinite(computedTime),
+				`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
+			);
+			this._events.add({
+				time: computedTime,
+				type: "linearRampToValueAtTime",
+				value: 0,
+			});
+			this.log(
+				this.units,
+				"exponentialRampToValueAtTime",
+				value,
+				computedTime
+			);
+			this._param.linearRampToValueAtTime(0, computedTime);
+			return this;
+		}
+		let numericValue = this._fromType(value);
 		// the value can't be 0
 		if (EQ(numericValue, 0)) {
 			const rawMin = this._fromType(this.minValue);
@@ -525,7 +544,6 @@ export class Param<TypeName extends UnitName = "number">
 				}
 			}
 			const useNegative =
-				!this.overridden &&
 				rawMin <= -this._minOutput &&
 				(rawMax < this._minOutput ||
 					startVal < 0 ||

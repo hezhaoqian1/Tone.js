@@ -801,6 +801,71 @@ describe("Param", () => {
 			expect(decibelBuffer.getValueAtTime(0.1)).to.be.above(0);
 			expect(decibelBuffer.getValueAtTime(0.2)).to.be.closeTo(1, 0.01);
 		});
+
+		it("handles exponentialRampToValueAtTime, exponentialRampTo, and rampTo when overridden without throwing or injecting DC offset", async () => {
+			let freqParam!: Param<"frequency">;
+			let dbParam!: Param<"decibels">;
+			const freqBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					freqParam = new Param<"frequency">({
+						context,
+						param: source.offset,
+						units: "frequency",
+						value: 220,
+					});
+					const mod = new Signal({
+						context,
+						units: "frequency",
+						value: 440,
+					});
+					mod.connect(freqParam);
+					expect(freqParam.overridden).to.equal(true);
+					freqParam.exponentialRampToValueAtTime(880, 0.05);
+					freqParam.exponentialRampTo(660, 0.05, 0.06);
+					freqParam.rampTo(330, 0.05, 0.12);
+					expect(() => {
+						freqParam.exponentialRampToValueAtTime(880, NaN);
+					}).to.throw(Error);
+				},
+				0.2,
+				1
+			);
+			expect(freqParam.getValueAtTime(0.025)).to.equal(0);
+			expect(freqParam.getValueAtTime(0.085)).to.equal(0);
+			expect(freqParam.getValueAtTime(0.145)).to.equal(0);
+			expect(freqBuffer.getValueAtTime(0.025)).to.be.closeTo(440, 1e-4);
+			expect(freqBuffer.getValueAtTime(0.085)).to.be.closeTo(440, 1e-4);
+			expect(freqBuffer.getValueAtTime(0.145)).to.be.closeTo(440, 1e-4);
+
+			const dbBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					source.connect(context.rawContext.destination);
+					source.start(0);
+					dbParam = new Param<"decibels">({
+						context,
+						param: source.offset,
+						units: "decibels",
+						value: 0,
+					});
+					const mod = new Signal({
+						context,
+						value: 0.5,
+					});
+					mod.connect(dbParam);
+					expect(dbParam.overridden).to.equal(true);
+					dbParam.rampTo(-6, 0.1, 0);
+				},
+				0.15,
+				1
+			);
+			expect(dbParam.getValueAtTime(0.05)).to.equal(-Infinity);
+			expect(dbBuffer.getValueAtTime(0.05)).to.be.closeTo(0.5, 1e-6);
+			expect(dbBuffer.getValueAtTime(0.12)).to.be.closeTo(0.5, 1e-6);
+		});
 	});
 
 	context("apply", () => {
