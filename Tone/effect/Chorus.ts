@@ -97,18 +97,26 @@ export class Chorus extends StereoFeedbackEffect<ChorusOptions> {
 
 		this._depth = options.depth;
 		this._delayTime = options.delayTime / 1000;
+		const deviation = this._delayTime * this._depth;
+		const minDelay = Math.max(this._delayTime - deviation, 0);
+		const maxDelay = this._delayTime + deviation;
 		this._lfoL = new LFO({
 			context: this.context,
 			frequency: options.frequency,
-			min: 0,
-			max: 1,
+			min: minDelay,
+			max: maxDelay,
+			phase: 90 - options.spread / 2,
+			type: options.type,
+			units: "time",
 		});
 		this._lfoR = new LFO({
 			context: this.context,
 			frequency: options.frequency,
-			min: 0,
-			max: 1,
-			phase: 180,
+			min: minDelay,
+			max: maxDelay,
+			phase: options.spread / 2 + 90,
+			type: options.type,
+			units: "time",
 		});
 		this._delayNodeL = new Delay({ context: this.context });
 		this._delayNodeR = new Delay({ context: this.context });
@@ -123,10 +131,6 @@ export class Chorus extends StereoFeedbackEffect<ChorusOptions> {
 		// lfo setup
 		this._lfoL.connect(this._delayNodeL.delayTime);
 		this._lfoR.connect(this._delayNodeR.delayTime);
-		// set the initial values
-		this.depth = this._depth;
-		this.type = options.type;
-		this.spread = options.spread;
 	}
 
 	static getDefaults(): ChorusOptions {
