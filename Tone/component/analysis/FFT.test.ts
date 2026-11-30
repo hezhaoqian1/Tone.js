@@ -1,6 +1,8 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
+import { getContext } from "../../core/Global.js";
 import { Noise } from "../../source/Noise.js";
 import { FFT } from "./FFT.js";
 
@@ -79,5 +81,51 @@ describe("FFT", () => {
 			noise.dispose();
 			done();
 		}, 300);
+	});
+
+	it("applies constructor smoothing option and disposes internal nodes on setup error", () => {
+		const fftCustom = new FFT({ smoothing: 0.25 });
+		const fftZero = new FFT({ smoothing: 0 });
+		try {
+			expect(fftCustom.smoothing).to.be.closeTo(0.25, 0.001);
+			expect(fftZero.smoothing).to.equal(0);
+		} finally {
+			fftCustom.dispose();
+			fftZero.dispose();
+		}
+
+		const ctx = getContext();
+		const createdNodes: AudioNode[] = [];
+		const origCreateAnalyser = ctx.createAnalyser.bind(ctx);
+		const origCreateSplitter = ctx.createChannelSplitter.bind(ctx);
+		const origCreateGain = ctx.createGain.bind(ctx);
+		const disconnectSpies: sinon.SinonSpy[] = [];
+		try {
+			sinon.stub(ctx, "createAnalyser").callsFake(() => {
+				const node = origCreateAnalyser();
+				createdNodes.push(node);
+				disconnectSpies.push(sinon.spy(node, "disconnect"));
+				return node;
+			});
+			sinon.stub(ctx, "createChannelSplitter").callsFake((channels) => {
+				const node = origCreateSplitter(channels);
+				createdNodes.push(node);
+				disconnectSpies.push(sinon.spy(node, "disconnect"));
+				return node;
+			});
+			sinon.stub(ctx, "createGain").callsFake(() => {
+				const node = origCreateGain();
+				createdNodes.push(node);
+				disconnectSpies.push(sinon.spy(node, "disconnect"));
+				return node;
+			});
+			expect(() => new FFT({ smoothing: 2 })).to.throw();
+			expect(createdNodes.length).to.be.greaterThan(0);
+			for (const spy of disconnectSpies) {
+				expect(spy.callCount).to.be.greaterThan(0);
+			}
+		} finally {
+			sinon.restore();
+		}
 	});
 });
