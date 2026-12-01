@@ -382,6 +382,25 @@ describe("Oscillator", () => {
 				expect(syncedSignals.length).to.equal(0);
 			});
 		});
+
+		it("treats repeated syncFrequency and unsyncFrequency calls as idempotent", async () => {
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const osc = new Oscillator(440);
+				osc.syncFrequency();
+				osc.syncFrequency();
+				expect(syncedSignals.length).to.equal(1);
+				osc.unsyncFrequency();
+				osc.unsyncFrequency();
+				expect(syncedSignals.length).to.equal(0);
+				expect(osc.frequency.value).to.be.closeTo(440, 0.01);
+				osc.dispose();
+			}, 0.05);
+		});
 	});
 
 	context("initialValue", () => {

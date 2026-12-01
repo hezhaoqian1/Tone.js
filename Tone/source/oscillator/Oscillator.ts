@@ -214,8 +214,10 @@ export class Oscillator
 	 * // the frequency of the oscillator is doubled to 880
 	 */
 	syncFrequency(): this {
-		this.context.transport.syncSignal(this.frequency);
-		this._frequencySynced = true;
+		if (!this._frequencySynced) {
+			this.context.transport.syncSignal(this.frequency);
+			this._frequencySynced = true;
+		}
 		return this;
 	}
 
@@ -224,8 +226,10 @@ export class Oscillator
 	 * @see {@link syncFrequency}
 	 */
 	unsyncFrequency(): this {
-		this.context.transport.unsyncSignal(this.frequency);
-		this._frequencySynced = false;
+		if (this._frequencySynced) {
+			this.context.transport.unsyncSignal(this.frequency);
+			this._frequencySynced = false;
+		}
 		return this;
 	}
 

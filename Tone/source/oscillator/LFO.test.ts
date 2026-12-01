@@ -630,5 +630,255 @@ describe("LFO", () => {
 			expect(minSample).to.be.within(0.01, 0.03);
 			expect(maxSample).to.be.within(0.3, 0.35);
 		});
+
+		it("preserves synced start/stop time semantics and drives stopped DC offset from oscillator lifecycle", async () => {
+			// 1. Synced start() with omitted time schedules at transport.seconds (0), not AudioContext currentTime (0.15)
+			const omittedStartBuffer = await Offline((context) => {
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				}).toDestination();
+				return atTime(0.15, () => {
+					lfo.sync().start();
+					context.transport.start(context.currentTime);
+				});
+			}, 0.45);
+			omittedStartBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.01,
+				0.14
+			);
+			let omittedMin = Infinity;
+			let omittedMax = -Infinity;
+			omittedStartBuffer.forEachBetween(
+				(sample) => {
+					omittedMin = Math.min(omittedMin, sample);
+					omittedMax = Math.max(omittedMax, sample);
+				},
+				0.16,
+				0.28
+			);
+			expect(omittedMin).to.be.lt(0.05);
+			expect(omittedMax).to.be.gt(0.95);
+
+			// 2. Synced stop() with omitted time resolves to transport.seconds (0), not AudioContext now() (0.1)
+			const omittedStopBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				}).toDestination();
+				lfo.sync().start(0);
+				lfo.stop();
+				context.transport.start(0);
+			}, 0.25);
+			omittedStopBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.01,
+				0.24
+			);
+
+			// 3. Synced non-zero-phase LFO holds stopped value before start and across transport pause/resume without DC clipping
+			const pauseResumeBuffer = await Offline(({ transport }) => {
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				})
+					.toDestination()
+					.sync()
+					.start(0);
+				expect(lfo.state).to.equal("stopped");
+				transport.start(0.15);
+				transport.pause(0.3);
+				transport.start(0.42);
+			}, 0.6);
+			pauseResumeBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.01,
+				0.14
+			);
+			pauseResumeBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.31,
+				0.41
+			);
+			let resumedMin = Infinity;
+			let resumedMax = -Infinity;
+			pauseResumeBuffer.forEachBetween(
+				(sample) => {
+					resumedMin = Math.min(resumedMin, sample);
+					resumedMax = Math.max(resumedMax, sample);
+				},
+				0.43,
+				0.59
+			);
+			expect(resumedMin).to.be.gte(-0.05);
+			expect(resumedMax).to.be.lte(1.05);
+			expect(resumedMin).to.be.lt(0.05);
+			expect(resumedMax).to.be.gt(0.95);
+
+			// 4. Synced non-zero-phase LFO loops cleanly across transport loop iterations without DC clipping
+			const gatedLoopBuffer = await Offline(({ transport }) => {
+				new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				})
+					.toDestination()
+					.sync()
+					.start(0)
+					.stop(0.12);
+				transport.setLoopPoints(0, 0.2);
+				transport.loop = true;
+				transport.start(0);
+			}, 0.42);
+			let loop2Min = Infinity;
+			let loop2Max = -Infinity;
+			gatedLoopBuffer.forEachBetween(
+				(sample) => {
+					loop2Min = Math.min(loop2Min, sample);
+					loop2Max = Math.max(loop2Max, sample);
+				},
+				0.21,
+				0.31
+			);
+			expect(loop2Min).to.be.gte(-0.05);
+			expect(loop2Max).to.be.lte(1.05);
+			expect(loop2Min).to.be.lt(0.05);
+			expect(loop2Max).to.be.gt(0.95);
+			gatedLoopBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.33,
+				0.39
+			);
+
+			// 5. unsync() at currentTime > 0 with lookAhead immediately restores stopped value and allows clean unsynced restart
+			const unsyncBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				})
+					.toDestination()
+					.sync()
+					.start(0);
+				context.transport.start(0);
+				let unsynced = false;
+				let restarted = false;
+				return () => {
+					if (!unsynced && context.currentTime >= 0.15) {
+						unsynced = true;
+						lfo.unsync();
+					}
+					if (!restarted && context.currentTime >= 0.28) {
+						restarted = true;
+						lfo.start(lfo.immediate());
+					}
+				};
+			}, 0.45);
+			unsyncBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.16,
+				0.24
+			);
+			let postUnsyncMin = Infinity;
+			let postUnsyncMax = -Infinity;
+			unsyncBuffer.forEachBetween(
+				(sample) => {
+					postUnsyncMin = Math.min(postUnsyncMin, sample);
+					postUnsyncMax = Math.max(postUnsyncMax, sample);
+				},
+				0.29,
+				0.44
+			);
+			expect(postUnsyncMin).to.be.gte(-0.05);
+			expect(postUnsyncMax).to.be.lte(1.05);
+			expect(postUnsyncMin).to.be.lt(0.05);
+			expect(postUnsyncMax).to.be.gt(0.95);
+
+			// 6. Unsynced restart and stop-before-start keep stopped signal synchronized
+			const restartBuffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				}).toDestination();
+				lfo.start(0).stop(0.15).start(0.08);
+			}, 0.35);
+			let restartMin = Infinity;
+			let restartMax = -Infinity;
+			restartBuffer.forEachBetween(
+				(sample) => {
+					restartMin = Math.min(restartMin, sample);
+					restartMax = Math.max(restartMax, sample);
+				},
+				0.17,
+				0.34
+			);
+			expect(restartMin).to.be.gte(-0.05);
+			expect(restartMax).to.be.lte(1.05);
+			expect(restartMin).to.be.lt(0.05);
+			expect(restartMax).to.be.gt(0.95);
+
+			const stopBeforeStartBuffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				}).toDestination();
+				lfo.start(0.1).stop(0.05);
+			}, 0.25);
+			stopBeforeStartBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.01,
+				0.24
+			);
+
+			// 7. Repeated sync()/unsync() are idempotent without duplicating synced signal entries
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const lfo = new LFO(2);
+				lfo.sync();
+				lfo.sync();
+				expect(syncedSignals.length).to.equal(1);
+				lfo.unsync();
+				lfo.unsync();
+				expect(syncedSignals.length).to.equal(0);
+				expect(lfo.frequency.value).to.be.closeTo(2, 0.01);
+				lfo.dispose();
+				lfo.dispose();
+			}, 0.05);
+		});
 	});
 });

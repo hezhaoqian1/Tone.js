@@ -9,6 +9,7 @@ import {
 	Degrees,
 	Frequency,
 	NormalRange,
+	Seconds,
 	Time,
 	UnitName,
 } from "../../core/type/Units.js";
@@ -47,6 +48,43 @@ class LFOScale extends Scale {
 	}
 }
 
+interface LFOOscillatorHooks {
+	onStart: (time: Seconds) => void;
+	onStop: (time: Seconds) => void;
+	onRestart: (time: Seconds) => void;
+}
+
+class LFOOscillator extends Oscillator {
+	private _hooks: LFOOscillatorHooks;
+
+	constructor(
+		options: Partial<ToneOscillatorConstructorOptions>,
+		hooks: LFOOscillatorHooks
+	) {
+		super(options);
+		this._hooks = hooks;
+	}
+
+	protected _start(time?: Time): void {
+		const computedTime = this.toSeconds(time);
+		super._start(computedTime);
+		this._hooks.onStart(computedTime);
+	}
+
+	protected _stop(time?: Time): void {
+		const computedTime = this.toSeconds(time);
+		super._stop(computedTime);
+		this._hooks.onStop(computedTime);
+	}
+
+	protected _restart(time?: Time): this {
+		const computedTime = this.toSeconds(time);
+		super._restart(computedTime);
+		this._hooks.onRestart(computedTime);
+		return this;
+	}
+}
+
 /**
  * LFO stands for low frequency oscillator. LFO produces an output signal
  * which can be attached to an AudioParam or Tone.Signal
@@ -64,7 +102,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	/**
 	 * The oscillator.
 	 */
-	private _oscillator: Oscillator;
+	private _oscillator: LFOOscillator;
 
 	/**
 	 * The gain of the output
@@ -146,8 +184,13 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 		]);
 		super(options);
 
-		this._oscillator = new Oscillator(
-			options as ToneOscillatorConstructorOptions
+		this._oscillator = new LFOOscillator(
+			options as ToneOscillatorConstructorOptions,
+			{
+				onRestart: (time) => this._handleStart(time),
+				onStart: (time) => this._handleStart(time),
+				onStop: (time) => this._handleStop(time),
+			}
 		);
 
 		this.frequency = this._oscillator.frequency;
@@ -196,9 +239,6 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	 * @param time The time the LFO will start
 	 */
 	start(time?: Time): this {
-		time = this.toSeconds(time);
-		this._stoppedSignal.cancelScheduledValues(time);
-		this._stoppedSignal.setValueAtTime(0, time);
 		this._oscillator.start(time);
 		return this;
 	}
@@ -208,8 +248,6 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	 * @param  time The time the LFO will stop
 	 */
 	stop(time?: Time): this {
-		time = this.toSeconds(time);
-		this._stoppedSignal.setValueAtTime(this._stoppedValue, time);
 		this._oscillator.stop(time);
 		return this;
 	}
@@ -235,6 +273,30 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 		this._oscillator.unsync();
 		this._oscillator.unsyncFrequency();
 		return this;
+	}
+
+	/**
+	 * Clear the stopped DC offset when the oscillator starts or restarts.
+	 */
+	private _handleStart(time: Seconds): void {
+		if (this.disposed) {
+			return;
+		}
+		const effectiveTime = Math.max(time, this.immediate());
+		this._stoppedSignal.cancelScheduledValues(effectiveTime);
+		this._stoppedSignal.setValueAtTime(0, effectiveTime);
+	}
+
+	/**
+	 * Restore the stopped DC offset when the oscillator stops.
+	 */
+	private _handleStop(time: Seconds): void {
+		if (this.disposed) {
+			return;
+		}
+		const effectiveTime = Math.max(time, this.immediate());
+		this._stoppedSignal.cancelScheduledValues(effectiveTime);
+		this._stoppedSignal.setValueAtTime(this._stoppedValue, effectiveTime);
 	}
 
 	/**
