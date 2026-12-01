@@ -9,7 +9,7 @@ import {
 import { Decibels } from "../core/type/Units.js";
 import { assert } from "../core/util/Debug.js";
 import { deepMerge, optionsFromArguments } from "../core/util/Defaults.js";
-import { readOnly } from "../core/util/Interface.js";
+import { readOnly, RecursivePartial } from "../core/util/Interface.js";
 import {
 	isDefined,
 	isFunction,
@@ -92,11 +92,11 @@ export class UserMedia extends ToneAudioNode<UserMediaOptions> {
 
 		this._volume = this.output = new Volume({
 			context: this.context,
+			mute: options.mute,
 			volume: options.volume,
 		});
 		this.volume = this._volume.volume;
 		readOnly(this, "volume");
-		this.mute = options.mute;
 	}
 
 	static getDefaults(): UserMediaOptions {
@@ -292,6 +292,21 @@ export class UserMedia extends ToneAudioNode<UserMediaOptions> {
 	}
 	set mute(mute) {
 		this._volume.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`
+	 * regardless of property iteration order.
+	 */
+	set(props: RecursivePartial<UserMediaOptions>): this {
+		if (props && typeof props === "object" && isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<UserMediaOptions>);
+			this._volume.set(isDefined(volume) ? { mute, volume } : { mute });
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	dispose(): this {

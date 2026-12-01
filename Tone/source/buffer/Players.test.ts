@@ -1,9 +1,12 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
+import { Volume } from "../../component/channel/Volume.js";
 import { ToneAudioBuffer } from "../../core/context/ToneAudioBuffer.js";
+import { ToneAudioBuffers } from "../../core/context/ToneAudioBuffers.js";
 import { getContext } from "../../core/Global.js";
 import { Player } from "./Player.js";
 import { Players } from "./Players.js";
@@ -324,6 +327,56 @@ describe("Players", () => {
 					expect(sample).to.equal(0);
 				}
 			});
+		});
+
+		it("applies mute and volume atomically in set() regardless of key order and preserves mute on sibling errors", async () => {
+			const silentBuffer = await Offline(() => {
+				const players = new Players({ test: buffer }).toDestination();
+				players.set({ mute: true, volume: -12, fadeIn: 0.05 });
+				expect(players.mute).to.be.true;
+				expect(players.fadeIn).to.equal(0.05);
+				players.player("test").start(0);
+			}, 0.1);
+			expect(silentBuffer.isSilent()).to.be.true;
+
+			const players = new Players({ test: buffer }, { volume: -6 });
+			players.set({ mute: true, volume: -12 });
+			expect(players.mute).to.be.true;
+			players.set({ volume: -18, mute: true });
+			expect(players.mute).to.be.true;
+			expect(() =>
+				players.set({
+					mute: false,
+					volume: 0,
+					channelCount: 0,
+				} as unknown as Parameters<Players["set"]>[0])
+			).to.throw(Error);
+			expect(players.mute).to.be.true;
+			players.set(players.get());
+			expect(players.mute).to.be.true;
+			players.mute = false;
+			expect(players.volume.value).to.be.closeTo(-18, 0.01);
+			players.mute = true;
+			players.set({ mute: false, volume: -9 });
+			expect(players.mute).to.be.false;
+			expect(players.volume.value).to.be.closeTo(-9, 0.01);
+			players.dispose();
+		});
+
+		it("disposes internal Volume when constructor fails while initializing buffers", () => {
+			const volumeDisposeSpy = sinon.spy(Volume.prototype, "dispose");
+			const addStub = sinon
+				.stub(ToneAudioBuffers.prototype, "add")
+				.throws(new Error("buffers init failed"));
+			try {
+				expect(() => new Players({ test: buffer })).to.throw(
+					"buffers init failed"
+				);
+				expect(volumeDisposeSpy.callCount).to.equal(1);
+			} finally {
+				addStub.restore();
+				volumeDisposeSpy.restore();
+			}
 		});
 	});
 });

@@ -482,5 +482,52 @@ describe("UserMedia", () => {
 			}
 			expect(track2.stop.callCount).to.equal(1);
 		});
+
+		it("applies constructor mute immediately without lookAhead bleed", async () => {
+			const ctx = new Context({ clockSource: "offline", lookAhead: 0.1 });
+			try {
+				const mic = new UserMedia({
+					context: ctx,
+					mute: true,
+					volume: -6,
+				});
+				expect(mic.mute).to.be.true;
+				expect(mic.volume.getValueAtTime(mic.immediate())).to.equal(
+					-Infinity
+				);
+				mic.mute = false;
+				expect(mic.volume.value).to.be.closeTo(-6, 0.01);
+				mic.dispose();
+			} finally {
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("applies mute and volume atomically in set() regardless of key order and preserves mute on sibling errors", () => {
+			const mic = new UserMedia({ volume: -6 });
+			mic.set({ mute: true, volume: -12 });
+			expect(mic.mute).to.be.true;
+			mic.set({ volume: -18, mute: true });
+			expect(mic.mute).to.be.true;
+			expect(() =>
+				mic.set({
+					mute: false,
+					volume: 0,
+					channelCount: 0,
+				} as unknown as Parameters<UserMedia["set"]>[0])
+			).to.throw(Error);
+			expect(mic.mute).to.be.true;
+			mic.set(mic.get());
+			expect(mic.mute).to.be.true;
+			mic.mute = false;
+			expect(mic.volume.value).to.be.closeTo(-18, 0.01);
+
+			mic.mute = true;
+			mic.set({ mute: false, volume: -9 });
+			expect(mic.mute).to.be.false;
+			expect(mic.volume.value).to.be.closeTo(-9, 0.01);
+			mic.dispose();
+		});
 	});
 });

@@ -9,8 +9,9 @@ import { OutputNode, ToneAudioNode } from "../../core/context/ToneAudioNode.js";
 import { Decibels, Time } from "../../core/type/Units.js";
 import { assert } from "../../core/util/Debug.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { noOp, readOnly } from "../../core/util/Interface.js";
+import { noOp, readOnly, RecursivePartial } from "../../core/util/Interface.js";
 import { BasicPlaybackState } from "../../core/util/StateTimeline.js";
+import { isDefined } from "../../core/util/TypeCheck.js";
 import { Source, SourceOptions } from "../Source.js";
 import { Player } from "./Player.js";
 
@@ -106,12 +107,18 @@ export class Players extends ToneAudioNode<PlayersOptions> {
 
 		this.volume = this._volume.volume;
 		readOnly(this, "volume");
-		this._buffers = new ToneAudioBuffers({
-			urls: options.urls,
-			onload: options.onload,
-			baseUrl: options.baseUrl,
-			onerror: options.onerror,
-		});
+		try {
+			this._buffers = new ToneAudioBuffers({
+				urls: options.urls,
+				onload: options.onload,
+				baseUrl: options.baseUrl,
+				onerror: options.onerror,
+			});
+		} catch (err) {
+			this._volume.dispose();
+			this.volume.dispose();
+			throw err;
+		}
 		this._fadeIn = options.fadeIn;
 		this._fadeOut = options.fadeOut;
 	}
@@ -137,6 +144,21 @@ export class Players extends ToneAudioNode<PlayersOptions> {
 	}
 	set mute(mute) {
 		this._volume.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`
+	 * regardless of property iteration order.
+	 */
+	set(props: RecursivePartial<PlayersOptions>): this {
+		if (props && typeof props === "object" && isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<PlayersOptions>);
+			this._volume.set(isDefined(volume) ? { mute, volume } : { mute });
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	/**

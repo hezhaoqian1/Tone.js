@@ -11,7 +11,7 @@ import {
 import { Decibels, Seconds, Time } from "../core/type/Units.js";
 import { assert, assertContextRunning } from "../core/util/Debug.js";
 import { defaultArg } from "../core/util/Defaults.js";
-import { noOp, readOnly } from "../core/util/Interface.js";
+import { noOp, readOnly, RecursivePartial } from "../core/util/Interface.js";
 import { GT, GTE } from "../core/util/Math.js";
 import {
 	BasicPlaybackState,
@@ -162,6 +162,28 @@ export abstract class Source<
 	}
 	set mute(mute: boolean) {
 		this._volume.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`
+	 * regardless of property iteration order.
+	 */
+	set(props: RecursivePartial<Options>): this {
+		if (props && typeof props === "object" && isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<Options>);
+			this._volume.set(
+				isDefined(volume)
+					? {
+							mute: mute as boolean,
+							volume: volume as Decibels,
+						}
+					: { mute: mute as boolean }
+			);
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	// overwrite these functions

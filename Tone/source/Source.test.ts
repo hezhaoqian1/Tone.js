@@ -6,6 +6,7 @@ import { getContext } from "../core/Global.js";
 import { Seconds, Time } from "../core/type/Units.js";
 import { noOp } from "../core/util/Interface.js";
 import { Player } from "./buffer/Player.js";
+import { OmniOscillator } from "./oscillator/OmniOscillator.js";
 import { Oscillator } from "./oscillator/Oscillator.js";
 import { Source, SourceOptions } from "./Source.js";
 
@@ -93,6 +94,51 @@ describe("Source", () => {
 		source.set({ volume: -10 });
 		expect(source.get().volume).to.be.closeTo(-10, 0.1);
 		source.dispose();
+	});
+
+	it("applies mute and volume atomically in set() regardless of key order and preserves mute on sibling errors", async () => {
+		const silentOscBuffer = await Offline(() => {
+			const osc = new Oscillator().toDestination().start(0);
+			osc.set({ mute: true, volume: -12, frequency: 330 });
+			expect(osc.mute).to.be.true;
+			expect(osc.frequency.value).to.be.closeTo(330, 0.1);
+		}, 0.05);
+		expect(silentOscBuffer.isSilent()).to.be.true;
+
+		const osc = new Oscillator({ volume: -6 });
+		osc.set({ mute: true, volume: -12 });
+		expect(osc.mute).to.be.true;
+		osc.set({ volume: -18, mute: true });
+		expect(osc.mute).to.be.true;
+		expect(() =>
+			osc.set({ mute: false, volume: 0, frequency: NaN })
+		).to.throw(Error);
+		expect(osc.mute).to.be.true;
+		osc.set(osc.get());
+		expect(osc.mute).to.be.true;
+		osc.mute = false;
+		expect(osc.volume.value).to.be.closeTo(-18, 0.01);
+		osc.mute = true;
+		osc.set({ mute: false, volume: -9 });
+		expect(osc.mute).to.be.false;
+		expect(osc.volume.value).to.be.closeTo(-9, 0.01);
+		osc.dispose();
+	});
+
+	it("keeps OmniOscillator muted when constructed with mute: true", async () => {
+		const silentOmniBuffer = await Offline(() => {
+			const omni = new OmniOscillator({ mute: true, volume: -6 })
+				.toDestination()
+				.start(0);
+			expect(omni.mute).to.be.true;
+		}, 0.05);
+		expect(silentOmniBuffer.isSilent()).to.be.true;
+
+		const omni = new OmniOscillator({ mute: true, volume: -6 });
+		expect(omni.mute).to.be.true;
+		omni.mute = false;
+		expect(omni.volume.value).to.be.closeTo(-6, 0.01);
+		omni.dispose();
 	});
 
 	it("is initially stopped", () => {
