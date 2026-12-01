@@ -866,6 +866,193 @@ describe("Param", () => {
 			expect(dbBuffer.getValueAtTime(0.05)).to.be.closeTo(0.5, 1e-6);
 			expect(dbBuffer.getValueAtTime(0.12)).to.be.closeTo(0.5, 1e-6);
 		});
+
+		it("matches Web Audio spec for zero-start, sign-crossing, and zero-duration exponential ramps without NaN", async () => {
+			// 1. Zero-start exponential ramp holds 0 on [0, 0.2) and jumps to 1 at 0.2
+			let zeroParam!: Param<"number">;
+			const zeroBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				zeroParam = new Param({
+					context,
+					param: source.offset,
+					value: 0,
+				});
+				zeroParam.setValueAtTime(0, 0);
+				zeroParam.exponentialRampToValueAtTime(1, 0.2);
+			}, 0.25);
+			expect(zeroParam.getValueAtTime(0.1)).to.equal(0);
+			expect(zeroParam.getValueAtTime(0.2)).to.be.closeTo(1, 1e-6);
+			expect(zeroBuffer.getValueAtTime(0.1)).to.be.closeTo(0, 1e-6);
+			expect(zeroBuffer.getValueAtTime(0.21)).to.be.closeTo(1, 1e-6);
+
+			// 2. Decibels -Infinity -> 0 exponential ramp holds -Infinity before endpoint
+			let dbParam!: Param<"decibels">;
+			const dbBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				dbParam = new Param<"decibels">({
+					context,
+					param: source.offset,
+					units: "decibels",
+					value: -Infinity,
+				});
+				dbParam.setValueAtTime(-Infinity, 0);
+				dbParam.exponentialRampToValueAtTime(0, 0.2);
+			}, 0.25);
+			expect(dbParam.getValueAtTime(0.1)).to.equal(-Infinity);
+			expect(dbParam.getValueAtTime(0.2)).to.be.closeTo(0, 1e-4);
+			expect(dbBuffer.getValueAtTime(0.1)).to.be.closeTo(0, 1e-6);
+			expect(dbBuffer.getValueAtTime(0.21)).to.be.closeTo(1, 1e-4);
+
+			// 3. Sign-crossing (-1 -> 1, 1 -> -1) holds v0 on [0, 0.2), while same-sign (-1 -> -4) ramps normally
+			let crossNegPos!: Param<"number">;
+			let crossPosNeg!: Param<"number">;
+			let sameNeg!: Param<"number">;
+			const crossBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				crossNegPos = new Param({
+					context,
+					param: source.offset,
+					value: -1,
+				});
+				crossNegPos.setValueAtTime(-1, 0);
+				crossNegPos.exponentialRampToValueAtTime(1, 0.2);
+
+				const g2 = context.createGain();
+				crossPosNeg = new Param({
+					context,
+					param: g2.gain,
+					value: 1,
+				});
+				crossPosNeg.setValueAtTime(1, 0);
+				crossPosNeg.exponentialRampToValueAtTime(-1, 0.2);
+
+				const g3 = context.createGain();
+				sameNeg = new Param({
+					context,
+					param: g3.gain,
+					value: -1,
+				});
+				sameNeg.setValueAtTime(-1, 0);
+				sameNeg.exponentialRampToValueAtTime(-4, 0.2);
+			}, 0.25);
+			expect(crossNegPos.getValueAtTime(0.1)).to.equal(-1);
+			expect(crossNegPos.getValueAtTime(0.2)).to.be.closeTo(1, 1e-6);
+			expect(crossBuffer.getValueAtTime(0.1)).to.be.closeTo(-1, 1e-6);
+			expect(crossBuffer.getValueAtTime(0.21)).to.be.closeTo(1, 1e-6);
+			expect(crossPosNeg.getValueAtTime(0.1)).to.equal(1);
+			expect(crossPosNeg.getValueAtTime(0.2)).to.be.closeTo(-1, 1e-6);
+			expect(sameNeg.getValueAtTime(0.1)).to.be.closeTo(-2, 1e-6);
+			expect(sameNeg.getValueAtTime(0.2)).to.be.closeTo(-4, 1e-6);
+
+			// 4. cancelAndHoldAtTime and linearRampTo mid-way through zero-start, sign-crossing, and setTargetAtTime-preceded exp ramps
+			let holdZeroParam!: Param<"number">;
+			const holdZeroBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				holdZeroParam = new Param({
+					context,
+					param: source.offset,
+					value: 0,
+				});
+				holdZeroParam.setValueAtTime(0, 0);
+				holdZeroParam.exponentialRampToValueAtTime(1, 0.3);
+				holdZeroParam.cancelAndHoldAtTime(0.1);
+			}, 0.25);
+			expect(holdZeroParam.getValueAtTime(0.1)).to.equal(0);
+			expect(holdZeroParam.getValueAtTime(0.2)).to.equal(0);
+			expect(holdZeroBuffer.getValueAtTime(0.15)).to.be.closeTo(0, 1e-6);
+
+			// Preceding setTargetAtTime stays suppressed when degenerate exp ramp is cancelled via cancelAndHoldAtTime
+			const targetSuppressBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				const param = new Param({
+					context,
+					param: source.offset,
+					value: 0,
+				});
+				param.setValueAtTime(0, 0);
+				param.setTargetAtTime(10, 0.05, 0.05);
+				param.exponentialRampToValueAtTime(1, 0.2);
+				param.cancelAndHoldAtTime(0.1);
+			}, 0.2);
+			expect(targetSuppressBuffer.getValueAtTime(0.08)).to.be.closeTo(
+				0,
+				1e-4
+			);
+			expect(targetSuppressBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0,
+				1e-4
+			);
+
+			// linearRampTo after zero-start exp ramp starts cleanly from 0
+			const followRampBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				const param = new Param({
+					context,
+					param: source.offset,
+					value: 0,
+				});
+				param.setValueAtTime(0, 0);
+				param.exponentialRampToValueAtTime(1, 0.3);
+				param.linearRampTo(0.5, 0.1, 0.1);
+			}, 0.25);
+			expect(followRampBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				0,
+				1e-4
+			);
+			expect(followRampBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0.25,
+				0.02
+			);
+			expect(followRampBuffer.getValueAtTime(0.21)).to.be.closeTo(
+				0.5,
+				1e-4
+			);
+
+			// 5. Zero-duration interpolation returns endpoint without NaN
+			class TestableParam extends Param<"number"> {
+				evalLinear(
+					t0: number,
+					v0: number,
+					t1: number,
+					v1: number,
+					t: number
+				): number {
+					return this._linearInterpolate(t0, v0, t1, v1, t);
+				}
+				evalExp(
+					t0: number,
+					v0: number,
+					t1: number,
+					v1: number,
+					t: number
+				): number {
+					return this._exponentialInterpolate(t0, v0, t1, v1, t);
+				}
+			}
+			const gain = new Gain();
+			const testable = new TestableParam({
+				context: gain.context,
+				param: gain.gain.input as AudioParam,
+			});
+			expect(testable.evalLinear(0.5, 1, 0.5, 2, 0.5)).to.equal(2);
+			expect(testable.evalLinear(0.5, 1, 0.5, 2, 0.2)).to.equal(1);
+			expect(testable.evalExp(0.5, 1, 0.5, 2, 0.5)).to.equal(2);
+			expect(testable.evalExp(0.5, 0, 0.5, 2, 0.5)).to.equal(2);
+			testable.dispose();
+			gain.dispose();
+		});
 	});
 
 	context("apply", () => {

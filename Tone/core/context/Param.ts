@@ -758,10 +758,24 @@ export class Param<TypeName extends UnitName = "number">
 				this._events.cancel(computedTime + this.sampleTime);
 			}
 		} else if (after) {
+			const useLinearHoldForExpRamp =
+				after.type === "exponentialRampToValueAtTime" &&
+				(valueAtTime === 0 ||
+					this._isConstantExponentialRamp(
+						before === null
+							? this._initialValue
+							: before.type === "setTargetAtTime"
+								? this._getValueBeforeEvent(before)
+								: before.value,
+						after.value
+					));
 			this._param.cancelScheduledValues(after.time);
 			// cancel the next event(s)
 			this._events.cancel(after.time);
-			if (after.type === "linearRampToValueAtTime") {
+			if (
+				after.type === "linearRampToValueAtTime" ||
+				useLinearHoldForExpRamp
+			) {
 				this.linearRampToValueAtTime(
 					this._toType(valueAtTime),
 					computedTime
@@ -955,7 +969,15 @@ export class Param<TypeName extends UnitName = "number">
 		return v1 + (v0 - v1) * Math.exp(-(t - t0) / timeConstant);
 	}
 
-	// Calculates the the value along the curve produced by linearRampToValueAtTime
+	/**
+	 * Per W3C Web Audio API spec, an exponential ramp holds `v0` constant on
+	 * `[t0, t1)` when `v0 === 0` or `v0` and `v1` have strictly opposite signs.
+	 */
+	private _isConstantExponentialRamp(v0: number, v1: number): boolean {
+		return v0 === 0 || (v1 !== 0 && v0 < 0 !== v1 < 0);
+	}
+
+	// Calculates the value along the curve produced by linearRampToValueAtTime
 	protected _linearInterpolate(
 		t0: number,
 		v0: number,
@@ -963,10 +985,16 @@ export class Param<TypeName extends UnitName = "number">
 		v1: number,
 		t: number
 	): number {
+		if (t >= t1) {
+			return v1;
+		}
+		if (t <= t0) {
+			return v0;
+		}
 		return v0 + (v1 - v0) * ((t - t0) / (t1 - t0));
 	}
 
-	// Calculates the the value along the curve produced by exponentialRampToValueAtTime
+	// Calculates the value along the curve produced by exponentialRampToValueAtTime
 	protected _exponentialInterpolate(
 		t0: number,
 		v0: number,
@@ -974,6 +1002,12 @@ export class Param<TypeName extends UnitName = "number">
 		v1: number,
 		t: number
 	): number {
+		if (t >= t1) {
+			return v1;
+		}
+		if (t <= t0 || this._isConstantExponentialRamp(v0, v1)) {
+			return v0;
+		}
 		return v0 * Math.pow(v1 / v0, (t - t0) / (t1 - t0));
 	}
 }
