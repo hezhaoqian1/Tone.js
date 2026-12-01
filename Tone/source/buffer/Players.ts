@@ -100,6 +100,7 @@ export class Players extends ToneAudioNode<PlayersOptions> {
 		 */
 		this._volume = this.output = new Volume({
 			context: this.context,
+			mute: options.mute,
 			volume: options.volume,
 		});
 
@@ -111,8 +112,6 @@ export class Players extends ToneAudioNode<PlayersOptions> {
 			baseUrl: options.baseUrl,
 			onerror: options.onerror,
 		});
-		// mute initially
-		this.mute = options.mute;
 		this._fadeIn = options.fadeIn;
 		this._fadeOut = options.fadeOut;
 	}

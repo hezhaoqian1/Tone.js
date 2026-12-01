@@ -182,6 +182,43 @@ describe("Players", () => {
 			expect(output.isSilent()).to.be.true;
 		});
 
+		it("outputs silence before lookAhead when constructed muted and preserves unmuted volume", async () => {
+			let unmutedVolume = -Infinity;
+			const output = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const players = new Players(
+					{
+						test: buffer,
+					},
+					{
+						mute: true,
+						volume: -6,
+					}
+				).toDestination();
+				expect(
+					players.volume.getValueAtTime(players.immediate())
+				).to.equal(-Infinity);
+				expect(players.mute).to.equal(true);
+				players.player("test").start(players.immediate());
+
+				const restorePlayers = new Players(
+					{
+						test: buffer,
+					},
+					{
+						mute: true,
+						volume: -6,
+					}
+				);
+				restorePlayers.mute = false;
+				unmutedVolume = restorePlayers.volume.value;
+				restorePlayers.dispose();
+			}, 0.2);
+			expect(output.isSilent()).to.equal(true);
+			expect(unmutedVolume).to.be.closeTo(-6, 0.1);
+		});
+
 		it("be scheduled to start in the future", async () => {
 			const output = await Offline(() => {
 				const players = new Players({
