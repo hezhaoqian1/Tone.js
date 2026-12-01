@@ -1,8 +1,14 @@
 import { expect } from "chai";
 
 import { Offline } from "../../../test/helper/Offline.js";
+import { Volume } from "../../component/channel/Volume.js";
+import { ToneEvent } from "../../event/ToneEvent.js";
+import { Synth } from "../../instrument/Synth.js";
+import { Signal } from "../../signal/Signal.js";
+import { PWMOscillator } from "../../source/oscillator/PWMOscillator.js";
 import { getContext } from "../Global.js";
 import { Context } from "./Context.js";
+import { Delay } from "./Delay.js";
 import { Gain } from "./Gain.js";
 import { ToneWithContext } from "./ToneWithContext.js";
 
@@ -29,6 +35,14 @@ describe("ToneWithContext", () => {
 			expect(values.gain).to.be.closeTo(0.3, 0.001);
 			gain.dispose();
 		});
+
+		it("handles null member values in get() without throwing", () => {
+			const event = new ToneEvent();
+			const values = event.get();
+			expect(values).to.be.an("object");
+			expect(values).to.not.have.property("value");
+			event.dispose();
+		});
 	});
 
 	context("set", () => {
@@ -50,6 +64,52 @@ describe("ToneWithContext", () => {
 			const gain = new Gain(0.7);
 			gain.set({ gain: 0.7 });
 			expect(gain.gain.value).to.be.closeTo(0.7, 0.001);
+			gain.dispose();
+		});
+
+		it("skips undefined and non-object nested values without mutating or throwing", () => {
+			const vol = new Volume({ mute: true, volume: -6 });
+			vol.set({ mute: undefined });
+			expect(vol.mute).to.be.true;
+			vol.dispose();
+
+			const synth = new Synth();
+			expect(() =>
+				synth.set({
+					oscillator: undefined,
+				})
+			).to.not.throw();
+			expect(() =>
+				synth.set({
+					oscillator: null as unknown as undefined,
+				})
+			).to.not.throw();
+			synth.dispose();
+		});
+
+		it("skips read-only and getter-only properties during set(get())", () => {
+			const delay = new Delay();
+			expect(() => delay.set(delay.get())).to.not.throw();
+			delay.dispose();
+
+			const pwm = new PWMOscillator();
+			expect(() => pwm.set(pwm.get())).to.not.throw();
+			pwm.dispose();
+
+			const sig = new Signal(2);
+			expect(() => sig.set(sig.get())).to.not.throw();
+			expect(sig.value).to.equal(2);
+			sig.dispose();
+		});
+	});
+
+	context("constructor", () => {
+		it("falls back to getContext() when options.context is undefined and keeps context read-only", () => {
+			const gain = new Gain({ context: undefined });
+			expect(gain.context).to.equal(getContext());
+			expect(() => {
+				(gain as unknown as { context: unknown }).context = null;
+			}).to.throw(TypeError);
 			gain.dispose();
 		});
 	});

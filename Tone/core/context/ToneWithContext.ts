@@ -9,7 +9,7 @@ import {
 	getDefaultsFromInstance,
 	optionsFromArguments,
 } from "../util/Defaults.js";
-import { RecursivePartial } from "../util/Interface.js";
+import { readOnly, RecursivePartial } from "../util/Interface.js";
 import {
 	isArray,
 	isBoolean,
@@ -20,6 +20,21 @@ import {
 } from "../util/TypeCheck.js";
 import { BaseContext } from "./BaseContext.js";
 import { onContextRunning } from "./OnRunning.js";
+
+function isWritableProperty(target: object, key: string): boolean {
+	let current: object | null = target;
+	while (current !== null) {
+		const descriptor = Object.getOwnPropertyDescriptor(current, key);
+		if (descriptor) {
+			return (
+				Boolean(descriptor.set) ||
+				(descriptor.get === undefined && Boolean(descriptor.writable))
+			);
+		}
+		current = Object.getPrototypeOf(current);
+	}
+	return false;
+}
 
 /**
  * A unit which process audio
@@ -61,8 +76,9 @@ export abstract class ToneWithContext<
 		if (this.defaultContext) {
 			this.context = this.defaultContext;
 		} else {
-			this.context = options.context;
+			this.context = options.context ?? getContext();
 		}
+		readOnly(this, "context");
 	}
 
 	static getDefaults(): ToneWithContextOptions {
@@ -152,6 +168,9 @@ export abstract class ToneWithContext<
 	 */
 	protected _getPartialProperties(props: Options): Partial<Options> {
 		const options = this.get();
+		if (!props || typeof props !== "object") {
+			return options;
+		}
 		// remove attributes from the prop that are not in the partial
 		Object.keys(options).forEach((name) => {
 			if (isUndef(props[name])) {
@@ -174,6 +193,7 @@ export abstract class ToneWithContext<
 				const member = this[attribute];
 				if (
 					isDefined(member) &&
+					member !== null &&
 					isDefined(member.value) &&
 					isDefined(member.setValueAtTime)
 				) {
@@ -213,21 +233,31 @@ export abstract class ToneWithContext<
 	 * player.autostart = true;
 	 */
 	set(props: RecursivePartial<Options>): this {
+		if (!props || typeof props !== "object") {
+			return this;
+		}
 		Object.keys(props).forEach((attribute) => {
+			const propValue = props[attribute];
+			if (isUndef(propValue)) {
+				return;
+			}
 			if (Reflect.has(this, attribute) && isDefined(this[attribute])) {
+				const member = this[attribute];
 				if (
-					this[attribute] &&
-					isDefined(this[attribute].value) &&
-					isDefined(this[attribute].setValueAtTime)
+					member &&
+					isDefined(member.value) &&
+					isDefined(member.setValueAtTime)
 				) {
 					// small optimization
-					if (this[attribute].value !== props[attribute]) {
-						this[attribute].value = props[attribute];
+					if (member.value !== propValue) {
+						member.value = propValue;
 					}
-				} else if (this[attribute] instanceof ToneWithContext) {
-					this[attribute].set(props[attribute]);
-				} else {
-					this[attribute] = props[attribute];
+				} else if (member instanceof ToneWithContext) {
+					if (propValue !== null && typeof propValue === "object") {
+						member.set(propValue);
+					}
+				} else if (isWritableProperty(this, attribute)) {
+					this[attribute] = propValue;
 				}
 			}
 		});
