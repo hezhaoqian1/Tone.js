@@ -1,8 +1,11 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { connectFrom } from "../../../test/helper/Connect.js";
 import { wait } from "../../../test/helper/Wait.js";
 import { Context } from "../../core/context/Context.js";
+import { Gain } from "../../core/context/Gain.js";
+import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { ToneWithContext } from "../../core/context/ToneWithContext.js";
 import { Synth } from "../../instrument/Synth.js";
 import { Recorder } from "./Recorder.js";
@@ -144,6 +147,365 @@ describe("Recorder", () => {
 			expect(recording.size).to.be.greaterThan(0);
 			rec.dispose();
 			synth.dispose();
+		});
+	});
+
+	context("cleanup and error handling", () => {
+		afterEach(() => {
+			sinon.restore();
+		});
+
+		it("cleans up input, stream, and tracks if constructor fails", async () => {
+			// 1. Unsupported MediaRecorder fails before creating Gain
+			const supportedStub = sinon
+				.stub(Recorder, "supported")
+				.get(() => false);
+			const createGainSpy = sinon.spy(Context.prototype, "createGain");
+			expect(() => new Recorder()).to.throw(
+				"Media Recorder API is not available"
+			);
+			expect(createGainSpy.callCount).to.equal(0);
+			supportedStub.restore();
+			createGainSpy.restore();
+
+			// 2. OfflineContext failure disposes input Gain
+			const gainDisposeSpy = sinon.spy(Gain.prototype, "dispose");
+			const offlineCtx = new OfflineContext(2, 1, 44100);
+			try {
+				expect(() => new Recorder({ context: offlineCtx })).to.throw(
+					Error
+				);
+				expect(gainDisposeSpy.callCount).to.equal(1);
+			} finally {
+				await offlineCtx.close();
+				offlineCtx.dispose();
+			}
+
+			// 3. Unsupported mimeType cleans up input, stream disconnect, and stream tracks
+			gainDisposeSpy.resetHistory();
+			let createdDest: MediaStreamAudioDestinationNode | undefined;
+			let destDisconnectSpy: sinon.SinonSpy | undefined;
+			const trackStopSpies: sinon.SinonSpy[] = [];
+			const origCreateDest =
+				Context.prototype.createMediaStreamDestination;
+			sinon
+				.stub(Context.prototype, "createMediaStreamDestination")
+				.callsFake(function (this: Context) {
+					const dest = origCreateDest.call(this);
+					createdDest = dest;
+					destDisconnectSpy = sinon.spy(dest, "disconnect");
+					dest.stream.getTracks().forEach((track) => {
+						trackStopSpies.push(sinon.spy(track, "stop"));
+					});
+					return dest;
+				});
+			expect(
+				() =>
+					new Recorder({
+						mimeType: "audio/invalid-unsupported-mime-type",
+					})
+			).to.throw(Error);
+			expect(gainDisposeSpy.callCount).to.equal(1);
+			expect(destDisconnectSpy?.callCount).to.equal(1);
+			const tracks = createdDest?.stream.getTracks() ?? [];
+			expect(tracks.length).to.be.greaterThan(0);
+			tracks.forEach((track, i) => {
+				expect(trackStopSpies[i].callCount).to.equal(1);
+				expect(track.readyState).to.equal("ended");
+			});
+		});
+
+		it("stops active/paused recorder, ends stream tracks, resolves pending promises on dispose, and guards disposed state", async () => {
+			type RecorderInternals = {
+				_recorder: MediaRecorder;
+				_stream: MediaStreamAudioDestinationNode;
+			};
+
+			// 1. Active recording with unsettled start() -> dispose()
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			const tracks = internals._stream.stream.getTracks();
+			expect(tracks.length).to.be.greaterThan(0);
+			tracks.forEach((t) => expect(t.readyState).to.equal("live"));
+			const stopRecorderSpy = sinon.spy(internals._recorder, "stop");
+			const removeListenerSpy = sinon.spy(
+				internals._recorder,
+				"removeEventListener"
+			);
+			const streamDisconnectSpy = sinon.spy(
+				internals._stream,
+				"disconnect"
+			);
+			const trackStopSpies = tracks.map((t) => sinon.spy(t, "stop"));
+
+			const startPromise = rec.start();
+			expect(rec.state).to.equal("started");
+			rec.dispose();
+			expect(rec.disposed).to.equal(true);
+			expect(rec.state).to.equal("stopped");
+			expect(internals._recorder.state).to.equal("inactive");
+			expect(stopRecorderSpy.callCount).to.equal(1);
+			expect(streamDisconnectSpy.callCount).to.equal(1);
+			tracks.forEach((t, i) => {
+				expect(trackStopSpies[i].callCount).to.equal(1);
+				expect(t.readyState).to.equal("ended");
+			});
+			expect(
+				removeListenerSpy
+					.getCalls()
+					.map((c) => c.args[0])
+					.filter((e) => e === "start" || e === "error")
+			).to.include.members(["start", "error"]);
+			await startPromise;
+
+			// Double dispose is idempotent
+			rec.dispose();
+			expect(stopRecorderSpy.callCount).to.equal(1);
+			expect(streamDisconnectSpy.callCount).to.equal(1);
+			trackStopSpies.forEach((s) => expect(s.callCount).to.equal(1));
+
+			// Post-dispose calls reject / throw
+			let startRejected = false;
+			try {
+				await rec.start();
+			} catch {
+				startRejected = true;
+			}
+			expect(startRejected).to.equal(true);
+			let stopRejected = false;
+			try {
+				await rec.stop();
+			} catch {
+				stopRejected = true;
+			}
+			expect(stopRejected).to.equal(true);
+			expect(() => rec.pause()).to.throw(Error);
+
+			// 2. Paused recording -> dispose() stops underlying MediaRecorder
+			const pausedRec = new Recorder();
+			const pausedInternals = pausedRec as unknown as RecorderInternals;
+			const pausedStartPromise = pausedRec.start();
+			pausedRec.pause();
+			expect(pausedRec.state).to.equal("paused");
+			const pausedStopSpy = sinon.spy(pausedInternals._recorder, "stop");
+			pausedRec.dispose();
+			expect(pausedStopSpy.callCount).to.equal(1);
+			expect(pausedInternals._recorder.state).to.equal("inactive");
+			expect(pausedRec.state).to.equal("stopped");
+			await pausedStartPromise;
+
+			// 3. Pending stop() -> dispose() removes listeners and resolves cleanly to Blob
+			const stoppingRec = new Recorder();
+			const stoppingInternals =
+				stoppingRec as unknown as RecorderInternals;
+			const stoppingStartPromise = stoppingRec.start();
+			const stoppingRemoveSpy = sinon.spy(
+				stoppingInternals._recorder,
+				"removeEventListener"
+			);
+			const stopPromise = stoppingRec.stop();
+			stoppingRec.dispose();
+			expect(
+				stoppingRemoveSpy
+					.getCalls()
+					.map((c) => c.args[0])
+					.filter(
+						(e) =>
+							e === "dataavailable" ||
+							e === "stop" ||
+							e === "error"
+					)
+			).to.include.members(["dataavailable", "stop", "error"]);
+			await stoppingStartPromise;
+			const disposedBlob = await stopPromise;
+			expect(disposedBlob).to.be.instanceOf(Blob);
+		});
+
+		it("cleans up listeners and rejects start() on synchronous throw or error event", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				const syncErr = new Error("start failed");
+				const startStub = sinon
+					.stub(internals._recorder, "start")
+					.throws(syncErr);
+				const removeSpy = sinon.spy(
+					internals._recorder,
+					"removeEventListener"
+				);
+				let caught: unknown;
+				try {
+					await rec.start();
+				} catch (err) {
+					caught = err;
+				}
+				expect(caught).to.equal(syncErr);
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter((e) => e === "start" || e === "error")
+				).to.include.members(["start", "error"]);
+				startStub.restore();
+
+				// Async error event during start()
+				removeSpy.resetHistory();
+				const noopStartStub = sinon
+					.stub(internals._recorder, "start")
+					.returns();
+				const mediaErr = new DOMException("encoder error");
+				const p = rec.start();
+				internals._recorder.dispatchEvent(
+					new ErrorEvent("error", { error: mediaErr })
+				);
+				let asyncCaught: unknown;
+				try {
+					await p;
+				} catch (err) {
+					asyncCaught = err;
+				}
+				expect(asyncCaught).to.equal(mediaErr);
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter((e) => e === "start" || e === "error")
+				).to.include.members(["start", "error"]);
+				noopStartStub.restore();
+
+				// Sync throw during resume()
+				const pendingStart = rec.start();
+				rec.pause();
+				removeSpy.resetHistory();
+				const resumeErr = new Error("resume failed");
+				const resumeStub = sinon
+					.stub(internals._recorder, "resume")
+					.throws(resumeErr);
+				let resumeCaught: unknown;
+				try {
+					await rec.start();
+				} catch (err) {
+					resumeCaught = err;
+				}
+				expect(resumeCaught).to.equal(resumeErr);
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter((e) => e === "resume" || e === "error")
+				).to.include.members(["resume", "error"]);
+				resumeStub.restore();
+				rec.dispose();
+				await pendingStart;
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
+		});
+
+		it("accumulates all chunks until stop, handles empty stop, and cleans up on stop errors", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				rec.start();
+				const removeSpy = sinon.spy(
+					internals._recorder,
+					"removeEventListener"
+				);
+
+				// 1. Sync throw in _recorder.stop() cleans up listeners immediately
+				const stopErr = new Error("stop failed");
+				const stopThrowStub = sinon
+					.stub(internals._recorder, "stop")
+					.throws(stopErr);
+				let syncCaught: unknown;
+				try {
+					await rec.stop();
+				} catch (err) {
+					syncCaught = err;
+				}
+				expect(syncCaught).to.equal(stopErr);
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter(
+							(e) =>
+								e === "dataavailable" ||
+								e === "stop" ||
+								e === "error"
+						)
+				).to.include.members(["dataavailable", "stop", "error"]);
+				stopThrowStub.restore();
+
+				// 2. Multiple dataavailable chunks followed by stop
+				removeSpy.resetHistory();
+				const stopNoopStub = sinon
+					.stub(internals._recorder, "stop")
+					.returns();
+				const multiPromise = rec.stop();
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["hello "], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["world"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+				const merged = await multiPromise;
+				expect(await merged.text()).to.equal("hello world");
+
+				// 3. Single chunk returns exact Blob instance
+				const onlyChunk = new Blob(["solo"], { type: "audio/webm" });
+				const singlePromise = rec.stop();
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: onlyChunk })
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+				expect(await singlePromise).to.equal(onlyChunk);
+
+				// 4. Zero chunks before stop resolves empty Blob
+				const emptyPromise = rec.stop();
+				internals._recorder.dispatchEvent(new Event("stop"));
+				const emptyBlob = await emptyPromise;
+				expect(emptyBlob).to.be.instanceOf(Blob);
+				expect(emptyBlob.size).to.equal(0);
+
+				// 5. Async error during stop rejects and removes listeners
+				removeSpy.resetHistory();
+				const mediaErr = new DOMException("stop error");
+				const errPromise = rec.stop();
+				internals._recorder.dispatchEvent(
+					new ErrorEvent("error", { error: mediaErr })
+				);
+				let errCaught: unknown;
+				try {
+					await errPromise;
+				} catch (err) {
+					errCaught = err;
+				}
+				expect(errCaught).to.equal(mediaErr);
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter(
+							(e) =>
+								e === "dataavailable" ||
+								e === "stop" ||
+								e === "error"
+						)
+				).to.include.members(["dataavailable", "stop", "error"]);
+				stopNoopStub.restore();
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
 		});
 	});
 });
