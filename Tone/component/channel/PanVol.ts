@@ -7,7 +7,8 @@ import {
 } from "../../core/context/ToneAudioNode.js";
 import { AudioRange, Decibels } from "../../core/type/Units.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { readOnly } from "../../core/util/Interface.js";
+import { readOnly, RecursivePartial } from "../../core/util/Interface.js";
+import { isDefined } from "../../core/util/TypeCheck.js";
 import { Panner } from "./Panner.js";
 import { Volume } from "./Volume.js";
 
@@ -73,11 +74,17 @@ export class PanVol extends ToneAudioNode<PanVolOptions> {
 			channelCount: options.channelCount,
 		});
 		this.pan = this._panner.pan;
-		this._volume = this.output = new Volume({
-			context: this.context,
-			volume: options.volume,
-			mute: options.mute,
-		});
+		try {
+			this._volume = this.output = new Volume({
+				context: this.context,
+				volume: options.volume,
+				mute: options.mute,
+			});
+		} catch (err) {
+			this._panner.dispose();
+			this.pan.dispose();
+			throw err;
+		}
 		this.volume = this._volume.volume;
 
 		// connections
@@ -103,6 +110,20 @@ export class PanVol extends ToneAudioNode<PanVolOptions> {
 	}
 	set mute(mute) {
 		this._volume.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`.
+	 */
+	set(props: RecursivePartial<PanVolOptions>): this {
+		if (isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<PanVolOptions>);
+			this._volume.set(isDefined(volume) ? { mute, volume } : { mute });
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	dispose(): this {

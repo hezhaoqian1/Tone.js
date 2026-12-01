@@ -4,9 +4,12 @@ import {
 	ToneAudioNode,
 	ToneAudioNodeOptions,
 } from "../../core/context/ToneAudioNode.js";
+import { dbToGain } from "../../core/type/Conversions.js";
 import { Decibels } from "../../core/type/Units.js";
+import { assertRange } from "../../core/util/Debug.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { readOnly } from "../../core/util/Interface.js";
+import { readOnly, RecursivePartial } from "../../core/util/Interface.js";
+import { isDefined } from "../../core/util/TypeCheck.js";
 
 interface VolumeOptions extends ToneAudioNodeOptions {
 	volume: Decibels;
@@ -66,7 +69,29 @@ export class Volume extends ToneAudioNode<VolumeOptions> {
 		});
 		this.volume = this.output.gain;
 		readOnly(this, "volume");
+		if (options.mute) {
+			try {
+				this._assertVolumeRange(options.volume);
+			} catch (err) {
+				this.input.dispose();
+				this.volume.dispose();
+				throw err;
+			}
+		}
 		this._unmutedVolume = options.volume;
+	}
+
+	/**
+	 * Validate a decibel volume in linear gain space against this node's AudioParam bounds.
+	 */
+	private _assertVolumeRange(volume: Decibels): void {
+		assertRange(
+			dbToGain(volume),
+			this.volume.minValue === -Infinity
+				? 0
+				: dbToGain(this.volume.minValue),
+			this.volume.maxValue
+		);
 	}
 
 	static getDefaults(): VolumeOptions {
@@ -95,6 +120,39 @@ export class Volume extends ToneAudioNode<VolumeOptions> {
 		} else if (this.mute && !mute) {
 			this.volume.value = this._unmutedVolume;
 		}
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` always takes precedence over `volume`
+	 * regardless of property iteration order, without transient AudioParam writes while muted.
+	 */
+	set(props: RecursivePartial<VolumeOptions>): this {
+		if (isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			if (isDefined(volume)) {
+				this._assertVolumeRange(volume);
+			}
+			super.set(rest as RecursivePartial<VolumeOptions>);
+			if (mute) {
+				if (isDefined(volume) && volume !== -Infinity) {
+					this._unmutedVolume = volume;
+				} else if (!this.mute) {
+					this._unmutedVolume = this.volume.value;
+				}
+				if (!this.mute) {
+					this.volume.value = -Infinity;
+				}
+			} else if (isDefined(volume)) {
+				if (this.volume.value !== volume) {
+					this.volume.value = volume;
+				}
+			} else {
+				this.mute = false;
+			}
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	/**

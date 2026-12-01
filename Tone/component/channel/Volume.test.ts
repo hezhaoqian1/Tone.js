@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { connectFrom, connectTo } from "../../../test/helper/Connect.js";
@@ -172,6 +173,93 @@ describe("Volume", () => {
 				new Signal(1).connect(vol);
 			}, 0.2);
 			expect(buffer.isSilent()).to.equal(true);
+		});
+
+		it("applies mute and volume atomically in set() and validates muted volume", async () => {
+			// set({ mute: true, volume }) must remain silent and preserve volume for unmuting
+			let restoredAfterSet = -Infinity;
+			const mutedBuffer = await Offline(() => {
+				const vol = new Volume(0).toDestination();
+				new Signal(1).connect(vol);
+				vol.set({ mute: true, volume: -12 });
+				expect(vol.mute).to.equal(true);
+				expect(vol.volume.value).to.equal(-Infinity);
+
+				const unmuteVol = new Volume(0);
+				unmuteVol.set({ mute: true, volume: -12 });
+				expect(unmuteVol.mute).to.equal(true);
+				unmuteVol.mute = false;
+				restoredAfterSet = unmuteVol.volume.value;
+				unmuteVol.dispose();
+			}, 0.05);
+			expect(mutedBuffer.isSilent()).to.equal(true);
+			expect(restoredAfterSet).to.be.closeTo(-12, 0.1);
+
+			// set(get()) while muted preserves previous unmuted volume
+			const roundTripVol = new Volume(-10);
+			roundTripVol.mute = true;
+			roundTripVol.set(roundTripVol.get());
+			expect(roundTripVol.mute).to.equal(true);
+			roundTripVol.mute = false;
+			expect(roundTripVol.volume.value).to.be.closeTo(-10, 0.1);
+
+			// volB.set(volA.get()) on an unmuted Volume preserves volB's current pre-mute volume
+			const mutedSource = new Volume(-20);
+			mutedSource.mute = true;
+			const targetVol = new Volume(0);
+			targetVol.volume.value = -12;
+			targetVol.set(mutedSource.get());
+			expect(targetVol.mute).to.equal(true);
+			targetVol.mute = false;
+			expect(targetVol.volume.value).to.be.closeTo(-12, 0.1);
+			mutedSource.dispose();
+			targetVol.dispose();
+
+			// Already-muted set({ mute: true, volume }) does not touch AudioParam and stays silent on sibling property error
+			const alreadyMuted = new Volume({ mute: true, volume: -6 });
+			const setValueSpy = sinon.spy(
+				alreadyMuted.volume,
+				"setValueAtTime"
+			);
+			try {
+				alreadyMuted.set({ mute: true, volume: -15 });
+				expect(setValueSpy.callCount).to.equal(0);
+				expect(alreadyMuted.mute).to.equal(true);
+				expect(() =>
+					alreadyMuted.set({
+						mute: true,
+						volume: -3,
+						channelCount: 0,
+					} as Parameters<Volume["set"]>[0])
+				).to.throw(Error);
+				expect(alreadyMuted.mute).to.equal(true);
+				expect(setValueSpy.callCount).to.equal(0);
+			} finally {
+				sinon.restore();
+			}
+			alreadyMuted.mute = false;
+			expect(alreadyMuted.volume.value).to.be.closeTo(-15, 0.1);
+			alreadyMuted.dispose();
+
+			// set({ mute: false, volume }) unmutes directly to target volume
+			roundTripVol.mute = true;
+			roundTripVol.set({ mute: false, volume: -6 });
+			expect(roundTripVol.mute).to.equal(false);
+			expect(roundTripVol.volume.value).to.be.closeTo(-6, 0.1);
+
+			// Invalid muted volume throws without unmuting or corrupting _unmutedVolume
+			roundTripVol.mute = true;
+			expect(() =>
+				roundTripVol.set({ mute: true, volume: NaN })
+			).to.throw(RangeError);
+			expect(roundTripVol.mute).to.equal(true);
+			roundTripVol.mute = false;
+			expect(roundTripVol.volume.value).to.be.closeTo(-6, 0.1);
+			roundTripVol.dispose();
+
+			expect(() => new Volume({ mute: true, volume: NaN })).to.throw(
+				RangeError
+			);
 		});
 	});
 });
