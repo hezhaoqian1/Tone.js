@@ -590,5 +590,45 @@ describe("LFO", () => {
 			expect(minGainSample).to.be.closeTo(0.1, 1e-3);
 			expect(maxGainSample).to.be.closeTo(1, 1e-3);
 		});
+
+		it("applies unit-converted scale range immediately on connect without a lookAhead blast", async () => {
+			// Verify stopped LFO connected to a converted decibels Signal never outputs raw dB values during lookAhead
+			const stoppedBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO(20, -35, -10);
+				const decibelSignal = new Signal(0, "decibels").toDestination();
+				lfo.connect(decibelSignal);
+			}, 0.15);
+			stoppedBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.within(0.01, 0.35);
+				},
+				0.005,
+				0.09
+			);
+
+			// Verify LFO started at immediate() oscillates in converted linear gain during lookAhead
+			const runningBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const lfo = new LFO(20, -35, -10);
+				const decibelSignal = new Signal(0, "decibels").toDestination();
+				lfo.connect(decibelSignal);
+				lfo.start(lfo.immediate());
+			}, 0.15);
+			let minSample = Infinity;
+			let maxSample = -Infinity;
+			runningBuffer.forEachBetween(
+				(sample) => {
+					minSample = Math.min(minSample, sample);
+					maxSample = Math.max(maxSample, sample);
+				},
+				0.005,
+				0.09
+			);
+			expect(minSample).to.be.within(0.01, 0.03);
+			expect(maxSample).to.be.within(0.3, 0.35);
+		});
 	});
 });

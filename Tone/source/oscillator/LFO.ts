@@ -37,6 +37,16 @@ export type LFOOptions = {
 	units: UnitName;
 } & ToneOscillatorOptions;
 
+class LFOScale extends Scale {
+	applyRangeImmediately(): void {
+		const immediate = this.immediate();
+		this._add.cancelScheduledValues(immediate);
+		this._add.setValueAtTime(this.min, immediate);
+		this._mult.cancelScheduledValues(immediate);
+		this._mult.setValueAtTime(this.max - this.min, immediate);
+	}
+}
+
 /**
  * LFO stands for low frequency oscillator. LFO produces an output signal
  * which can be attached to an AudioParam or Tone.Signal
@@ -93,7 +103,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 	/**
 	 * Scales the final output to the min and max value
 	 */
-	private _scaler: Scale;
+	private _scaler: LFOScale;
 
 	/**
 	 * The output of the LFO
@@ -157,7 +167,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 		this._zeros = new Zero({ context: this.context });
 		this._a2g = new AudioToGain({ context: this.context });
 		this._units = options.units;
-		this._scaler = this.output = new Scale({
+		this._scaler = this.output = new LFOScale({
 			context: this.context,
 			max: this._fromType(options.max),
 			min: this._fromType(options.min),
@@ -330,6 +340,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 				this._units = node.units;
 				this.min = currentMin;
 				this.max = currentMax;
+				this._scaler.applyRangeImmediately();
 			}
 		}
 		connectSignal(this, node, outputNum, inputNum);
