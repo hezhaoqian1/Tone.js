@@ -61,6 +61,7 @@ export class GreaterThan extends Signal<"number"> {
 			["value"]
 		);
 		super(options);
+		this._constantSource.dispose();
 
 		this._subtract = this.input = new Subtract({
 			context: this.context,
