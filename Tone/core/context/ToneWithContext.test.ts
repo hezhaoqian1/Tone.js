@@ -2,6 +2,7 @@ import { expect } from "chai";
 
 import { Offline } from "../../../test/helper/Offline.js";
 import { getContext } from "../Global.js";
+import { Context } from "./Context.js";
 import { Gain } from "./Gain.js";
 import { ToneWithContext } from "./ToneWithContext.js";
 
@@ -83,6 +84,33 @@ describe("ToneWithContext", () => {
 				// Should not throw when disposing
 				gain.dispose();
 			});
+		});
+
+		it("cleans up all pending _onContextRunning listeners on dispose and ignores post-dispose registrations", async () => {
+			const ctx = new Context();
+			try {
+				const gain = new GainWithContextRunning({ context: ctx });
+				let firstCalls = 0;
+				let secondCalls = 0;
+				let postDisposeCalls = 0;
+				gain.triggerOnContextRunning(() => {
+					firstCalls++;
+				});
+				gain.triggerOnContextRunning(() => {
+					secondCalls++;
+				});
+				gain.dispose();
+				gain.triggerOnContextRunning(() => {
+					postDisposeCalls++;
+				});
+				ctx.emit("statechange", "running");
+				expect(firstCalls).to.equal(0);
+				expect(secondCalls).to.equal(0);
+				expect(postDisposeCalls).to.equal(0);
+			} finally {
+				await ctx.close();
+				ctx.dispose();
+			}
 		});
 	});
 });

@@ -10,17 +10,42 @@ export function onContextRunning(
 	context: BaseContext,
 	callback: () => void
 ): () => void {
-	const listener = (state: AudioContextState) => {
-		if (state === "running") {
-			callback();
-			context.off("statechange", listener);
-		}
-	};
+	if (context.state === "closed" || context.disposed) {
+		return () => {};
+	}
 	if (context.isOffline || context.state === "running") {
 		callback();
 		return () => {};
 	}
 
+	let active = true;
+	const remove = () => {
+		if (!active) {
+			return;
+		}
+		active = false;
+		if (!context.disposed) {
+			context.off("statechange", listener);
+		}
+	};
+	const listener = (state: AudioContextState) => {
+		if (!active) {
+			return;
+		}
+		if (
+			state === "closed" ||
+			context.state === "closed" ||
+			context.disposed
+		) {
+			remove();
+			return;
+		}
+		if (state === "running") {
+			remove();
+			callback();
+		}
+	};
+
 	context.on("statechange", listener);
-	return () => context.off("statechange", listener);
+	return remove;
 }

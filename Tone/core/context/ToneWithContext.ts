@@ -235,9 +235,9 @@ export abstract class ToneWithContext<
 	}
 
 	/**
-	 * Internal method which removes the onContextRunning callback.
+	 * Internal set of cleanup functions removing pending onContextRunning callbacks.
 	 */
-	private _removeOnContextRunning?: () => void;
+	private _removeOnContextRunning?: Set<() => void>;
 
 	/**
 	 * Internal method which is called the first time the context is resumed.
@@ -245,7 +245,30 @@ export abstract class ToneWithContext<
 	 * as the context is running, but should not be started until then.
 	 */
 	protected _onContextRunning(callback: () => void): void {
-		this._removeOnContextRunning = onContextRunning(this.context, callback);
+		if (this.disposed) {
+			return;
+		}
+		let settled = false;
+		const cleanup = () => {
+			remove();
+		};
+		const remove = onContextRunning(this.context, () => {
+			settled = true;
+			this._removeOnContextRunning?.delete(cleanup);
+			if (!this.disposed) {
+				callback();
+			}
+		});
+		if (
+			!settled &&
+			this.context.state !== "closed" &&
+			!this.context.disposed
+		) {
+			if (!this._removeOnContextRunning) {
+				this._removeOnContextRunning = new Set();
+			}
+			this._removeOnContextRunning.add(cleanup);
+		}
 	}
 
 	/**
@@ -253,7 +276,11 @@ export abstract class ToneWithContext<
 	 */
 	dispose(): this {
 		super.dispose();
-		this._removeOnContextRunning?.();
+		if (this._removeOnContextRunning) {
+			this._removeOnContextRunning.forEach((remove) => remove());
+			this._removeOnContextRunning.clear();
+			this._removeOnContextRunning = undefined;
+		}
 		return this;
 	}
 }
