@@ -3,6 +3,12 @@ import { Seconds } from "../type/Units.js";
 export type TickerClockSource = "worker" | "timeout" | "offline";
 
 /**
+ * Maximum delay accepted by `setTimeout` without 32-bit signed integer overflow
+ * (`2^31 - 1` ms = `2147483.647` s). Larger values wrap to 1 ms in browsers.
+ */
+const MAX_UPDATE_INTERVAL: Seconds = 2147483.647;
+
+/**
  * A class which provides a reliable callback using either
  * a Web Worker, or if that isn't supported, falls back to setTimeout.
  */
@@ -42,6 +48,11 @@ export class Ticker {
 	 */
 	private _blobUrl?: string;
 
+	/**
+	 * Whether this ticker has been disposed.
+	 */
+	private _disposed = false;
+
 	constructor(
 		callback: () => void,
 		type: TickerClockSource,
@@ -68,10 +79,13 @@ export class Ticker {
 			[
 				/* javascript */ `
 			// the initial timeout time
-			let timeoutTime =  ${(this._updateInterval * 1000).toFixed(1)};
+			let timeoutTime = ${this._updateInterval * 1000};
 			// onmessage callback
 			self.onmessage = function(msg){
-				timeoutTime = parseInt(msg.data);
+				const next = Number(msg.data);
+				if (Number.isFinite(next) && next > 0) {
+					timeoutTime = next;
+				}
 			};
 			// the tick function which posts a message
 			// and schedules a new tick
@@ -95,7 +109,23 @@ export class Ticker {
 		}
 
 		this._blobUrl = blobUrl;
-		worker.onmessage = this._callback.bind(this);
+		worker.onmessage = () => {
+			if (this._disposed || this._worker !== worker) {
+				return;
+			}
+			this._callback();
+		};
+		worker.onerror = (event) => {
+			if (typeof event?.preventDefault === "function") {
+				event.preventDefault();
+			}
+			if (this._disposed || this._worker !== worker) {
+				return;
+			}
+			this._disposeClock();
+			this._type = "timeout";
+			this._createClock();
+		};
 
 		this._worker = worker;
 	}
@@ -104,16 +134,36 @@ export class Ticker {
 	 * Create a timeout loop
 	 */
 	private _createTimeout(): void {
-		this._timeout = setTimeout(() => {
-			this._createTimeout();
-			this._callback();
+		if (this._disposed || this._type !== "timeout") {
+			return;
+		}
+		const timeout = setTimeout(() => {
+			if (this._disposed || this._timeout !== timeout) {
+				return;
+			}
+			this._timeout = undefined;
+			try {
+				this._callback();
+			} finally {
+				if (
+					!this._disposed &&
+					this._type === "timeout" &&
+					!this._timeout
+				) {
+					this._createTimeout();
+				}
+			}
 		}, this._updateInterval * 1000);
+		this._timeout = timeout;
 	}
 
 	/**
 	 * Create the clock source.
 	 */
 	private _createClock(): void {
+		if (this._disposed) {
+			return;
+		}
 		if (this._type === "worker") {
 			try {
 				this._createWorker();
@@ -139,6 +189,7 @@ export class Ticker {
 		if (this._worker) {
 			this._worker.terminate();
 			this._worker.onmessage = null;
+			this._worker.onerror = null;
 			this._worker = undefined;
 		}
 		if (this._blobUrl) {
@@ -154,7 +205,18 @@ export class Ticker {
 		return this._updateInterval;
 	}
 	set updateInterval(interval: Seconds) {
-		this._updateInterval = Math.max(interval, this._minimumUpdateInterval);
+		if (this._disposed) {
+			return;
+		}
+		if (!Number.isFinite(interval)) {
+			throw new RangeError(
+				`updateInterval must be a finite number, got ${interval}`
+			);
+		}
+		this._updateInterval = Math.min(
+			Math.max(interval, this._minimumUpdateInterval),
+			MAX_UPDATE_INTERVAL
+		);
 		if (this._type === "worker") {
 			this._worker?.postMessage(this._updateInterval * 1000);
 		}
@@ -167,6 +229,9 @@ export class Ticker {
 		return this._type;
 	}
 	set type(type: TickerClockSource) {
+		if (this._disposed) {
+			return;
+		}
 		this._disposeClock();
 		this._type = type;
 		this._createClock();
@@ -176,6 +241,7 @@ export class Ticker {
 	 * Clean up
 	 */
 	dispose(): void {
+		this._disposed = true;
 		this._disposeClock();
 	}
 }
