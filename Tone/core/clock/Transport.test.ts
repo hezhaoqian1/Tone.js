@@ -420,6 +420,32 @@ describe("Transport", () => {
 			expect(checkedMid).to.equal(true);
 		});
 
+		it("returns now when subdivision is omitted after the transport has advanced", async () => {
+			let checkedEarly = false;
+			let checkedMid = false;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.start(0);
+				return (time) => {
+					if (!checkedEarly && time >= 0.1) {
+						checkedEarly = true;
+						expect(transport.nextSubdivision()).to.equal(
+							transport.now()
+						);
+					}
+					if (!checkedMid && time >= 0.5) {
+						checkedMid = true;
+						expect(transport.nextSubdivision()).to.equal(
+							transport.now()
+						);
+					}
+				};
+			}, 0.6);
+			expect(checkedEarly).to.equal(true);
+			expect(checkedMid).to.equal(true);
+		});
+
 		it("aligns negative tick positions to the next subdivision without overshooting", async () => {
 			let nextTime = -1;
 			await Offline((context) => {

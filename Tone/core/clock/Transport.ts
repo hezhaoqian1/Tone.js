@@ -875,8 +875,11 @@ export class TransportInstance
 			// if the transport's not started, return 0
 			return 0;
 		}
-		const subdivisionTicks = this.toTicks(subdivision);
 		const now = this.now();
+		if (!isDefined(subdivision)) {
+			return now;
+		}
+		const subdivisionTicks = this.toTicks(subdivision);
 		if (!isFinite(subdivisionTicks) || subdivisionTicks <= 0) {
 			return now;
 		}
