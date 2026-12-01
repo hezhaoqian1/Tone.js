@@ -1,12 +1,15 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { warns } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { MidSideSplit } from "../../component/channel/MidSideSplit.js";
+import { Volume } from "../../component/channel/Volume.js";
 import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { getContext } from "../Global.js";
+import { Context } from "./Context.js";
 import { DestinationInstance } from "./Destination.js";
 import { Gain } from "./Gain.js";
 
@@ -163,5 +166,113 @@ describe("Destination", () => {
 			sig.connect(gainA);
 		}, 0.05);
 		expect(disposeTapBuffer.getValueAtTime(0.02)).to.be.closeTo(0.5, 1e-4);
+	});
+
+	it("applies constructor volume and mute immediately without lookAhead bleed and cleans up on constructor errors", async () => {
+		const ctx = new Context({ clockSource: "offline", lookAhead: 0.1 });
+		try {
+			const quietDest = new DestinationInstance({
+				context: ctx,
+				volume: -12,
+			});
+			expect(
+				quietDest.volume.getValueAtTime(quietDest.immediate())
+			).to.be.closeTo(-12, 0.01);
+			quietDest.dispose();
+
+			const mutedDest = new DestinationInstance({
+				context: ctx,
+				mute: true,
+				volume: -6,
+			});
+			expect(mutedDest.mute).to.be.true;
+			// Initial gain must already be 0 at immediate() (not only scheduled at currentTime + lookAhead)
+			expect(
+				mutedDest.volume.getValueAtTime(mutedDest.immediate())
+			).to.equal(-Infinity);
+			mutedDest.mute = false;
+			expect(mutedDest.volume.value).to.be.closeTo(-6, 0.01);
+			mutedDest.dispose();
+
+			const createGainSpy = sinon.spy(ctx, "createGain");
+			try {
+				expect(
+					() =>
+						new DestinationInstance({
+							context: ctx,
+							volume: NaN,
+						})
+				).to.throw(Error);
+				// Only Volume's internal Gain creation is attempted before throwing; output Gain is never created
+				expect(createGainSpy.callCount).to.equal(1);
+			} finally {
+				createGainSpy.restore();
+			}
+
+			// If output Gain creation fails after Volume succeeds, Volume must be disposed cleanly
+			const volumeDisposeSpy = sinon.spy(Volume.prototype, "dispose");
+			const origCreateGain = ctx.createGain.bind(ctx);
+			let gainCalls = 0;
+			const createGainStub = sinon
+				.stub(ctx, "createGain")
+				.callsFake(() => {
+					gainCalls++;
+					if (gainCalls === 2) {
+						throw new Error("output gain failure");
+					}
+					return origCreateGain();
+				});
+			try {
+				expect(
+					() => new DestinationInstance({ context: ctx })
+				).to.throw("output gain failure");
+				expect(volumeDisposeSpy.callCount).to.equal(1);
+			} finally {
+				createGainStub.restore();
+				volumeDisposeSpy.restore();
+			}
+		} finally {
+			await ctx.close();
+			ctx.dispose();
+		}
+	});
+
+	it("applies mute and volume atomically in set() regardless of key order and preserves mute on sibling errors", async () => {
+		const buffer = await Offline((context) => {
+			new Signal(1).toDestination();
+			context.destination.set({ mute: true, volume: -12 });
+			expect(context.destination.mute).to.be.true;
+		}, 0.05);
+		expect(buffer.isSilent()).to.be.true;
+
+		const dest = new DestinationInstance({ volume: -6 });
+		dest.set({ mute: true, volume: -12 });
+		expect(dest.mute).to.be.true;
+
+		// Reverse key order keeps destination muted and updates saved unmuted volume
+		dest.set({ volume: -18, mute: true });
+		expect(dest.mute).to.be.true;
+
+		// Invalid sibling property must not unmute or clobber saved _unmutedVolume
+		expect(() =>
+			dest.set({
+				mute: false,
+				volume: 0,
+				channelCount: 0,
+			} as unknown as Parameters<DestinationInstance["set"]>[0])
+		).to.throw(Error);
+		expect(dest.mute).to.be.true;
+
+		dest.set(dest.get());
+		expect(dest.mute).to.be.true;
+		dest.mute = false;
+		expect(dest.volume.value).to.be.closeTo(-18, 0.01);
+
+		// Atomic unmute with explicit target volume
+		dest.mute = true;
+		dest.set({ mute: false, volume: -9 });
+		expect(dest.mute).to.be.false;
+		expect(dest.volume.value).to.be.closeTo(-9, 0.01);
+		dest.dispose();
 	});
 });

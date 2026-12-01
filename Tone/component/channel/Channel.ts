@@ -9,7 +9,8 @@ import {
 } from "../../core/context/ToneAudioNode.js";
 import { AudioRange, Decibels } from "../../core/type/Units.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
-import { readOnly } from "../../core/util/Interface.js";
+import { readOnly, RecursivePartial } from "../../core/util/Interface.js";
+import { isDefined } from "../../core/util/TypeCheck.js";
 import { PanVol } from "./PanVol.js";
 import { Solo } from "./Solo.js";
 
@@ -138,6 +139,21 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	}
 	set mute(mute) {
 		this._panVol.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`
+	 * regardless of property iteration order.
+	 */
+	set(props: RecursivePartial<ChannelOptions>): this {
+		if (isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<ChannelOptions>);
+			this._panVol.set(isDefined(volume) ? { mute, volume } : { mute });
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	/**

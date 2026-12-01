@@ -1,6 +1,8 @@
 import { Volume } from "../../component/channel/Volume.js";
 import { Decibels } from "../type/Units.js";
 import { optionsFromArguments } from "../util/Defaults.js";
+import { RecursivePartial } from "../util/Interface.js";
+import { isDefined } from "../util/TypeCheck.js";
 import { onContextClose, onContextInit } from "./ContextInitialization.js";
 import { Gain } from "./Gain.js";
 import { Param } from "./Param.js";
@@ -37,8 +39,8 @@ interface DestinationOptions extends ToneAudioNodeOptions {
 export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	readonly name: string = "Destination";
 
-	input: Volume = new Volume({ context: this.context });
-	output: Gain = new Gain({ context: this.context });
+	input: Volume;
+	output: Gain;
 
 	/**
 	 * The volume of the master output in decibels.
@@ -51,7 +53,7 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	 * // Ramp the volume down to silent over 10 seconds.
 	 * Tone.getDestination().volume.rampTo(-Infinity, 10);
 	 */
-	volume: Param<"decibels"> = this.input.volume;
+	volume: Param<"decibels">;
 
 	/**
 	 * The currently chained master effect nodes, tracked so re-chaining
@@ -67,13 +69,26 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 		);
 		super(options);
 
+		this.input = new Volume({
+			context: this.context,
+			mute: options.mute,
+			volume: options.volume,
+		});
+		this.volume = this.input.volume;
+		try {
+			this.output = new Gain({ context: this.context });
+		} catch (err) {
+			this.input.dispose();
+			this.volume.dispose();
+			throw err;
+		}
+
 		connectSeries(
 			this.input,
 			this.output,
 			this.context.rawContext.destination
 		);
 
-		this.mute = options.mute;
 		this._internalChannels = [
 			this.input,
 			this.context.rawContext.destination,
@@ -102,6 +117,21 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	}
 	set mute(mute: boolean) {
 		this.input.mute = mute;
+	}
+
+	/**
+	 * Set multiple properties atomically so `mute` takes precedence over `volume`
+	 * regardless of property iteration order.
+	 */
+	set(props: RecursivePartial<DestinationOptions>): this {
+		if (isDefined(props.mute)) {
+			const { mute, volume, ...rest } = props;
+			super.set(rest as RecursivePartial<DestinationOptions>);
+			this.input.set(isDefined(volume) ? { mute, volume } : { mute });
+		} else {
+			super.set(props);
+		}
+		return this;
 	}
 
 	/**

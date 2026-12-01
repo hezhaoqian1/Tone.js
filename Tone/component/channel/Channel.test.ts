@@ -234,5 +234,45 @@ describe("Channel", () => {
 				sibling.dispose();
 			}
 		});
+
+		it("applies mute and volume atomically in set() regardless of key order and preserves mute on sibling errors", async () => {
+			const buffer = await Offline(() => {
+				const ch = new Channel().toDestination();
+				new Signal(1).connect(ch);
+				ch.set({ mute: true, volume: -12, pan: -0.5 });
+				expect(ch.mute).to.be.true;
+				expect(ch.pan.value).to.be.closeTo(-0.5, 0.01);
+			}, 0.05);
+			expect(buffer.isSilent()).to.be.true;
+
+			const ch = new Channel({ volume: -6 });
+			ch.set({ mute: true, volume: -12, pan: 0.5, solo: true });
+			expect(ch.mute).to.be.true;
+			expect(ch.pan.value).to.be.closeTo(0.5, 0.01);
+			expect(ch.solo).to.be.true;
+
+			// Reverse key order keeps channel muted and updates saved unmuted volume
+			ch.set({ volume: -18, mute: true });
+			expect(ch.mute).to.be.true;
+
+			// Invalid sibling property must not unmute or clobber saved _unmutedVolume
+			expect(() => ch.set({ mute: false, volume: 0, pan: 2 })).to.throw(
+				RangeError
+			);
+			expect(ch.mute).to.be.true;
+
+			// set(get()) preserves mute and saved volume; unmuting restores -18 dB
+			ch.set(ch.get());
+			expect(ch.mute).to.be.true;
+			ch.mute = false;
+			expect(ch.volume.value).to.be.closeTo(-18, 0.01);
+
+			// Atomic unmute with explicit target volume
+			ch.mute = true;
+			ch.set({ mute: false, volume: -9 });
+			expect(ch.mute).to.be.false;
+			expect(ch.volume.value).to.be.closeTo(-9, 0.01);
+			ch.dispose();
+		});
 	});
 });
