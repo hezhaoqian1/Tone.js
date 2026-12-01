@@ -5,7 +5,9 @@ import { onContextClose, onContextInit } from "./ContextInitialization.js";
 import { Gain } from "./Gain.js";
 import { Param } from "./Param.js";
 import {
+	connect,
 	connectSeries,
+	disconnect,
 	ToneAudioNode,
 	ToneAudioNodeOptions,
 } from "./ToneAudioNode.js";
@@ -50,6 +52,12 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	 * Tone.getDestination().volume.rampTo(-Infinity, 10);
 	 */
 	volume: Param<"decibels"> = this.input.volume;
+
+	/**
+	 * The currently chained master effect nodes, tracked so re-chaining
+	 * or disposing disconnects prior chain edges cleanly.
+	 */
+	private _chainedNodes: Array<AudioNode | ToneAudioNode> = [];
 
 	constructor(options: Partial<DestinationOptions>);
 	constructor() {
@@ -97,6 +105,32 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	}
 
 	/**
+	 * Disconnect the pairwise edges of the current master effects chain
+	 * without disturbing unrelated taps on user effect nodes.
+	 */
+	private _disconnectChainedNodes(): void {
+		const nodes: Array<AudioNode | ToneAudioNode> = [
+			this.input,
+			...this._chainedNodes,
+			this.output,
+		];
+		for (let i = 0; i < nodes.length - 1; i++) {
+			const src = nodes[i];
+			const dst = nodes[i + 1];
+			try {
+				if (src instanceof ToneAudioNode) {
+					src.disconnect(dst);
+				} else {
+					disconnect(src, dst);
+				}
+			} catch {
+				// ignore if already disconnected or disposed
+			}
+		}
+		this._chainedNodes = [];
+	}
+
+	/**
 	 * Add a master effects chain.
 	 *
 	 * NOTE: This will disconnect any nodes that were previously chained in the master effects chain.
@@ -109,10 +143,46 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	 * Tone.Destination.chain(lowpass, compressor);
 	 */
 	chain(...args: Array<AudioNode | ToneAudioNode>): this {
-		this.input.disconnect();
-		args.unshift(this.input);
-		args.push(this.output);
-		connectSeries(...args);
+		if (this.disposed) {
+			return this;
+		}
+		this._disconnectChainedNodes();
+		const nodes: Array<AudioNode | ToneAudioNode> = [
+			this.input,
+			...args,
+			this.output,
+		];
+		const connectedPairs: Array<
+			[AudioNode | ToneAudioNode, AudioNode | ToneAudioNode]
+		> = [];
+		try {
+			for (let i = 0; i < nodes.length - 1; i++) {
+				const src = nodes[i];
+				const dst = nodes[i + 1];
+				if (src instanceof ToneAudioNode) {
+					src.connect(dst);
+				} else {
+					connect(src, dst);
+				}
+				connectedPairs.push([src, dst]);
+			}
+			this._chainedNodes = args.slice();
+		} catch (err) {
+			for (let i = connectedPairs.length - 1; i >= 0; i--) {
+				const [src, dst] = connectedPairs[i];
+				try {
+					if (src instanceof ToneAudioNode) {
+						src.disconnect(dst);
+					} else {
+						disconnect(src, dst);
+					}
+				} catch {
+					// ignore rollback disconnect errors
+				}
+			}
+			this.input.connect(this.output);
+			throw err;
+		}
 		return this;
 	}
 
@@ -129,6 +199,7 @@ export class DestinationInstance extends ToneAudioNode<DestinationOptions> {
 	 * Clean up
 	 */
 	dispose(): this {
+		this._disconnectChainedNodes();
 		super.dispose();
 		this.volume.dispose();
 		return this;
