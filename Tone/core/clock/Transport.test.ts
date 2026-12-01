@@ -17,6 +17,7 @@ import { Signal } from "../../signal/Signal.js";
 import { SyncedSignal } from "../../signal/SyncedSignal.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { OfflineContext } from "../context/OfflineContext.js";
+import { TicksClass } from "../type/Ticks.js";
 import { Time } from "../type/Time.js";
 import { TransportTime, TransportTimeClass } from "../type/TransportTime.js";
 import { noOp } from "../util/Interface.js";
@@ -394,6 +395,42 @@ describe("Transport", () => {
 				16384
 			);
 			expect(checked).to.equal(true);
+		});
+
+		it("returns now for non-positive or non-finite subdivisions when started", async () => {
+			let checkedStart = false;
+			let checkedMid = false;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.start(0);
+				expect(transport.nextSubdivision()).to.equal(transport.now());
+				checkedStart = true;
+				return atTime(0.1, () => {
+					const now = transport.now();
+					expect(transport.nextSubdivision(0)).to.equal(now);
+					expect(transport.nextSubdivision("0")).to.equal(now);
+					expect(transport.nextSubdivision(-1)).to.equal(now);
+					expect(transport.nextSubdivision(NaN)).to.equal(now);
+					expect(transport.nextSubdivision(Infinity)).to.equal(now);
+					checkedMid = true;
+				});
+			}, 0.2);
+			expect(checkedStart).to.equal(true);
+			expect(checkedMid).to.equal(true);
+		});
+
+		it("aligns negative tick positions to the next subdivision without overshooting", async () => {
+			let nextTime = -1;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.ticks = -100;
+				transport.start(0);
+				nextTime = transport.nextSubdivision("4n");
+			}, 0.5);
+			// From tick -100 at 120 BPM (192 PPQ = 384 ticks/s), tick 0 is 100 / 384s ahead
+			expect(nextTime).to.be.closeTo(100 / 384, 1e-4);
 		});
 	});
 
@@ -823,6 +860,27 @@ describe("Transport", () => {
 				};
 			}, 1);
 		});
+
+		it("seeks ticks immediately while started at 0 BPM on a fractional tick and guards empty loop progress", async () => {
+			let emittedStartTime = NaN;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.loop = true;
+				expect(transport.progress).to.equal(0);
+				transport.loop = false;
+
+				transport.bpm.value = 120;
+				transport.start(0, "10.5i");
+				transport.bpm.value = 0;
+				transport.on("start", (time) => {
+					emittedStartTime = time;
+				});
+				transport.ticks = 384;
+				expect(transport.ticks).to.equal(384);
+				expect(emittedStartTime).to.equal(transport.now());
+			}, 0.05);
+			expect(Number.isFinite(emittedStartTime)).to.equal(true);
+		});
 	});
 
 	context("schedule", () => {
@@ -1031,6 +1089,120 @@ describe("Transport", () => {
 					expect(sample).to.be.closeTo(Math.min(time, 1), 0.02);
 				});
 			});
+		});
+
+		it("handles 0 BPM boundaries without NaN or Infinity callback times on integer and fractional ticks", async () => {
+			const intFired: number[] = [];
+			const intUnreachable: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.5);
+				transport.schedule((time) => intFired.push(time), "4n");
+				transport.schedule(
+					(time) => intUnreachable.push(time),
+					"192.5i"
+				);
+				transport.start(0);
+			}, 0.7);
+			expect(intFired).to.have.length(1);
+			expect(intFired[0]).to.be.closeTo(0.5, 1e-6);
+			expect(intUnreachable).to.have.length(0);
+
+			const fracFired: number[] = [];
+			const fracUnreachable: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.125);
+				transport.schedule((time) => fracFired.push(time), "86.4i");
+				transport.schedule(
+					(time) => fracUnreachable.push(time),
+					"86.8i"
+				);
+				transport.start(0, "38.4i");
+			}, 0.25);
+			expect(fracFired).to.have.length(1);
+			expect(fracFired[0]).to.be.closeTo(0.125, 1e-6);
+			expect(fracUnreachable).to.have.length(0);
+
+			// Positive 1-ULP overshoot on a fractional-second 0 BPM boundary must still fire
+			const ulpFired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.125);
+				transport.schedule((time) => ulpFired.push(time), 0.275);
+				transport.start(0, 0.15);
+			}, 0.25);
+			expect(ulpFired).to.have.length(1);
+			expect(ulpFired[0]).to.be.closeTo(0.125, 1e-6);
+
+			// scheduleRepeat decimal-second step landing on integer tick with positive 1-ULP overshoot at 0 BPM
+			const repeatFired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.5);
+				transport.scheduleRepeat(
+					(time) => repeatFired.push(time),
+					0.1,
+					0
+				);
+				transport.start(0);
+			}, 0.7);
+			expect(repeatFired).to.have.length(6);
+			expect(repeatFired[5]).to.be.closeTo(0.5, 1e-6);
+		});
+
+		it("fires reachable events before and at mid-tick 0 BPM boundaries on integer and fractional starts", async () => {
+			const repeatMidTick: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.301);
+				transport.scheduleRepeat(
+					(time) => repeatMidTick.push(time),
+					0.1,
+					0
+				);
+				transport.start(0);
+			}, 0.5);
+			expect(repeatMidTick).to.have.length(4);
+			expect(repeatMidTick[0]).to.be.closeTo(0, 1e-6);
+			expect(repeatMidTick[1]).to.be.closeTo(0.1, 1e-6);
+			expect(repeatMidTick[2]).to.be.closeTo(0.2, 1e-6);
+			expect(repeatMidTick[3]).to.be.closeTo(0.3, 1e-6);
+
+			const intMidTick: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.1);
+				transport.schedule((time) => intMidTick.push(time), 0.0995);
+				transport.schedule((time) => intMidTick.push(time), 0.1);
+				transport.schedule((time) => intMidTick.push(time), 0.101);
+				transport.start(0);
+			}, 0.3);
+			expect(intMidTick).to.have.length(2);
+			expect(intMidTick[0]).to.be.closeTo(0.0995, 1e-6);
+			expect(intMidTick[1]).to.be.closeTo(0.1, 1e-6);
+
+			const fracMidTick: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.1);
+				transport.schedule((time) => fracMidTick.push(time), "48.9i");
+				transport.schedule((time) => fracMidTick.push(time), "49i");
+				transport.schedule((time) => fracMidTick.push(time), "49.2i");
+				transport.schedule((time) => fracMidTick.push(time), "49.5i");
+				transport.start(0, "10.8i");
+			}, 0.3);
+			expect(fracMidTick).to.have.length(3);
+			expect(fracMidTick[0]).to.be.closeTo(38.1 / 384, 1e-6);
+			expect(fracMidTick[1]).to.be.closeTo(38.2 / 384, 1e-6);
+			expect(fracMidTick[2]).to.be.closeTo(0.1, 1e-6);
 		});
 	});
 
@@ -1430,6 +1602,51 @@ describe("Transport", () => {
 			}, 0.5);
 			expect(iterations).to.be.lessThan(2);
 		});
+
+		it("clears a scheduleOnce event before invoking its callback", async () => {
+			let calls = 0;
+			let clearedBeforeCallback = false;
+			let clearSpy: sinon.SinonSpy | undefined;
+			try {
+				await Offline((context) => {
+					const transport = new TransportInstance({ context });
+					clearSpy = sinon.spy(transport, "clear");
+					const id = transport.scheduleOnce(() => {
+						calls++;
+						clearedBeforeCallback = Boolean(
+							clearSpy?.calledWith(id)
+						);
+					}, 0);
+					transport.start(0).stop(0.05).start(0.1);
+				}, 0.2);
+			} finally {
+				clearSpy?.restore();
+			}
+			expect(calls).to.equal(1);
+			expect(clearedBeforeCallback).to.equal(true);
+		});
+
+		it("coerces cross-context TicksClass values to the target Transport context in scheduleOnce", async () => {
+			const otherCtx = new OfflineContext(1, 0.1, 44100);
+			otherCtx.transport.bpm.value = 60;
+			const otherQuarter = new TicksClass(otherCtx, "4n");
+			const firedTimes: number[] = [];
+			try {
+				await Offline((context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.scheduleOnce(
+						(time) => firedTimes.push(time),
+						otherQuarter
+					);
+					transport.start(0);
+				}, 1.2);
+			} finally {
+				otherCtx.dispose();
+			}
+			expect(firedTimes).to.have.length(1);
+			expect(firedTimes[0]).to.be.closeTo(1.0, 1e-3);
+		});
 	});
 
 	context("events", () => {
@@ -1654,6 +1871,33 @@ describe("Transport", () => {
 				transport.start(0).stop(0.7);
 			}, 0.7);
 			expect(invocations).to.equal(4);
+		});
+
+		it("avoids NaN or Infinity swing offset with zero swingSubdivision or 0 BPM", async () => {
+			const zeroSubdivTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 0.5;
+				transport.swingSubdivision = "0";
+				transport.schedule((time) => zeroSubdivTimes.push(time), "8n");
+				transport.start(0);
+			}, 0.4);
+			expect(zeroSubdivTimes).to.have.length(1);
+			expect(zeroSubdivTimes[0]).to.be.closeTo(0.25, 1e-4);
+
+			const zeroBpmTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.swing = 0.5;
+				transport.swingSubdivision = "8n";
+				transport.bpm.setValueAtTime(120, 0);
+				transport.bpm.setValueAtTime(0, 0.25);
+				transport.schedule((time) => zeroBpmTimes.push(time), "8n");
+				transport.start(0);
+			}, 0.4);
+			expect(zeroBpmTimes).to.have.length(1);
+			expect(zeroBpmTimes[0]).to.be.closeTo(0.25, 1e-4);
 		});
 	});
 

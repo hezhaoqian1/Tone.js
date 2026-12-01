@@ -256,6 +256,7 @@ export class TransportInstance
 	private _getSwingOffset(ticks: Ticks): Seconds {
 		if (
 			this._swingAmount > 0 &&
+			this._swingTicks > 0 &&
 			ticks % this._ppq !== 0 && // not on a downbeat
 			ticks % (this._swingTicks * 2) !== 0
 		) {
@@ -263,12 +264,11 @@ export class TransportInstance
 			const progress =
 				(ticks % (this._swingTicks * 2)) / (this._swingTicks * 2);
 			const amount = Math.sin(progress * Math.PI) * this._swingAmount;
-			return (
-				new TicksClass(
-					this.context,
-					(this._swingTicks * 2) / 3
-				).toSeconds() * amount
-			);
+			const swingSeconds = new TicksClass(
+				this.context,
+				(this._swingTicks * 2) / 3
+			).toSeconds();
+			return isFinite(swingSeconds) ? swingSeconds * amount : 0;
 		}
 		return 0;
 	}
@@ -320,7 +320,8 @@ export class TransportInstance
 				enterScheduledCallback(false);
 			}
 		} else {
-			const lowerBound = exactTicks - this._tickSnapTolerance(exactTicks);
+			const snapTol = this._tickSnapTolerance(exactTicks);
+			const lowerBound = exactTicks - snapTol;
 			const nextExactTicks = this._snapIntegerTick(exactTicks + 1);
 			const upperBound =
 				nextExactTicks === Math.floor(nextExactTicks)
@@ -347,10 +348,28 @@ export class TransportInstance
 						return;
 					}
 					const tickDelta = Math.max(0, event.floatTime - exactTicks);
-					const eventTime =
-						tickDelta === 0
-							? tickTime
-							: tickTime + tickDelta * tickDuration;
+					let deltaDuration: Seconds;
+					if (tickDelta === 0) {
+						deltaDuration = 0;
+					} else if (isFinite(tickDuration)) {
+						deltaDuration = tickDelta * tickDuration;
+					} else {
+						deltaDuration = this.bpm.getDurationOfTicks(
+							tickDelta,
+							tickTime
+						);
+						if (!isFinite(deltaDuration)) {
+							deltaDuration = this.bpm.getDurationOfTicks(
+								Math.max(0, tickDelta - snapTol),
+								tickTime
+							);
+							if (!isFinite(deltaDuration)) {
+								return;
+							}
+						}
+						deltaDuration = Math.max(0, deltaDuration);
+					}
+					const eventTime = tickTime + deltaDuration;
 					if (this._clock.getStateAtTime(eventTime) !== "started") {
 						return;
 					}
@@ -446,7 +465,7 @@ export class TransportInstance
 		time: TransportTime | TransportTimeClass
 	): number {
 		const ticks =
-			time instanceof TicksClass
+			time instanceof TicksClass && time.context === this.context
 				? time.toTicks()
 				: new TransportTimeClass(this.context, time).toTicks();
 		const event = new TransportEvent(this, {
@@ -462,11 +481,12 @@ export class TransportInstance
 	 * @param eventId The id of the event.
 	 */
 	clear(eventId: number): this {
-		if (this._scheduledEvents.hasOwnProperty(eventId)) {
-			const item = this._scheduledEvents[eventId.toString()];
+		const key = String(eventId);
+		if (Object.prototype.hasOwnProperty.call(this._scheduledEvents, key)) {
+			const item = this._scheduledEvents[key];
+			delete this._scheduledEvents[key];
 			item.timeline.remove(item.event);
 			item.event.dispose();
-			delete this._scheduledEvents[eventId.toString()];
 		}
 		return this;
 	}
@@ -732,11 +752,13 @@ export class TransportInstance
 	 */
 	get progress(): NormalRange {
 		if (this.loop) {
+			const loopDuration = this._loopEnd - this._loopStart;
+			if (loopDuration === 0) {
+				return 0;
+			}
 			const now = this.now();
 			const ticks = this._clock.getTicksAtTime(now);
-			return (
-				(ticks - this._loopStart) / (this._loopEnd - this._loopStart)
-			);
+			return (ticks - this._loopStart) / loopDuration;
 		} else {
 			return 0;
 		}
@@ -766,7 +788,7 @@ export class TransportInstance
 				Math.ceil(ticks) - ticks,
 				now
 			);
-			const time = now + remainingTick;
+			const time = isFinite(remainingTick) ? now + remainingTick : now;
 			this.emit("stop", time);
 			this._clock.setTicksAtTime(t, time);
 			// restart it with the new time
@@ -849,26 +871,30 @@ export class TransportInstance
 	 * Tone.getTransport().nextSubdivision("4n");
 	 */
 	nextSubdivision(subdivision?: Time): Seconds {
-		subdivision = this.toTicks(subdivision);
 		if (this.state !== "started") {
 			// if the transport's not started, return 0
 			return 0;
-		} else {
-			const now = this.now();
-			// the remainder of the current ticks and the subdivision
-			const transportPos = this.getTicksAtTime(now);
-			const tol = Math.min(
-				subdivision * 0.25,
-				Math.max(1e-11, Math.abs(transportPos) * 1e-12)
-			);
-			const nearestMultiple =
-				Math.round(transportPos / subdivision) * subdivision;
-			const remainingTicks =
-				Math.abs(transportPos - nearestMultiple) < tol
-					? nearestMultiple + subdivision - transportPos
-					: subdivision - (transportPos % subdivision);
-			return this._clock.nextTickTime(remainingTicks, now);
 		}
+		const subdivisionTicks = this.toTicks(subdivision);
+		const now = this.now();
+		if (!isFinite(subdivisionTicks) || subdivisionTicks <= 0) {
+			return now;
+		}
+		// the remainder of the current ticks and the subdivision
+		const transportPos = this.getTicksAtTime(now);
+		const tol = Math.min(
+			subdivisionTicks * 0.25,
+			Math.max(1e-11, Math.abs(transportPos) * 1e-12)
+		);
+		const nearestMultiple =
+			Math.round(transportPos / subdivisionTicks) * subdivisionTicks;
+		const rawRem = transportPos % subdivisionTicks;
+		const normalizedRem = rawRem < 0 ? rawRem + subdivisionTicks : rawRem;
+		const remainingTicks =
+			Math.abs(transportPos - nearestMultiple) < tol
+				? nearestMultiple + subdivisionTicks - transportPos
+				: subdivisionTicks - normalizedRem;
+		return this._clock.nextTickTime(remainingTicks, now);
 	}
 
 	/**

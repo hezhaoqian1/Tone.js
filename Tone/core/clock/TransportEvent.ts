@@ -58,7 +58,9 @@ export class TransportEvent {
 		this.callback = options.callback;
 		this._once = options.once;
 		this.time = Math.floor(options.time);
-		this._remainderTime = options.time - this.time;
+		this._remainderTime = isFinite(options.time)
+			? options.time - this.time
+			: 0;
 	}
 
 	static getDefaults(): TransportEventOptions {
@@ -86,10 +88,36 @@ export class TransportEvent {
 	 * @param  time  The AudioContext time in seconds of the event
 	 */
 	invoke(time: Seconds): void {
-		if (this.callback) {
-			const tickDuration = this.transport.bpm.getDurationOfTicks(1, time);
-			this.invokeAtTime(time + this._remainderTime * tickDuration);
+		if (!this.callback) {
+			return;
 		}
+		if (this._remainderTime === 0) {
+			this.invokeAtTime(time);
+			return;
+		}
+		const tickDuration = this.transport.bpm.getDurationOfTicks(1, time);
+		if (isFinite(tickDuration)) {
+			this.invokeAtTime(time + this._remainderTime * tickDuration);
+			return;
+		}
+		let remainderDuration = this.transport.bpm.getDurationOfTicks(
+			this._remainderTime,
+			time
+		);
+		if (!isFinite(remainderDuration)) {
+			const snapTol = Math.min(
+				0.25,
+				Math.max(1e-9, Math.abs(this.time) * 1e-12)
+			);
+			remainderDuration = this.transport.bpm.getDurationOfTicks(
+				Math.max(0, this._remainderTime - snapTol),
+				time
+			);
+			if (!isFinite(remainderDuration)) {
+				return;
+			}
+		}
+		this.invokeAtTime(time + Math.max(0, remainderDuration));
 	}
 
 	/**
@@ -97,12 +125,15 @@ export class TransportEvent {
 	 * @param  time  The AudioContext time in seconds of the event
 	 */
 	invokeAtTime(time: Seconds): void {
-		if (this.callback) {
-			this.callback(time);
-			if (this._once) {
-				this.transport.clear(this.id);
-			}
+		const callback = this.callback;
+		if (!callback) {
+			return;
 		}
+		if (this._once) {
+			this.transport.clear(this.id);
+			this.dispose();
+		}
+		callback(time);
 	}
 
 	/**

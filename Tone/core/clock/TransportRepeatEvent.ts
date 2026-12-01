@@ -102,11 +102,19 @@ export class TransportRepeatEvent extends TransportEvent {
 			return;
 		}
 		const idx = this._scheduled.indexOf(entry);
-		if (idx !== -1) {
-			this._scheduled.splice(idx, 1);
+		if (idx === -1) {
+			return;
 		}
+		this._scheduled.splice(idx, 1);
 		this._fillScheduled();
 		this.callback?.(time);
+	}
+
+	/**
+	 * Whether the repeat interval is finite and strictly greater than tick epsilon.
+	 */
+	private _hasValidInterval(): boolean {
+		return isFinite(this._interval) && GT(this._interval, 0);
 	}
 
 	/**
@@ -128,7 +136,7 @@ export class TransportRepeatEvent extends TransportEvent {
 	 * Queue upcoming integer-tick groups until two distinct integer ticks are scheduled ahead.
 	 */
 	private _fillScheduled(): void {
-		if (this._interval <= 0) {
+		if (!this._hasValidInterval() || !isFinite(this.floatTime)) {
 			return;
 		}
 		const endTick = this.floatTime + this.duration;
@@ -143,7 +151,7 @@ export class TransportRepeatEvent extends TransportEvent {
 			) {
 				const scheduledTick = this._nextTick;
 				this._stepIndex++;
-				this._nextTick =
+				const nextTick =
 					this.floatTime + this._stepIndex * this._interval;
 				const entry = { id: -1, intTick: groupTick };
 				entry.id = this.transport.scheduleOnce(
@@ -151,6 +159,11 @@ export class TransportRepeatEvent extends TransportEvent {
 					new TicksClass(this.context, scheduledTick)
 				);
 				this._scheduled.push(entry);
+				if (!(nextTick > scheduledTick)) {
+					this._nextTick = Infinity;
+					return;
+				}
+				this._nextTick = nextTick;
 			}
 		}
 	}
@@ -179,6 +192,11 @@ export class TransportRepeatEvent extends TransportEvent {
 	 */
 	private _restart(time?: Time): void {
 		this._clearScheduled();
+		if (!this.callback || !this._hasValidInterval()) {
+			this._stepIndex = 0;
+			this._nextTick = this.floatTime;
+			return;
+		}
 		const rawTicks = this.transport.getTicksAtTime(time);
 		const snapTol = Math.max(1e-9, Math.abs(rawTicks) * 1e-12);
 		const roundedTicks = Math.round(rawTicks);
@@ -186,7 +204,7 @@ export class TransportRepeatEvent extends TransportEvent {
 			Math.abs(rawTicks - roundedTicks) < snapTol
 				? roundedTicks
 				: rawTicks;
-		if (GT(ticks, this.floatTime) && this._interval > 0) {
+		if (GT(ticks, this.floatTime)) {
 			// the event is not being scheduled from the beginning and should be offset
 			const steps = (ticks - this.floatTime) / this._interval;
 			const nearestStep = Math.round(steps);
