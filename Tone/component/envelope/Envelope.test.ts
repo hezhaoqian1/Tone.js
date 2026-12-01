@@ -1108,5 +1108,23 @@ describe("Envelope", () => {
 			);
 			expect(releaseBuffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
 		});
+
+		it("preserves exponential decay after custom array attackCurve when segment step overshoots attack endTime", async () => {
+			const buffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.23,
+					attackCurve: [0, 0.2, 0.4, 0.8, 1],
+					decay: 0.1,
+					decayCurve: "exponential",
+					sustain: 0.2,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0);
+			}, 0.45);
+			expect(buffer.getValueAtTime(0.23)).to.be.closeTo(1, 0.02);
+			expect(buffer.getValueAtTime(0.27)).to.be.below(0.5);
+			expect(buffer.getValueAtTime(0.35)).to.be.closeTo(0.2, 0.02);
+			expect(buffer.getValueAtTime(0.42)).to.be.closeTo(0.2, 0.02);
+		});
 	});
 });

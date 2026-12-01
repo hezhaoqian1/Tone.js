@@ -683,18 +683,44 @@ export class Param<TypeName extends UnitName = "number">
 			values.length > 0,
 			"setValueCurveAtTime requires at least one value"
 		);
-		duration = this.toSeconds(duration);
-		startTime = this.toSeconds(startTime);
-		const startingValue = this._fromType(values[0]) * scaling;
-		this.setValueAtTime(this._toType(startingValue), startTime);
-		if (values.length > 1) {
-			const segTime = duration / (values.length - 1);
-			for (let i = 1; i < values.length; i++) {
-				const numericValue = this._fromType(values[i]) * scaling;
-				this.linearRampToValueAtTime(
-					this._toType(numericValue),
-					startTime + i * segTime
-				);
+		const computedDuration = this.toSeconds(duration);
+		const computedStartTime = this.toSeconds(startTime);
+		const endTime = computedStartTime + computedDuration;
+		assert(
+			isFinite(computedStartTime) &&
+				computedStartTime >= 0 &&
+				isFinite(computedDuration) &&
+				computedDuration >= 0 &&
+				isFinite(endTime) &&
+				isFinite(scaling),
+			`Invalid argument(s) to setValueCurveAtTime: ${JSON.stringify(startTime)}, ${JSON.stringify(duration)}, ${JSON.stringify(scaling)}`
+		);
+		const typedValues: UnitMap[TypeName][] = new Array(values.length);
+		for (let i = 0; i < values.length; i++) {
+			const numericValue = this._fromType(values[i]) * scaling;
+			assert(
+				isFinite(numericValue),
+				`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
+			);
+			this._assertRange(numericValue);
+			const typedValue = this._toType(numericValue);
+			const roundTripped = this._fromType(typedValue);
+			assert(
+				isFinite(roundTripped),
+				`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
+			);
+			this._assertRange(roundTripped);
+			typedValues[i] = typedValue;
+		}
+		this.setValueAtTime(typedValues[0], computedStartTime);
+		if (typedValues.length > 1) {
+			const segTime = computedDuration / (typedValues.length - 1);
+			for (let i = 1; i < typedValues.length; i++) {
+				const time =
+					i === typedValues.length - 1
+						? endTime
+						: computedStartTime + i * segTime;
+				this.linearRampToValueAtTime(typedValues[i], time);
 			}
 		}
 		return this;

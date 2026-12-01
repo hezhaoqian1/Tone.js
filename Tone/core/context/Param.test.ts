@@ -1053,6 +1053,64 @@ describe("Param", () => {
 			testable.dispose();
 			gain.dispose();
 		});
+
+		it("pins final setValueCurveAtTime timestamp to exact endTime and validates inputs atomically", async () => {
+			// 1. Exact endTime pinning prevents IEEE-754 overshoot (3 * (0.23 / 3) > 0.23)
+			// from obliterating a subsequent setTargetAtTime scheduled at startTime + duration
+			const targetAfterCurve = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				const param = new Param({
+					context,
+					param: source.offset,
+					value: 0,
+				});
+				param.setValueCurveAtTime([0, 0.3, 0.7, 1], 0, 0.23);
+				param.setTargetAtTime(0.2, 0.23, 0.03);
+			}, 0.45);
+			expect(targetAfterCurve.getValueAtTime(0.23)).to.be.closeTo(
+				1,
+				0.02
+			);
+			expect(targetAfterCurve.getValueAtTime(0.4)).to.be.closeTo(
+				0.2,
+				0.02
+			);
+
+			// 2. Atomic pre-validation rejects bad startTime, duration, scaling, or later curve elements
+			// without mutating scheduled events or native AudioParam output
+			const atomicBuffer = await Offline((context) => {
+				const source = context.createConstantSource();
+				source.connect(context.rawContext.destination);
+				source.start(0);
+				const param = new Param<"normalRange">({
+					context,
+					param: source.offset,
+					units: "normalRange",
+					value: 0.25,
+				});
+				param.setValueAtTime(0.25, 0);
+
+				expect(() =>
+					param.setValueCurveAtTime([0.1, 0.5, NaN], 0.05, 0.1)
+				).to.throw(Error);
+				expect(() =>
+					param.setValueCurveAtTime([0.1, 0.5, 2], 0.05, 0.1)
+				).to.throw(RangeError);
+				expect(() =>
+					param.setValueCurveAtTime([0.1, 0.5], -0.05, 0.1)
+				).to.throw(Error);
+				expect(() =>
+					param.setValueCurveAtTime([0.1, 0.5], 0.05, -0.1)
+				).to.throw(Error);
+				expect(() =>
+					param.setValueCurveAtTime([0.1, 0.5], 0.05, 0.1, NaN)
+				).to.throw(Error);
+			}, 0.2);
+			expect(atomicBuffer.getValueAtTime(0.05)).to.be.closeTo(0.25, 1e-6);
+			expect(atomicBuffer.getValueAtTime(0.15)).to.be.closeTo(0.25, 1e-6);
+		});
 	});
 
 	context("apply", () => {
