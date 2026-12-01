@@ -414,26 +414,77 @@ export class PolySynth<
 		time?: Time,
 		velocity?: NormalRange
 	): this {
-		const computedTime = this.toSeconds(time);
-		this.triggerAttack(notes, computedTime, velocity);
 		if (isArray(duration)) {
 			assert(
 				isArray(notes),
 				"If the duration is an array, the notes must also be an array"
 			);
-			notes = notes as Frequency[];
-			for (let i = 0; i < notes.length; i++) {
+			assert(duration.length > 0, "The duration array must not be empty");
+		}
+		if (this._synced) {
+			const attackTicks = this._computeSyncedAttackTime(time);
+			if (isArray(duration)) {
+				const noteList = notes as Frequency[];
+				const releaseTimes: Time[] = [];
+				for (let i = 0; i < noteList.length; i++) {
+					const d = duration[Math.min(i, duration.length - 1)];
+					const releaseTicks = this._computeSyncedReleaseTime(
+						attackTicks,
+						d
+					);
+					assert(
+						releaseTicks > attackTicks,
+						"The duration must be greater than 0"
+					);
+					releaseTimes.push(this._ticksToTime(releaseTicks));
+				}
+				this.triggerAttack(
+					noteList,
+					this._ticksToTime(attackTicks),
+					velocity
+				);
+				for (let i = 0; i < noteList.length; i++) {
+					this.triggerRelease(noteList[i], releaseTimes[i]);
+				}
+			} else {
+				const releaseTicks = this._computeSyncedReleaseTime(
+					attackTicks,
+					duration
+				);
+				assert(
+					releaseTicks > attackTicks,
+					"The duration must be greater than 0"
+				);
+				this.triggerAttack(
+					notes,
+					this._ticksToTime(attackTicks),
+					velocity
+				);
+				this.triggerRelease(notes, this._ticksToTime(releaseTicks));
+			}
+			return this;
+		}
+		const computedTime = this.toSeconds(time);
+		if (isArray(duration)) {
+			const noteList = notes as Frequency[];
+			const releaseTimes: Seconds[] = [];
+			for (let i = 0; i < noteList.length; i++) {
 				const d = duration[Math.min(i, duration.length - 1)];
 				const durationSeconds = this.toSeconds(d);
 				assert(
 					durationSeconds > 0,
 					"The duration must be greater than 0"
 				);
-				this.triggerRelease(notes[i], computedTime + durationSeconds);
+				releaseTimes.push(computedTime + durationSeconds);
+			}
+			this.triggerAttack(noteList, computedTime, velocity);
+			for (let i = 0; i < noteList.length; i++) {
+				this.triggerRelease(noteList[i], releaseTimes[i]);
 			}
 		} else {
 			const durationSeconds = this.toSeconds(duration);
 			assert(durationSeconds > 0, "The duration must be greater than 0");
+			this.triggerAttack(notes, computedTime, velocity);
 			this.triggerRelease(notes, computedTime + durationSeconds);
 		}
 		return this;

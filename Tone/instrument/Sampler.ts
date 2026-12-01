@@ -370,9 +370,18 @@ export class Sampler extends Instrument<SamplerOptions> {
 		if (this._syncState()) {
 			this._syncMethod("triggerAttack", 1);
 			this._syncMethod("triggerRelease", 1);
+
+			this.context.transport.on("stop", this._syncedRelease);
+			this.context.transport.on("pause", this._syncedRelease);
+			this.context.transport.on("loopEnd", this._syncedRelease);
 		}
 		return this;
 	}
+
+	/**
+	 * The release which is scheduled to the timeline.
+	 */
+	protected _syncedRelease = (time: number) => this.releaseAll(time);
 
 	/**
 	 * Invoke the attack phase, then after the duration, invoke the release.
@@ -387,19 +396,60 @@ export class Sampler extends Instrument<SamplerOptions> {
 		time?: Time,
 		velocity: NormalRange = 1
 	): this {
-		const computedTime = this.toSeconds(time);
-		this.triggerAttack(notes, computedTime, velocity);
 		if (isArray(duration)) {
 			assert(
 				isArray(notes),
 				"notes must be an array when duration is array"
 			);
-			(notes as Frequency[]).forEach((note, index) => {
+			assert(duration.length > 0, "duration array must not be empty");
+		}
+		if (this._synced) {
+			const attackTicks = this._computeSyncedAttackTime(time);
+			if (isArray(duration)) {
+				const noteList = notes as Frequency[];
+				const releaseTimes = noteList.map((_, index) => {
+					const d = duration[Math.min(index, duration.length - 1)];
+					return this._ticksToTime(
+						this._computeSyncedReleaseTime(attackTicks, d)
+					);
+				});
+				this.triggerAttack(
+					noteList,
+					this._ticksToTime(attackTicks),
+					velocity
+				);
+				noteList.forEach((note, index) => {
+					this.triggerRelease(note, releaseTimes[index]);
+				});
+			} else {
+				const releaseTicks = this._computeSyncedReleaseTime(
+					attackTicks,
+					duration
+				);
+				this.triggerAttack(
+					notes,
+					this._ticksToTime(attackTicks),
+					velocity
+				);
+				this.triggerRelease(notes, this._ticksToTime(releaseTicks));
+			}
+			return this;
+		}
+		const computedTime = this.toSeconds(time);
+		if (isArray(duration)) {
+			const noteList = notes as Frequency[];
+			const releaseTimes = noteList.map((_, index) => {
 				const d = duration[Math.min(index, duration.length - 1)];
-				this.triggerRelease(note, computedTime + this.toSeconds(d));
+				return computedTime + this.toSeconds(d);
+			});
+			this.triggerAttack(noteList, computedTime, velocity);
+			noteList.forEach((note, index) => {
+				this.triggerRelease(note, releaseTimes[index]);
 			});
 		} else {
-			this.triggerRelease(notes, computedTime + this.toSeconds(duration));
+			const releaseTime = computedTime + this.toSeconds(duration);
+			this.triggerAttack(notes, computedTime, velocity);
+			this.triggerRelease(notes, releaseTime);
 		}
 		return this;
 	}

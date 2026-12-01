@@ -4,7 +4,7 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
 import { MonophonicTest } from "../../test/helper/MonophonicTests.js";
-import { Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline } from "../../test/helper/Offline.js";
 import { Frequency } from "../core/type/Frequency.js";
 import { Synth } from "./Synth.js";
 
@@ -174,6 +174,69 @@ describe("Synth", () => {
 			expect(buffer.getRmsAtTime(0.6)).to.be.closeTo(0.6, 0.05);
 			expect(buffer.getRmsAtTime(1.4)).to.be.closeTo(0.6, 0.05);
 			expect(buffer.getRmsAtTime(1.6)).to.be.closeTo(0, 0.05);
+		});
+
+		it("returns this from synced triggerAttack/triggerRelease and schedules triggerAttackRelease on Transport ticks", async () => {
+			// 1. Chaining synced triggerAttack -> triggerRelease
+			const chainBuf = await Offline(({ transport }) => {
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				const afterAttack = synth.triggerAttack("C4", 0);
+				expect(afterAttack === synth).to.be.true;
+				const afterRelease = afterAttack.triggerRelease("8n");
+				expect(afterRelease === synth).to.be.true;
+				transport.start(0);
+			}, 0.5);
+			expect(chainBuf.getRmsAtTime(0.1)).to.be.greaterThan(0.05);
+			expect(chainBuf.getRmsAtTime(0.35)).to.equal(0);
+
+			// 2. Omitted time at currentTime > 0 resolves to Transport tick 0, not AudioContext currentTime
+			const omittedBuf = await Offline(({ transport }) => {
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				return atTime(0.2, () => {
+					synth.triggerAttackRelease("C4", "8n");
+					transport.start(0.25);
+				});
+			}, 0.65);
+			expect(omittedBuf.getTimeOfFirstSound()).to.be.closeTo(0.25, 0.02);
+			expect(omittedBuf.getRmsAtTime(0.55)).to.equal(0);
+
+			// 3. Quantized "@4n" with delayed Transport start aligns to Transport grid (0.2 + 0.5 = 0.7s, not 0.9s)
+			const quantBuf = await Offline(({ transport }) => {
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				transport.start(0.2);
+				return atTime(0.3, () => {
+					synth.triggerAttackRelease("C4", "16n", "@4n");
+				});
+			}, 1.0);
+			expect(quantBuf.getTimeOfFirstSound()).to.be.closeTo(0.7, 0.02);
+
+			// 4. Scheduling musical triggerAttackRelease at 0 BPM then raising BPM to 120
+			const zeroBpmBuf = await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				synth.triggerAttackRelease("C4", "4n", "4n");
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 1.2);
+			expect(zeroBpmBuf.getRmsAtTime(0.25)).to.equal(0);
+			expect(zeroBpmBuf.getRmsAtTime(0.7)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(1.1)).to.equal(0);
 		});
 	});
 

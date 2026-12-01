@@ -513,4 +513,126 @@ describe("Sampler", () => {
 			}
 		});
 	});
+
+	context("Transport sync", () => {
+		it("releases active notes on Transport stop, pause, and loopEnd when synced and unhooks on unsync", async () => {
+			const stopBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync();
+				sampler.triggerAttack("A4", 0);
+				transport.start(0).stop(0.15);
+			}, 0.35);
+			expect(stopBuf.getRmsAtTime(0.08)).to.be.greaterThan(0.05);
+			expect(stopBuf.getRmsAtTime(0.22)).to.equal(0);
+
+			const pauseBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync();
+				sampler.triggerAttack("A4", 0);
+				transport.start(0).pause(0.15);
+			}, 0.35);
+			expect(pauseBuf.getRmsAtTime(0.08)).to.be.greaterThan(0.05);
+			expect(pauseBuf.getRmsAtTime(0.22)).to.equal(0);
+
+			const loopBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync();
+				sampler.triggerAttack("A4", 0.02);
+				transport.loop = true;
+				transport.loopStart = 0.08;
+				transport.loopEnd = 0.2;
+				transport.start(0);
+			}, 0.4);
+			expect(loopBuf.getRmsAtTime(0.12)).to.be.greaterThan(0.05);
+			expect(loopBuf.getRmsAtTime(0.3)).to.equal(0);
+
+			const unsyncBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync()
+					.unsync();
+				sampler.triggerAttack("A4", 0);
+				transport.start(0).stop(0.15);
+			}, 0.35);
+			expect(unsyncBuf.getRmsAtTime(0.25)).to.be.greaterThan(0.05);
+		});
+
+		it("supports chaining, Transport-tick triggerAttackRelease, and atomic duration validation", async () => {
+			// 1. Chaining + 0 BPM scheduling
+			const zeroBpmBuf = await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync();
+				expect(sampler.triggerAttack("A4", 0).triggerRelease("A4", "8n") === sampler).to.be.true;
+				sampler.triggerAttackRelease(["A4", "C4"], ["8n", "4n"], "4n");
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 1.2);
+			expect(zeroBpmBuf.getRmsAtTime(0.1)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(0.35)).to.equal(0);
+			expect(zeroBpmBuf.getRmsAtTime(0.6)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(0.85)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(1.1)).to.equal(0);
+
+			// 2. Omitted time at currentTime > 0 resolves to Transport tick 0
+			const omittedBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler(
+					{ A4: A4_buffer },
+					{ release: 0 }
+				)
+					.toDestination()
+					.sync();
+				return atTime(0.2, () => {
+					sampler.triggerAttackRelease("A4", "8n");
+					transport.start(0.25);
+				});
+			}, 0.65);
+			expect(omittedBuf.getTimeOfFirstSound()).to.be.closeTo(0.25, 0.02);
+
+			// 3. Atomic pre-validation on invalid/empty duration arrays (unsynced and synced)
+			const invalidUnsyncedBuf = await Offline(() => {
+				const sampler = new Sampler({ A4: A4_buffer }).toDestination();
+				expect(() =>
+					sampler.triggerAttackRelease("A4", [0.1], 0)
+				).to.throw(Error);
+				expect(() =>
+					sampler.triggerAttackRelease(["A4", "C4"], [], 0)
+				).to.throw(Error);
+			}, 0.3);
+			expect(invalidUnsyncedBuf.isSilent()).to.be.true;
+
+			const invalidSyncedBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler({ A4: A4_buffer })
+					.toDestination()
+					.sync();
+				expect(() =>
+					sampler.triggerAttackRelease("A4", [0.1], 0)
+				).to.throw(Error);
+				expect(() =>
+					sampler.triggerAttackRelease(["A4", "C4"], [], 0)
+				).to.throw(Error);
+				transport.start(0);
+			}, 0.3);
+			expect(invalidSyncedBuf.isSilent()).to.be.true;
+		});
+	});
 });

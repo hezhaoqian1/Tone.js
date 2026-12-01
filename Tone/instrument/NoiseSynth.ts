@@ -154,6 +154,15 @@ export class NoiseSynth extends Instrument<NoiseSynthOptions> {
 		time?: Time,
 		velocity: NormalRange = 1
 	): this {
+		if (this._synced) {
+			const { attackTime, releaseTime } = this._computeSyncedTriggerTimes(
+				duration,
+				time
+			);
+			this.triggerAttack(attackTime, velocity);
+			this.triggerRelease(releaseTime);
+			return this;
+		}
 		time = this.toSeconds(time);
 		duration = this.toSeconds(duration);
 		this.triggerAttack(time, velocity);

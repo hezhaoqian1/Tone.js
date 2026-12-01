@@ -336,6 +336,80 @@ describe("PolySynth", () => {
 			expect(buffer.getRmsAtTime(1.4)).to.be.closeTo(0.6, 0.05);
 			expect(buffer.getRmsAtTime(1.6)).to.be.closeTo(0, 0.05);
 		});
+
+		it("supports chaining and Transport-tick triggerAttackRelease (omitted time, 0 BPM, duration arrays) when synced", async () => {
+			const zeroBpmBuf = await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const poly = new PolySynth(Synth, {
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				expect(
+					poly.triggerAttack("C4", 0).triggerRelease("C4", "8n") ===
+						poly
+				).to.be.true;
+				poly.triggerAttackRelease(["C4", "E4"], ["8n", "4n"], "4n");
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 1.2);
+			expect(zeroBpmBuf.getRmsAtTime(0.1)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(0.35)).to.equal(0);
+			expect(zeroBpmBuf.getRmsAtTime(0.6)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(0.85)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(1.1)).to.equal(0);
+
+			const omittedBuf = await Offline(({ transport }) => {
+				const poly = new PolySynth(Synth, {
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				return atTime(0.2, () => {
+					poly.triggerAttackRelease("C4", "8n");
+					transport.start(0.25);
+				});
+			}, 0.65);
+			expect(omittedBuf.getTimeOfFirstSound()).to.be.closeTo(0.25, 0.02);
+		});
+
+		it("validates invalid and empty durations atomically before triggering attack", async () => {
+			const unsyncedBuf = await Offline(() => {
+				const poly = new PolySynth(Synth).toDestination();
+				expect(() =>
+					poly.triggerAttackRelease("C4", [0.1], 0)
+				).to.throw(Error);
+				expect(() =>
+					poly.triggerAttackRelease(["C4", "E4"], [], 0)
+				).to.throw(Error);
+				expect(() =>
+					poly.triggerAttackRelease(["C4", "E4"], [0.2, 0], 0)
+				).to.throw(Error);
+				expect(() => poly.triggerAttackRelease("C4", 0, 0)).to.throw(
+					Error
+				);
+				expect(poly.activeVoices).to.equal(0);
+			}, 0.3);
+			expect(unsyncedBuf.isSilent()).to.be.true;
+
+			const syncedBuf = await Offline(({ transport }) => {
+				const poly = new PolySynth(Synth).toDestination().sync();
+				expect(() =>
+					poly.triggerAttackRelease("C4", [0.1], 0)
+				).to.throw(Error);
+				expect(() =>
+					poly.triggerAttackRelease(["C4", "E4"], [], 0)
+				).to.throw(Error);
+				expect(() =>
+					poly.triggerAttackRelease(["C4", "E4"], [0.2, 0], 0)
+				).to.throw(Error);
+				expect(() => poly.triggerAttackRelease("C4", 0, 0)).to.throw(
+					Error
+				);
+				transport.start(0);
+			}, 0.3);
+			expect(syncedBuf.isSilent()).to.be.true;
+		});
 	});
 
 	context("API", () => {

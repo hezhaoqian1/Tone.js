@@ -3,7 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
-import { Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline } from "../../test/helper/Offline.js";
 import { NoiseSynth } from "./NoiseSynth.js";
 
 describe("NoiseSynth", () => {
@@ -142,6 +142,51 @@ describe("NoiseSynth", () => {
 			}, 0.45);
 			expect(loopBuffer.getRmsAtTime(0.12)).to.be.above(0.05);
 			expect(loopBuffer.getRmsAtTime(0.35)).to.equal(0);
+		});
+
+		it("supports chaining and Transport-tick triggerAttackRelease when synced", async () => {
+			// 1. Chaining + 0 BPM scheduling
+			const zeroBpmBuf = await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const synth = new NoiseSynth({
+					envelope: {
+						attack: 0.005,
+						decay: 0.01,
+						sustain: 0.8,
+						release: 0.01,
+					},
+				})
+					.toDestination()
+					.sync();
+				expect(synth.triggerAttack(0).triggerRelease("8n") === synth).to
+					.be.true;
+				synth.triggerAttackRelease("4n", "4n");
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 1.2);
+			expect(zeroBpmBuf.getRmsAtTime(0.1)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(0.35)).to.equal(0);
+			expect(zeroBpmBuf.getRmsAtTime(0.7)).to.be.greaterThan(0.05);
+			expect(zeroBpmBuf.getRmsAtTime(1.1)).to.equal(0);
+
+			// 2. Omitted time at currentTime > 0 resolves to Transport tick 0
+			const omittedBuf = await Offline(({ transport }) => {
+				const synth = new NoiseSynth({
+					envelope: {
+						attack: 0.005,
+						decay: 0.01,
+						sustain: 0.8,
+						release: 0.01,
+					},
+				})
+					.toDestination()
+					.sync();
+				return atTime(0.2, () => {
+					synth.triggerAttackRelease("8n");
+					transport.start(0.25);
+				});
+			}, 0.65);
+			expect(omittedBuf.getTimeOfFirstSound()).to.be.closeTo(0.25, 0.02);
 		});
 	});
 });

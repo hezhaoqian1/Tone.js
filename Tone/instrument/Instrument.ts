@@ -5,7 +5,16 @@ import {
 	ToneAudioNode,
 	ToneAudioNodeOptions,
 } from "../core/context/ToneAudioNode.js";
-import { Decibels, Frequency, NormalRange, Time } from "../core/type/Units.js";
+import { TicksClass } from "../core/type/Ticks.js";
+import { TimeClass } from "../core/type/Time.js";
+import { TransportTimeClass } from "../core/type/TransportTime.js";
+import {
+	Decibels,
+	Frequency,
+	NormalRange,
+	Ticks,
+	Time,
+} from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { readOnly } from "../core/util/Interface.js";
 
@@ -48,7 +57,7 @@ export abstract class Instrument<
 	/**
 	 * If the instrument is currently synced
 	 */
-	private _synced = false;
+	protected _synced = false;
 
 	constructor(options?: Partial<InstrumentOptions>);
 	constructor() {
@@ -124,6 +133,7 @@ export abstract class Instrument<
 				originalMethod.apply(this, args);
 			}, time);
 			this._scheduledEvents.push(id);
+			return this;
 		};
 	}
 
@@ -146,6 +156,48 @@ export abstract class Instrument<
 	}
 
 	/**
+	 * Wrap a tick count in a TicksClass typed as Time for synced trigger methods.
+	 */
+	protected _ticksToTime(ticks: Ticks): Time {
+		return new TicksClass(this.context, ticks) as unknown as Time;
+	}
+
+	/**
+	 * Convert a synced attack time to Transport ticks.
+	 */
+	protected _computeSyncedAttackTime(time?: Time): Ticks {
+		return new TransportTimeClass(this.context, time).toTicks();
+	}
+
+	/**
+	 * Compute the synced release tick from an attack tick and a duration.
+	 */
+	protected _computeSyncedReleaseTime(
+		attackTicks: Ticks,
+		duration: Time
+	): Ticks {
+		return attackTicks + new TimeClass(this.context, duration).toTicks();
+	}
+
+	/**
+	 * Compute synced attack and release times in Transport ticks.
+	 */
+	protected _computeSyncedTriggerTimes(
+		duration: Time,
+		time?: Time
+	): { attackTime: Time; releaseTime: Time } {
+		const attackTicks = this._computeSyncedAttackTime(time);
+		const releaseTicks = this._computeSyncedReleaseTime(
+			attackTicks,
+			duration
+		);
+		return {
+			attackTime: this._ticksToTime(attackTicks),
+			releaseTime: this._ticksToTime(releaseTicks),
+		};
+	}
+
+	/**
 	 * Trigger the attack and then the release after the duration.
 	 * @param  note     The note to trigger.
 	 * @param  duration How long the note should be held for before
@@ -163,6 +215,15 @@ export abstract class Instrument<
 		time?: Time,
 		velocity?: NormalRange
 	): this {
+		if (this._synced) {
+			const { attackTime, releaseTime } = this._computeSyncedTriggerTimes(
+				duration,
+				time
+			);
+			this.triggerAttack(note, attackTime, velocity);
+			this.triggerRelease(releaseTime);
+			return this;
+		}
 		const computedTime = this.toSeconds(time);
 		const computedDuration = this.toSeconds(duration);
 		this.triggerAttack(note, computedTime, velocity);
