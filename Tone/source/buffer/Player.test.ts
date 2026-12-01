@@ -1,12 +1,17 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
 import { atTime, Offline, whenBetween } from "../../../test/helper/Offline.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
 import { ToneAudioBuffer } from "../../core/context/ToneAudioBuffer.js";
 import { getContext } from "../../core/Global.js";
 import { Player } from "./Player.js";
+import { Players } from "./Players.js";
+import { ToneBufferSource } from "./ToneBufferSource.js";
 
 describe("Player", () => {
 	const buffer = new ToneAudioBuffer();
@@ -1391,6 +1396,177 @@ describe("Player", () => {
 				player.stop(0.1);
 			}, 0.35);
 			expect(cancelledFutureBuffer.isSilent()).to.equal(true);
+		});
+	});
+
+	context("Failed start and dispose", () => {
+		it("disposes cleanly without leaking listeners or resources after a failed start() on a suspended context", async () => {
+			const rawContext = createAudioContext();
+			await rawContext.suspend();
+			const ctx = new Context(rawContext);
+			const createConstantSourceSpy = sinon.spy(
+				ctx,
+				"createConstantSource"
+			);
+			try {
+				expect(ctx.state).to.equal("suspended");
+				const ctxEvents = ctx as unknown as {
+					_events?: { statechange?: unknown[] };
+				};
+				const player = new Player({ context: ctx });
+				expect(ctxEvents._events?.statechange?.length).to.equal(1);
+
+				expect(() => player.start()).to.throw(
+					"buffer is either not set or not loaded"
+				);
+				expect(player.state).to.equal("stopped");
+
+				const internals = player as unknown as {
+					_activeSources: Set<unknown>;
+					_buffer: { disposed: boolean };
+					_constantSource: { disposed: boolean };
+					_progressOffset: { disposed: boolean };
+					_progressTracker: { disposed: boolean };
+				};
+				expect(internals._activeSources.size).to.equal(0);
+				expect(() => player.dispose()).to.not.throw();
+				expect(player.disposed).to.equal(true);
+				expect(internals._activeSources.size).to.equal(0);
+				expect(internals._constantSource.disposed).to.equal(true);
+				expect(internals._buffer.disposed).to.equal(true);
+				expect(internals._progressTracker.disposed).to.equal(true);
+				expect(internals._progressOffset.disposed).to.equal(true);
+				expect(ctxEvents._events?.statechange).to.equal(undefined);
+
+				const retryPlayer = new Player({ context: ctx });
+				expect(() => retryPlayer.start()).to.throw(
+					"buffer is either not set or not loaded"
+				);
+				expect(retryPlayer.state).to.equal("stopped");
+				retryPlayer.buffer = buffer;
+				expect(() => retryPlayer.start()).to.not.throw();
+				expect(retryPlayer.state).to.equal("started");
+				expect(() => retryPlayer.dispose()).to.not.throw();
+				expect(ctxEvents._events?.statechange).to.equal(undefined);
+
+				await ctx.resume();
+				expect(ctx.state).to.equal("running");
+				expect(createConstantSourceSpy.callCount).to.equal(0);
+			} finally {
+				createConstantSourceSpy.restore();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("disposes the temporary ToneBufferSource and allows clean disposal when ToneBufferSource.start() throws", () => {
+			const startStub = sinon
+				.stub(ToneBufferSource.prototype, "start")
+				.throws(new Error("source start failed"));
+			const sourceDisposeSpy = sinon.spy(
+				ToneBufferSource.prototype,
+				"dispose"
+			);
+			const player = new Player(buffer);
+			try {
+				expect(() => player.start()).to.throw("source start failed");
+				expect(player.state).to.equal("stopped");
+				const internals = player as unknown as {
+					_activeSources: Set<unknown>;
+					_buffer: { disposed: boolean };
+					_constantSource: { disposed: boolean };
+					_progressOffset: { disposed: boolean };
+					_progressTracker: { disposed: boolean };
+				};
+				expect(internals._activeSources.size).to.equal(0);
+				expect(sourceDisposeSpy.callCount).to.equal(1);
+				expect(() => player.dispose()).to.not.throw();
+				expect(player.disposed).to.equal(true);
+				expect(internals._constantSource.disposed).to.equal(true);
+				expect(internals._buffer.disposed).to.equal(true);
+				expect(internals._progressTracker.disposed).to.equal(true);
+				expect(internals._progressOffset.disposed).to.equal(true);
+			} finally {
+				startStub.restore();
+				sourceDisposeSpy.restore();
+				if (!player.disposed) {
+					player.dispose();
+				}
+			}
+		});
+
+		it("disposes all players and buffers in Players after a failed player.start()", () => {
+			const players = new Players({
+				a: new ToneAudioBuffer(),
+				b: buffer,
+			});
+			const playerA = players.player("a");
+			const playerB = players.player("b");
+			expect(() => playerA.start()).to.throw(
+				"buffer is either not set or not loaded"
+			);
+			expect(playerA.state).to.equal("stopped");
+			expect(() => players.dispose()).to.not.throw();
+			expect(players.disposed).to.equal(true);
+			expect(playerA.disposed).to.equal(true);
+			expect(playerB.disposed).to.equal(true);
+			expect(
+				(
+					players as unknown as {
+						_buffers: { disposed: boolean };
+					}
+				)._buffers.disposed
+			).to.equal(true);
+		});
+
+		it("invokes onstop and cleans up activeSources when started with duration === 0 or offset >= buffer.duration", async () => {
+			let zeroDurationStops = 0;
+			let zeroDurationActiveAfter = -1;
+			let zeroDurationStateAfter = "";
+			const zeroDurationOutput = await Offline(() => {
+				const player = new Player({
+					url: buffer,
+					onstop: () => {
+						zeroDurationStops++;
+					},
+				}).toDestination();
+				player.start(0, 0, 0);
+				return atTime(0.05, () => {
+					zeroDurationActiveAfter = (
+						player as unknown as { _activeSources: Set<unknown> }
+					)._activeSources.size;
+					zeroDurationStateAfter = player.state;
+					expect(() => player.dispose()).to.not.throw();
+				});
+			}, 0.1);
+			expect(zeroDurationOutput.isSilent()).to.equal(true);
+			expect(zeroDurationStops).to.equal(1);
+			expect(zeroDurationActiveAfter).to.equal(0);
+			expect(zeroDurationStateAfter).to.equal("stopped");
+
+			let pastEndStops = 0;
+			let pastEndActiveAfter = -1;
+			let pastEndStateAfter = "";
+			const pastEndOutput = await Offline(() => {
+				const player = new Player({
+					url: buffer,
+					onstop: () => {
+						pastEndStops++;
+					},
+				}).toDestination();
+				player.start(0, buffer.duration);
+				return atTime(0.05, () => {
+					pastEndActiveAfter = (
+						player as unknown as { _activeSources: Set<unknown> }
+					)._activeSources.size;
+					pastEndStateAfter = player.state;
+					expect(() => player.dispose()).to.not.throw();
+				});
+			}, 0.1);
+			expect(pastEndOutput.isSilent()).to.equal(true);
+			expect(pastEndStops).to.equal(1);
+			expect(pastEndActiveAfter).to.equal(0);
+			expect(pastEndStateAfter).to.equal("stopped");
 		});
 	});
 });

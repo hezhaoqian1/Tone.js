@@ -1,10 +1,11 @@
 import { TickParam } from "../../core/clock/TickParam.js";
 import { ToneAudioBuffer } from "../../core/context/ToneAudioBuffer.js";
 import { Positive, Seconds, Time } from "../../core/type/Units.js";
-import { assertRange } from "../../core/util/Debug.js";
+import { assert, assertRange } from "../../core/util/Debug.js";
 import { timeRange } from "../../core/util/Decorator.js";
 import { defaultArg, optionsFromArguments } from "../../core/util/Defaults.js";
 import { noOp } from "../../core/util/Interface.js";
+import { EQ } from "../../core/util/Math.js";
 import { StateTimelineEvent } from "../../core/util/StateTimeline.js";
 import { Timeline } from "../../core/util/Timeline.js";
 import { isUndef } from "../../core/util/TypeCheck.js";
@@ -315,89 +316,125 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	/**
+	 * Remove a pending "started" transition written by Source.start() if _start() throws.
+	 */
+	private _rollbackFailedStartState(startTime: Seconds): void {
+		if (!this._synced) {
+			const startEvent = this._state.get(startTime);
+			if (
+				startEvent &&
+				startEvent.state === "started" &&
+				EQ(startEvent.time, startTime)
+			) {
+				this._state.remove(startEvent);
+			}
+		}
+	}
+
+	/**
 	 * Internal start method
 	 */
 	protected _start(startTime?: Time, offset?: Time, duration?: Time): void {
-		// if it's a loop the default offset is the loopStart point
-		if (this._loop) {
-			offset = defaultArg(offset, this._loopStart);
-		} else {
-			// otherwise the default offset is 0
-			offset = defaultArg(offset, 0);
-		}
-
-		// compute the values in seconds
-		const computedOffset = this.toSeconds(offset);
-
-		// compute the duration which is either the passed in duration of the buffer.duration - offset
-		const origDuration = duration;
-		duration = defaultArg(
-			duration,
-			Math.max(this._buffer.duration - computedOffset, 0)
-		);
-		const bufferDuration = this.toSeconds(duration);
-
-		// scale it by the playback rate
-		const computedDuration = bufferDuration / this._playbackRate;
-
-		// get the start time
-		startTime = this.toSeconds(startTime);
-
-		// make the source
-		const source = new ToneBufferSource({
-			url: this._buffer,
-			context: this.context,
-			fadeIn: this.fadeIn,
-			fadeOut: this.fadeOut,
-			loop: this._loop,
-			loopEnd: this._loopEnd,
-			loopStart: this._loopStart,
-			onended: this._onSourceEnd.bind(this),
-			playbackRate: this._playbackRate,
-		}).connect(this.output);
-
-		// schedule the "stopped" state
-		if (!this._loop && !this._synced) {
-			const stopTime = startTime + computedDuration;
-			// cancel the previous stop
-			this._state.cancel(stopTime);
-			// if it's not looping, set the state change at the end of the sample
-			this._state.setStateAtTime("stopped", stopTime, {
-				implicitEnd: true,
-			});
-			const stopEvent = this._state.get(stopTime);
-			if (stopEvent) {
-				this._implicitEnds.set(stopEvent, {
-					endOffset: computedOffset + bufferDuration,
-					fadeOut: this.toSeconds(this.fadeOut),
-					source,
-					startOffset: computedOffset,
-					startTime,
-				});
-			}
-		}
-
-		// add it to the array of active sources
-		this._activeSources.add(source);
-
-		// used to track the progress of the player
-		this._progressOffset.cancel(startTime);
-		this._progressOffset.add({
-			time: startTime,
-			offset: computedOffset,
-		});
-		this._progressTracker.setValueAtTime(this._playbackRate, startTime);
-
-		// start it
-		if (this._loop && isUndef(origDuration)) {
-			source.start(startTime, computedOffset);
-		} else {
-			// subtract the fade out time
-			source.start(
-				startTime,
-				computedOffset,
-				computedDuration - this.toSeconds(this.fadeOut)
+		const computedStartTime = this.toSeconds(startTime);
+		let source: ToneBufferSource | undefined;
+		try {
+			assert(
+				this._buffer.loaded,
+				"buffer is either not set or not loaded"
 			);
+
+			// if it's a loop the default offset is the loopStart point
+			if (this._loop) {
+				offset = defaultArg(offset, this._loopStart);
+			} else {
+				// otherwise the default offset is 0
+				offset = defaultArg(offset, 0);
+			}
+
+			// compute the values in seconds
+			const computedOffset = this.toSeconds(offset);
+
+			// compute the duration which is either the passed in duration of the buffer.duration - offset
+			const origDuration = duration;
+			duration = defaultArg(
+				duration,
+				Math.max(this._buffer.duration - computedOffset, 0)
+			);
+			const bufferDuration = this.toSeconds(duration);
+
+			// scale it by the playback rate
+			const computedDuration = bufferDuration / this._playbackRate;
+			const stopTime = computedStartTime + computedDuration;
+			if (!this._loop && !this._synced) {
+				assertRange(stopTime, 0);
+			}
+
+			// make the source
+			source = new ToneBufferSource({
+				url: this._buffer,
+				context: this.context,
+				fadeIn: this.fadeIn,
+				fadeOut: this.fadeOut,
+				loop: this._loop,
+				loopEnd: this._loopEnd,
+				loopStart: this._loopStart,
+				onended: this._onSourceEnd.bind(this),
+				playbackRate: this._playbackRate,
+			}).connect(this.output);
+
+			// start it before mutating player state/activeSources so a failed start
+			// leaves no leaked source or stale state behind
+			if (this._loop && isUndef(origDuration)) {
+				source.start(computedStartTime, computedOffset);
+			} else {
+				// subtract the fade out time
+				source.start(
+					computedStartTime,
+					computedOffset,
+					computedDuration - this.toSeconds(this.fadeOut)
+				);
+			}
+
+			// schedule the "stopped" state
+			if (!this._loop && !this._synced) {
+				// cancel the previous stop
+				this._state.cancel(stopTime);
+				// if it's not looping, set the state change at the end of the sample
+				this._state.setStateAtTime("stopped", stopTime, {
+					implicitEnd: true,
+				});
+				const stopEvent = this._state.get(stopTime);
+				if (stopEvent) {
+					this._implicitEnds.set(stopEvent, {
+						endOffset: computedOffset + bufferDuration,
+						fadeOut: this.toSeconds(this.fadeOut),
+						source,
+						startOffset: computedOffset,
+						startTime: computedStartTime,
+					});
+				}
+			}
+
+			// add it to the array of active sources
+			this._activeSources.add(source);
+
+			// used to track the progress of the player
+			this._progressOffset.cancel(computedStartTime);
+			this._progressOffset.add({
+				time: computedStartTime,
+				offset: computedOffset,
+			});
+			this._progressTracker.setValueAtTime(
+				this._playbackRate,
+				computedStartTime
+			);
+		} catch (error) {
+			if (source) {
+				this._activeSources.delete(source);
+				source.dispose();
+			}
+			this._rollbackFailedStartState(computedStartTime);
+			throw error;
 		}
 	}
 
@@ -721,10 +758,10 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	dispose(): this {
-		super.dispose();
-		// disconnect all of the players
+		// dispose active sources before super.dispose() invokes unsync() -> _stop(0)
 		this._activeSources.forEach((source) => source.dispose());
 		this._activeSources.clear();
+		super.dispose();
 		this._buffer.dispose();
 		this._constantSource.dispose();
 		this._progressTracker.dispose();
