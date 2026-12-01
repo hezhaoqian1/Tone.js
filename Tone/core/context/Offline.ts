@@ -3,8 +3,48 @@ import "./Listener.js";
 
 import { getContext, setContext } from "../Global.js";
 import { Seconds } from "../type/Units.js";
+import type { BaseContext } from "./BaseContext.js";
 import { OfflineContext } from "./OfflineContext.js";
 import { ToneAudioBuffer } from "./ToneAudioBuffer.js";
+
+interface OfflineContextFrame {
+	context: OfflineContext;
+	previous: BaseContext;
+}
+
+const activeOfflineFrames: OfflineContextFrame[] = [];
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+	return (
+		value !== null &&
+		(typeof value === "object" || typeof value === "function") &&
+		typeof (value as PromiseLike<unknown>).then === "function"
+	);
+}
+
+function pushOfflineContext(context: OfflineContext): OfflineContextFrame {
+	const previous = getContext();
+	const frame: OfflineContextFrame = { context, previous };
+	activeOfflineFrames.push(frame);
+	setContext(context);
+	return frame;
+}
+
+function popOfflineContext(frame: OfflineContextFrame): void {
+	const idx = activeOfflineFrames.lastIndexOf(frame);
+	if (idx === -1) {
+		return;
+	}
+	activeOfflineFrames.splice(idx, 1);
+	for (let i = idx; i < activeOfflineFrames.length; i++) {
+		if (activeOfflineFrames[i].previous === frame.context) {
+			activeOfflineFrames[i].previous = frame.previous;
+		}
+	}
+	if (getContext() === frame.context) {
+		setContext(frame.previous);
+	}
+}
 
 /**
  * Generate a buffer by rendering all of the Tone.js code within the callback using the OfflineAudioContext.
@@ -45,23 +85,23 @@ export async function Offline(
 	channels = 2,
 	sampleRate: number = getContext().sampleRate
 ): Promise<ToneAudioBuffer> {
-	// set the OfflineAudioContext based on the current context
-	const originalContext = getContext();
-
 	const context = new OfflineContext(channels, duration, sampleRate);
-	setContext(context);
+	const frame = pushOfflineContext(context);
 
 	let bufferPromise: Promise<ToneAudioBuffer>;
 	try {
 		try {
 			// invoke the callback/scheduling
-			await callback(context);
+			const callbackResult = callback(context);
+			if (isPromiseLike(callbackResult)) {
+				await callbackResult;
+			}
 
 			// then render the audio
 			bufferPromise = context.render();
 		} finally {
-			// return the original AudioContext before awaiting rendering
-			setContext(originalContext);
+			// restore the previous AudioContext before awaiting rendering
+			popOfflineContext(frame);
 		}
 
 		// await the rendering
