@@ -413,5 +413,49 @@ describe("TimeClass", () => {
 				expect(transport.loopStart).to.equal(0);
 			});
 		});
+
+		it("avoids NaN for zero-quantity TimeObject entries and converts BarsBeatsSixteenths at 0 BPM", () => {
+			return Offline(({ transport }) => {
+				expect(
+					Time({ "0hz": 0 } as Record<string, number>).toSeconds()
+				).to.equal(0);
+				expect(
+					Time({
+						"0hz": 0,
+						"4n": 1,
+					} as Record<string, number>).toSeconds()
+				).to.equal(0.5);
+				expect(
+					Time({
+						"0hz": 0,
+						"4n": 1,
+					} as Record<string, number>).toTicks()
+				).to.equal(192);
+				expect(
+					Ticks({
+						"0hz": 0,
+						"4n": 1,
+					} as Record<string, number>).valueOf()
+				).to.equal(192);
+
+				transport.bpm.value = 0;
+				expect(Time({ "4n": 0 }).toSeconds()).to.equal(0);
+				expect(
+					Time({
+						"4n": 0,
+						"1s": 2,
+					} as Record<string, number>).toSeconds()
+				).to.equal(2);
+				expect(
+					Time({
+						"0hz": 0,
+						"4n": 1,
+					} as Record<string, number>).toTicks()
+				).to.equal(192);
+				expect(Time({ "4n": 0, "8n": 1 }).toTicks()).to.equal(96);
+				expect(Time("1m").toBarsBeatsSixteenths()).to.equal("1:0:0");
+				expect(Time("3:1:3").toBarsBeatsSixteenths()).to.equal("3:1:3");
+			});
+		});
 	});
 });

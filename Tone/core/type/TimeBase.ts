@@ -205,18 +205,9 @@ export abstract class TimeBaseClass<
 				}
 			}
 		} else if (isObject(this._val)) {
-			let total = 0;
-			for (const typeName in this._val) {
-				if (isDefined(this._val[typeName])) {
-					const quantity = this._val[typeName];
-					const time =
-						// @ts-ignore
-						new this.constructor(this.context, typeName).valueOf() *
-						quantity;
-					total += time;
-				}
-			}
-			return total as Type;
+			return this._evaluateObject(
+				this._val as Record<string, number | undefined>
+			);
 		}
 		if (isDefined(this._units)) {
 			const expr = this._expressions[this._units];
@@ -234,6 +225,23 @@ export abstract class TimeBaseClass<
 		} else {
 			return this._val as Type;
 		}
+	}
+
+	/**
+	 * Evaluate a TimeObject (e.g. `{ "4n": 2, "8n": 1 }`) into this class's units.
+	 */
+	protected _evaluateObject(obj: Record<string, number | undefined>): Type {
+		let total = 0;
+		for (const [typeName, quantity] of Object.entries(obj)) {
+			if (isDefined(quantity) && quantity !== 0) {
+				const Ctor = this.constructor as new (
+					context: BaseContext,
+					value?: TimeValue
+				) => TimeBaseClass<Type, Unit>;
+				total += new Ctor(this.context, typeName).valueOf() * quantity;
+			}
+		}
+		return total as Type;
 	}
 
 	//-------------------------------------

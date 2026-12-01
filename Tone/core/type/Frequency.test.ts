@@ -400,5 +400,123 @@ describe("FrequencyClass", () => {
 				44100
 			);
 		});
+
+		it("evaluates TimeObject expressions by summing cycle durations in seconds", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.timeSignature = 4;
+				expect(Frequency({ "4n": 2 }).toSeconds()).to.be.closeTo(
+					Time({ "4n": 2 }).toSeconds(),
+					1e-12
+				);
+				expect(Frequency({ "4n": 2 }).toFrequency()).to.be.closeTo(
+					1,
+					1e-12
+				);
+				expect(
+					Frequency({ "4n": 1, "8n": 1 }).toSeconds()
+				).to.be.closeTo(0.75, 1e-12);
+				expect(
+					Frequency({ "4n": 1, "8n": 1 }).toFrequency()
+				).to.be.closeTo(4 / 3, 1e-12);
+				expect(Frequency({ "4n": 1, "8n": 1 }).toTicks()).to.equal(288);
+				expect(
+					Frequency({ "4n": 1, 0: 1 }).toFrequency()
+				).to.be.closeTo(2, 1e-12);
+				expect(
+					Frequency({ "2n": 1, "8n": -1 }).toSeconds()
+				).to.be.closeTo(0.75, 1e-12);
+				expect(Midi({ "128n": 2 }).toMidi()).to.equal(
+					Midi("64n").toMidi()
+				);
+				expect(Midi({ "4n": 1, "8n": 1 }).toMidi()).to.equal(
+					Midi("4n.").toMidi()
+				);
+
+				transport.bpm.value = 0;
+				expect(Frequency({ "4n": 0 }).toFrequency()).to.equal(Infinity);
+				expect(
+					Frequency({
+						"4n": 0,
+						"1s": 2,
+					} as Record<string, number>).toFrequency()
+				).to.equal(0.5);
+				expect(Frequency({ "4n": 1 }).toFrequency()).to.equal(0);
+				expect(Frequency("0i").toFrequency()).to.equal(Infinity);
+			});
+		});
+
+		it("converts Frequency and Midi values to BarsBeatsSixteenths without inversion and at 0 BPM", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.timeSignature = 4;
+				expect(Frequency("1m").toBarsBeatsSixteenths()).to.equal(
+					"1:0:0"
+				);
+				expect(Frequency("2n").toBarsBeatsSixteenths()).to.equal(
+					"0:2:0"
+				);
+				expect(Frequency("4n").toBarsBeatsSixteenths()).to.equal(
+					"0:1:0"
+				);
+				expect(Frequency("16n").toBarsBeatsSixteenths()).to.equal(
+					"0:0:1"
+				);
+				expect(Frequency("3:1:3").toBarsBeatsSixteenths()).to.equal(
+					"3:1:3"
+				);
+				expect(
+					Frequency({ "4n": 1, "8n": 1 }).toBarsBeatsSixteenths()
+				).to.equal("0:1:2");
+				expect(Frequency(0.5).toBarsBeatsSixteenths()).to.equal(
+					"1:0:0"
+				);
+				expect(Midi(69).toBarsBeatsSixteenths()).to.equal(
+					Time(Midi(69).toSeconds()).toBarsBeatsSixteenths()
+				);
+				expect(Midi("1m").toBarsBeatsSixteenths()).to.equal(
+					Time(Midi("1m").toSeconds()).toBarsBeatsSixteenths()
+				);
+
+				transport.bpm.value = 0;
+				expect(Frequency("1m").toBarsBeatsSixteenths()).to.equal(
+					"1:0:0"
+				);
+				expect(Frequency("3:1:3").toBarsBeatsSixteenths()).to.equal(
+					"3:1:3"
+				);
+				expect(
+					Frequency({ "4n": 2, "8n": 1 }).toBarsBeatsSixteenths()
+				).to.equal("0:2:2");
+				expect(Midi("1m").toBarsBeatsSixteenths()).to.equal("1:0:0");
+			});
+		});
+
+		it("converts Frequency and Midi values to ticks accurately at 0 BPM without NaN", () => {
+			return Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				expect(Frequency("4n").toTicks()).to.equal(transport.PPQ);
+				expect(Frequency("1m").toTicks()).to.equal(transport.PPQ * 4);
+				expect(Frequency("4n.").toTicks()).to.equal(
+					transport.PPQ * 1.5
+				);
+				expect(Frequency("192i").toTicks()).to.equal(192);
+				expect(Frequency("1:1:2").toTicks()).to.equal(1056);
+				expect(Frequency({ "4n": 1, "8n": 1 }).toTicks()).to.equal(288);
+				expect(Frequency({ "4n": 0, "8n": 1 }).toTicks()).to.equal(96);
+				expect(Frequency({ "4n": 1, 0: 1 }).toTicks()).to.equal(192);
+				expect(Frequency(Time("4n")).toTicks()).to.equal(192);
+				expect(Frequency(Ticks(96)).toTicks()).to.equal(96);
+				expect(Frequency(0).toTicks()).to.equal(Infinity);
+				expect(Frequency("0hz").toTicks()).to.equal(Infinity);
+				expect(Frequency(440).toTicks()).to.equal(0);
+				expect(Frequency("A4").toTicks()).to.equal(0);
+				expect(Frequency("1s").toTicks()).to.equal(0);
+				expect(Number.isNaN(Frequency(NaN).toTicks())).to.be.true;
+				expect(Midi("4n").toTicks()).to.equal(192);
+				expect(Midi(60).toTicks()).to.equal(0);
+				expect(Ticks(Frequency("4n")).valueOf()).to.equal(192);
+			});
+		});
 	});
 });

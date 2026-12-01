@@ -1,6 +1,6 @@
 import { getContext } from "../Global.js";
 import { Seconds, Ticks } from "../type/Units.js";
-import { isString, isUndef } from "../util/TypeCheck.js";
+import { isDefined, isObject, isString, isUndef } from "../util/TypeCheck.js";
 import { TimeClass } from "./Time.js";
 import { TimeBaseUnit, TimeExpression, TimeValue } from "./TimeBase.js";
 
@@ -31,8 +31,30 @@ export class TransportTimeClass<
 		if (transport.state !== "started") {
 			return 0;
 		}
-		const quantTo = new TimeClass(this.context, capture).valueOf();
-		const nextSubdivisionAudioTime = transport.nextSubdivision(quantTo);
+		const nextSubdivisionAudioTime = transport.nextSubdivision(capture);
+		if (!isFinite(nextSubdivisionAudioTime)) {
+			const subdivision = new TransportTimeClass(
+				this.context,
+				capture
+			).toTicks();
+			const transportPos = transport.getTicksAtTime(transport.now());
+			if (!isFinite(subdivision) || subdivision <= 0) {
+				return this._snapTicks(transportPos);
+			}
+			const tol = Math.min(
+				subdivision * 0.25,
+				Math.max(1e-11, Math.abs(transportPos) * 1e-12)
+			);
+			const nearestMultiple =
+				Math.round(transportPos / subdivision) * subdivision;
+			const rawRem = transportPos % subdivision;
+			const normalizedRem = rawRem < 0 ? rawRem + subdivision : rawRem;
+			const targetTicks =
+				Math.abs(transportPos - nearestMultiple) < tol
+					? nearestMultiple + subdivision
+					: transportPos + (subdivision - normalizedRem);
+			return this._snapTicks(targetTicks);
+		}
 		const ticks = transport.getTicksAtTime(nextSubdivisionAudioTime);
 		const rounded = Math.round(ticks);
 		return Math.abs(ticks - rounded) <
@@ -75,6 +97,21 @@ export class TransportTimeClass<
 			// in the middle of being processed by the clock.
 			return this._currentCeilingTicks();
 		}
+		if (isObject(this._val)) {
+			let total = 0;
+			for (const [typeName, quantity] of Object.entries(
+				this._val as Record<string, number | undefined>
+			)) {
+				if (isDefined(quantity) && quantity !== 0) {
+					total +=
+						new (this.constructor as typeof TransportTimeClass)(
+							this.context,
+							typeName
+						).toTicks() * quantity;
+				}
+			}
+			return this._snapTicks(total);
+		}
 		if (isString(this._val)) {
 			const trimmed = this._val.trim();
 			const unit: string | undefined = this._units;
@@ -84,7 +121,7 @@ export class TransportTimeClass<
 					const currentTicks = this._currentCeilingTicks();
 					return (
 						currentTicks +
-						new TransportTimeClass(
+						new (this.constructor as typeof TransportTimeClass)(
 							this.context,
 							nowMatch[1]
 						).toTicks()
@@ -113,9 +150,8 @@ export class TransportTimeClass<
 				if (transport.state !== "started") {
 					return 0 as Type;
 				}
-				const quantTo = new TimeClass(this.context, capture).valueOf();
 				const nextSubdivisionAudioTime =
-					transport.nextSubdivision(quantTo);
+					transport.nextSubdivision(capture);
 				return this._secondsToUnits(
 					transport.getSecondsAtTime(nextSubdivisionAudioTime)
 				);

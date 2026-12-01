@@ -4,7 +4,7 @@ import { BasicTests } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { OfflineContext } from "../context/OfflineContext.js";
 import { getContext } from "../Global.js";
-import { Frequency } from "./Frequency.js";
+import { Frequency, FrequencyClass } from "./Frequency.js";
 import { Ticks, TicksClass } from "./Ticks.js";
 import { Time, TimeClass } from "./Time.js";
 import { TransportTime, TransportTimeClass } from "./TransportTime.js";
@@ -599,6 +599,101 @@ describe("TransportTimeClass", () => {
 				ctx1.dispose();
 				ctx2.dispose();
 			}
+		});
+
+		it("computes accurate ticks for TimeObject expressions across BPM changes, 0 BPM, and wrapped types", async () => {
+			let plusObjTicks = -1;
+			let quantObjTicks = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					transport.start(0);
+					return atTime(2.0, () => {
+						transport.bpm.value = 120;
+						plusObjTicks = new TransportTimeClass(context, {
+							"+4n": 1,
+							"8n": 1,
+						} as Record<string, number>).toTicks();
+						quantObjTicks = new TransportTimeClass(context, {
+							"@4n": 1,
+							"8n": 1,
+						} as Record<string, number>).toTicks();
+					});
+				},
+				2.2,
+				1,
+				16384
+			);
+			expect(plusObjTicks).to.equal(672);
+			expect(quantObjTicks).to.equal(672);
+
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.PPQ = 100;
+				expect(
+					new TransportTimeClass(context, { "4t": 3 }).toTicks()
+				).to.equal(200);
+
+				transport.PPQ = 192;
+				transport.bpm.value = 0;
+				expect(
+					new TransportTimeClass(context, {
+						"4n": 0,
+						"8n": 1,
+					}).toTicks()
+				).to.equal(96);
+				expect(
+					new TransportTimeClass(context, {
+						"0hz": 0,
+						"4n": 1,
+					} as Record<string, number>).toTicks()
+				).to.equal(192);
+				expect(
+					new TransportTimeClass(
+						context,
+						new FrequencyClass(context, "4n")
+					).toTicks()
+				).to.equal(192);
+				expect(
+					new TransportTimeClass(
+						context,
+						new FrequencyClass(context, { "4n": 2 })
+					).toTicks()
+				).to.equal(384);
+
+				transport.start(0);
+				expect(
+					new TransportTimeClass(context, "@4n").toTicks()
+				).to.equal(192);
+				expect(new TicksClass(context, "@4n").valueOf()).to.equal(192);
+			}, 0.05);
+
+			let resumedTimeSec = -1;
+			let resumedTicks = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.setValueAtTime(0, 0);
+					transport.bpm.setValueAtTime(120, 0.5);
+					transport.start(0);
+					return atTime(0.25, () => {
+						resumedTimeSec = new TimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+						resumedTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+					});
+				},
+				0.3,
+				1,
+				16384
+			);
+			expect(resumedTimeSec).to.be.closeTo(1.0, 1e-6);
+			expect(resumedTicks).to.equal(192);
 		});
 	});
 });

@@ -16,6 +16,7 @@ import {
 	Note,
 	Seconds,
 	Ticks,
+	TimeObject,
 } from "./Units.js";
 
 export type FrequencyUnit = TimeBaseUnit | "midi";
@@ -181,13 +182,43 @@ export class FrequencyClass<Type extends number = Hertz> extends TimeClass<
 	}
 
 	/**
+	 * Evaluate a TimeObject by summing its component durations in seconds
+	 * before converting into frequency/MIDI units.
+	 */
+	protected _evaluateObject(obj: Record<string, number | undefined>): Type {
+		return this._secondsToUnits(
+			new TimeClass(this.context, obj as TimeObject).toSeconds()
+		);
+	}
+
+	/**
+	 * Convert this frequency's cycle duration to quarter-note beats.
+	 */
+	protected _toQuarters(): number {
+		const quarterFreq = this._getBpm() / 60;
+		if (isFinite(quarterFreq) && quarterFreq > 0) {
+			return quarterFreq / this.toFrequency();
+		}
+		return this._toTicksWithoutBpm() / this._getPPQ();
+	}
+
+	/**
 	 * Return the duration of one cycle in ticks
 	 */
 	toTicks(): Ticks {
 		const quarterFreq = this._getBpm() / 60;
-		return Math.floor(
-			(quarterFreq / this.toFrequency()) * this._getPPQ() + 1e-12
-		);
+		if (!isFinite(quarterFreq) || quarterFreq <= 0) {
+			const ticks = this._toTicksWithoutBpm();
+			if (!isFinite(ticks)) {
+				return ticks;
+			}
+			return Math.floor(ticks + Math.max(1e-12, Math.abs(ticks) * 1e-12));
+		}
+		const ticks = (quarterFreq / this.toFrequency()) * this._getPPQ();
+		if (!isFinite(ticks)) {
+			return ticks;
+		}
+		return Math.floor(ticks + Math.max(1e-12, Math.abs(ticks) * 1e-12));
 	}
 
 	//-------------------------------------
@@ -212,6 +243,9 @@ export class FrequencyClass<Type extends number = Hertz> extends TimeClass<
 	 * Returns the value of a tick in the current time units
 	 */
 	protected _ticksToUnits(ticks: Ticks): Type {
+		if (ticks === 0) {
+			return (1 / 0) as Type;
+		}
 		return (1 / ((ticks * 60) / (this._getBpm() * this._getPPQ()))) as Type;
 	}
 

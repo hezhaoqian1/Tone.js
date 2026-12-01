@@ -45,12 +45,8 @@ export class TimeClass<
 			},
 			quantize: {
 				method: (capture: string): Type => {
-					const quantTo = new TimeClass(
-						this.context,
-						capture
-					).valueOf();
 					return this._secondsToUnits(
-						this.context.transport.nextSubdivision(quantTo)
+						this.context.transport.nextSubdivision(capture)
 					);
 				},
 				regexp: /^@(.+)/,
@@ -124,12 +120,22 @@ export class TimeClass<
 	}
 
 	/**
+	 * Convert this value to quarter-note beats.
+	 */
+	protected _toQuarters(): number {
+		const quarterTime = this._beatsToUnits(1);
+		if (isFinite(quarterTime) && quarterTime !== 0) {
+			return this.valueOf() / quarterTime;
+		}
+		return this.toTicks() / this._getPPQ();
+	}
+
+	/**
 	 * Return the time encoded as Bars:Beats:Sixteenths.
 	 */
 	toBarsBeatsSixteenths(): BarsBeatsSixteenths {
-		const quarterTime = this._beatsToUnits(1);
 		const timeSignature = this._getTimeSignature();
-		const rawQuarters = this.valueOf() / quarterTime;
+		const rawQuarters = this._toQuarters();
 		let measures = Math.floor(rawQuarters / timeSignature + 1e-9);
 		const remainingQuarters = Math.max(
 			0,
@@ -156,28 +162,46 @@ export class TimeClass<
 	}
 
 	/**
+	 * Snap tick values within floating-point rounding tolerance of an integer.
+	 */
+	protected _snapTicks(ticks: Ticks): Ticks {
+		if (!isFinite(ticks)) {
+			return ticks;
+		}
+		const rounded = Math.round(ticks);
+		return Math.abs(ticks - rounded) <
+			Math.max(1e-12, Math.abs(ticks) * 1e-12)
+			? rounded
+			: ticks;
+	}
+
+	/**
 	 * Evaluate this time value directly in ticks when BPM is 0 (so seconds-per-beat is infinite).
 	 */
-	private _toTicksWithoutBpm(): Ticks {
+	protected _toTicksWithoutBpm(): Ticks {
 		if (isUndef(this._val)) {
-			const seconds = this._noArg();
+			const seconds = this.toSeconds();
 			return isFinite(seconds) ? 0 : seconds;
 		}
 		if (this._val instanceof TimeBaseClass) {
-			const seconds = this._coerceFromType(this._val);
+			if (this._val.context === this.context) {
+				return this._val.toTicks();
+			}
+			const seconds = this._val.toSeconds();
 			return isFinite(seconds) ? 0 : seconds;
 		}
 		if (isObject(this._val)) {
 			let total = 0;
+			const Ctor =
+				this.defaultUnits === "hz" || this.defaultUnits === "midi"
+					? TimeClass
+					: (this.constructor as typeof TimeClass);
 			for (const [typeName, quantity] of Object.entries(
 				this._val as Record<string, number | undefined>
 			)) {
-				if (isDefined(quantity)) {
+				if (isDefined(quantity) && quantity !== 0) {
 					total +=
-						new (this.constructor as typeof TimeClass)(
-							this.context,
-							typeName
-						).toTicks() * quantity;
+						new Ctor(this.context, typeName).toTicks() * quantity;
 				}
 			}
 			return total;
@@ -193,10 +217,8 @@ export class TimeClass<
 			}
 		}
 		if (isUndef(unit)) {
-			const num = isString(this._val)
-				? parseFloat(this._val)
-				: (this._val as number);
-			return isFinite(num) ? 0 : num;
+			const seconds = this.toSeconds();
+			return isFinite(seconds) ? 0 : seconds;
 		}
 		const expression = this._expressions[unit];
 		const raw = String(this._val).trim();
@@ -250,7 +272,7 @@ export class TimeClass<
 				);
 			}
 			default: {
-				const seconds = this.valueOf();
+				const seconds = this.toSeconds();
 				return isFinite(seconds) ? 0 : seconds;
 			}
 		}
@@ -271,14 +293,7 @@ export class TimeClass<
 		const ticks = isFinite(quarterTime)
 			? (this.valueOf() / quarterTime) * this._getPPQ()
 			: this._toTicksWithoutBpm();
-		if (!isFinite(ticks)) {
-			return ticks;
-		}
-		const rounded = Math.round(ticks);
-		return Math.abs(ticks - rounded) <
-			Math.max(1e-12, Math.abs(ticks) * 1e-12)
-			? rounded
-			: ticks;
+		return this._snapTicks(ticks);
 	}
 
 	/**
