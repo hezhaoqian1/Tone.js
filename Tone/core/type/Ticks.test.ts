@@ -256,6 +256,94 @@ describe("TicksClass", () => {
 			expect(midBeat1m).to.equal(768);
 			expect(pausedQuant).to.equal(0);
 		});
+
+		it("computes accurate @-quantized ticks when a future stop or pause is scheduled before the next subdivision", async () => {
+			let stopTicks = -1;
+			let stopToTicks = -1;
+			let stopToSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.start(0).stop(0.3);
+					return atTime(0.125, () => {
+						stopTicks = new TicksClass(context, "@4n").valueOf();
+						stopToTicks = new TicksClass(context, "@4n").toTicks();
+						stopToSeconds = new TicksClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				0.2,
+				1,
+				16384
+			);
+			expect(stopTicks).to.equal(192);
+			expect(stopToTicks).to.equal(192);
+			expect(stopToSeconds).to.be.closeTo(0.5, 1e-9);
+
+			let pauseTicks = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.start(0).pause(0.3);
+					return atTime(0.125, () => {
+						pauseTicks = new TicksClass(context, "@4n").valueOf();
+					});
+				},
+				0.2,
+				1,
+				16384
+			);
+			expect(pauseTicks).to.equal(192);
+
+			let zeroBpmStopTicks = -1;
+			let zeroBpmStopSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 0;
+					transport.start(0).stop(0.3);
+					return atTime(0.125, () => {
+						zeroBpmStopTicks = new TicksClass(
+							context,
+							"@4n"
+						).valueOf();
+						zeroBpmStopSeconds = new TicksClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				0.2,
+				1,
+				16384
+			);
+			expect(zeroBpmStopTicks).to.equal(192);
+			expect(zeroBpmStopSeconds).to.equal(Infinity);
+
+			let bpmChangeStopTicks = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					transport.start(0).stop(2.2);
+					return atTime(2.0, () => {
+						transport.bpm.value = 120;
+						bpmChangeStopTicks = new TicksClass(
+							context,
+							"@4n"
+						).valueOf();
+					});
+				},
+				2.1,
+				1,
+				16384
+			);
+			expect(bpmChangeStopTicks).to.equal(576);
+		});
 	});
 
 	context("Operators", () => {

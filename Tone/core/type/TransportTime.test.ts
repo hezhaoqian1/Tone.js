@@ -148,6 +148,171 @@ describe("TransportTimeClass", () => {
 				});
 			}, 0.7);
 		});
+
+		it("computes accurate @-quantized ticks and seconds when a future stop or pause is scheduled before the next subdivision", async () => {
+			let stopTicks = -1;
+			let stopSeconds = -1;
+			const scheduledAfterStopTimes: number[] = [];
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.start(0).stop(0.3).start(0.5);
+					return atTime(0.125, () => {
+						stopTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						stopSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+						transport.schedule((time) => {
+							scheduledAfterStopTimes.push(time);
+						}, "@4n");
+					});
+				},
+				1.1,
+				1,
+				16384
+			);
+			expect(stopTicks).to.equal(192);
+			expect(stopSeconds).to.be.closeTo(0.5, 1e-9);
+			expect(scheduledAfterStopTimes).to.have.lengthOf(1);
+			expect(scheduledAfterStopTimes[0]).to.be.closeTo(1.0, 1e-6);
+
+			let pauseTicks = -1;
+			let pauseSeconds = -1;
+			const scheduledAfterPauseTimes: number[] = [];
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.start(0).pause(0.3).start(0.5);
+					return atTime(0.125, () => {
+						pauseTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						pauseSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+						transport.schedule((time) => {
+							scheduledAfterPauseTimes.push(time);
+						}, "@4n");
+					});
+				},
+				0.8,
+				1,
+				16384
+			);
+			expect(pauseTicks).to.equal(192);
+			expect(pauseSeconds).to.be.closeTo(0.5, 1e-9);
+			expect(scheduledAfterPauseTimes).to.have.lengthOf(1);
+			expect(scheduledAfterPauseTimes[0]).to.be.closeTo(0.7, 1e-6);
+
+			let zeroBpmStopTicks = -1;
+			let zeroBpmStopSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 0;
+					transport.start(0).stop(0.3);
+					return atTime(0.125, () => {
+						zeroBpmStopTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						zeroBpmStopSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				0.2,
+				1,
+				16384
+			);
+			expect(zeroBpmStopTicks).to.equal(192);
+			expect(zeroBpmStopSeconds).to.equal(Infinity);
+
+			let zeroBpmPauseTicks = -1;
+			let zeroBpmPauseSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 0;
+					transport.start(0).pause(0.3);
+					return atTime(0.125, () => {
+						zeroBpmPauseTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						zeroBpmPauseSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				0.2,
+				1,
+				16384
+			);
+			expect(zeroBpmPauseTicks).to.equal(192);
+			expect(zeroBpmPauseSeconds).to.equal(Infinity);
+
+			let resumedStopTicks = -1;
+			let resumedStopSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 120;
+					transport.start(0).pause(0.5).start(1.5).stop(1.8);
+					return atTime(1.625, () => {
+						resumedStopTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						resumedStopSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				1.7,
+				1,
+				16384
+			);
+			expect(resumedStopTicks).to.equal(384);
+			expect(resumedStopSeconds).to.be.closeTo(1.0, 1e-9);
+
+			let bpmChangeStopTicks = -1;
+			let bpmChangeStopSeconds = -1;
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.value = 60;
+					transport.start(0).stop(2.2);
+					return atTime(2.0, () => {
+						transport.bpm.value = 120;
+						bpmChangeStopTicks = new TransportTimeClass(
+							context,
+							"@4n"
+						).toTicks();
+						bpmChangeStopSeconds = new TransportTimeClass(
+							context,
+							"@4n"
+						).toSeconds();
+					});
+				},
+				2.1,
+				1,
+				16384
+			);
+			expect(bpmChangeStopTicks).to.equal(576);
+			expect(bpmChangeStopSeconds).to.be.closeTo(2.5, 1e-9);
+		});
 	});
 
 	context("Operators", () => {

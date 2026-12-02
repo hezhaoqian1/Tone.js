@@ -24,6 +24,51 @@ export class TransportTimeClass<
 	}
 
 	/**
+	 * Compute the target tick position and remaining ticks from `transportPos`
+	 * to the next subdivision matching `capture`.
+	 */
+	protected _computeNextSubdivision(
+		capture: string,
+		transportPos: Ticks
+	): { remainingTicks: Ticks; targetTicks: Ticks } {
+		const subdivision = new TransportTimeClass(
+			this.context,
+			capture
+		).toTicks();
+		if (
+			!isFinite(subdivision) ||
+			subdivision <= 0 ||
+			!isFinite(transportPos)
+		) {
+			const snappedPos = this._snapTicks(transportPos);
+			return {
+				remainingTicks: 0,
+				targetTicks: snappedPos === 0 ? 0 : snappedPos,
+			};
+		}
+		const tol = Math.min(
+			subdivision * 0.25,
+			Math.max(1e-11, Math.abs(transportPos) * 1e-12)
+		);
+		const nearestMultiple =
+			Math.round(transportPos / subdivision) * subdivision;
+		const rawRem = transportPos % subdivision;
+		const normalizedRem = rawRem < 0 ? rawRem + subdivision : rawRem;
+		const atBoundary = Math.abs(transportPos - nearestMultiple) < tol;
+		const remainingTicks = atBoundary
+			? nearestMultiple + subdivision - transportPos
+			: subdivision - normalizedRem;
+		const targetTicks = atBoundary
+			? nearestMultiple + subdivision
+			: transportPos + remainingTicks;
+		const snappedTargetTicks = this._snapTicks(targetTicks);
+		return {
+			remainingTicks,
+			targetTicks: snappedTargetTicks === 0 ? 0 : snappedTargetTicks,
+		};
+	}
+
+	/**
 	 * Compute the Transport's tick position at the next subdivision matching `capture`.
 	 */
 	protected _nextSubdivisionTicks(capture: string): Ticks {
@@ -31,36 +76,8 @@ export class TransportTimeClass<
 		if (transport.state !== "started") {
 			return 0;
 		}
-		const nextSubdivisionAudioTime = transport.nextSubdivision(capture);
-		if (!isFinite(nextSubdivisionAudioTime)) {
-			const subdivision = new TransportTimeClass(
-				this.context,
-				capture
-			).toTicks();
-			const transportPos = transport.getTicksAtTime(transport.now());
-			if (!isFinite(subdivision) || subdivision <= 0) {
-				return this._snapTicks(transportPos);
-			}
-			const tol = Math.min(
-				subdivision * 0.25,
-				Math.max(1e-11, Math.abs(transportPos) * 1e-12)
-			);
-			const nearestMultiple =
-				Math.round(transportPos / subdivision) * subdivision;
-			const rawRem = transportPos % subdivision;
-			const normalizedRem = rawRem < 0 ? rawRem + subdivision : rawRem;
-			const targetTicks =
-				Math.abs(transportPos - nearestMultiple) < tol
-					? nearestMultiple + subdivision
-					: transportPos + (subdivision - normalizedRem);
-			return this._snapTicks(targetTicks);
-		}
-		const ticks = transport.getTicksAtTime(nextSubdivisionAudioTime);
-		const rounded = Math.round(ticks);
-		return Math.abs(ticks - rounded) <
-			Math.max(1e-11, Math.abs(ticks) * 1e-12)
-			? rounded
-			: ticks;
+		const transportPos = transport.getTicksAtTime(transport.now());
+		return this._computeNextSubdivision(capture, transportPos).targetTicks;
 	}
 
 	/**
@@ -150,10 +167,15 @@ export class TransportTimeClass<
 				if (transport.state !== "started") {
 					return 0 as Type;
 				}
-				const nextSubdivisionAudioTime =
-					transport.nextSubdivision(capture);
+				const now = transport.now();
+				const transportPos = transport.getTicksAtTime(now);
+				const { remainingTicks } = this._computeNextSubdivision(
+					capture,
+					transportPos
+				);
 				return this._secondsToUnits(
-					transport.getSecondsAtTime(nextSubdivisionAudioTime)
+					transport.getSecondsAtTime(now) +
+						transport.bpm.getDurationOfTicks(remainingTicks, now)
 				);
 			},
 			regexp: /^@(.+)/,
