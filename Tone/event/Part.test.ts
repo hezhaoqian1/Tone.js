@@ -1,7 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests } from "../../test/helper/Basic.js";
-import { atTime, Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline, whenBetween } from "../../test/helper/Offline.js";
 import { Time } from "../core/type/Time.js";
 import { noOp } from "../core/util/Interface.js";
 import { Part } from "./Part.js";
@@ -1145,6 +1145,264 @@ describe("Part", () => {
 				[1, "S2"],
 				[4 / 3, "P0"],
 				[2, "S1"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("does not wrap events before a mid-loop offset into an extra loop for finite loop counts", async () => {
+			const callsLoop2: Array<[number, string]> = [];
+			const callsLoop3: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["2n", "B"],
+						["2n.", "C"],
+					],
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "1m",
+					callback(time, value): void {
+						callsLoop2.push([time, value]);
+					},
+				}).start(0, "2n");
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+					],
+					loop: 3,
+					loopStart: 0,
+					loopEnd: "2n",
+					callback(time, value): void {
+						callsLoop3.push([time, value]);
+					},
+				}).start(0, "4n");
+
+				transport.start(0);
+			}, 4.5);
+
+			const expectedLoop2: Array<[number, string]> = [
+				[0, "B"],
+				[0.5, "C"],
+				[1.0, "A"],
+				[2.0, "B"],
+				[2.5, "C"],
+			];
+			expect(callsLoop2.length).to.equal(expectedLoop2.length);
+			for (let i = 0; i < expectedLoop2.length; i++) {
+				expect(callsLoop2[i][1]).to.equal(expectedLoop2[i][1]);
+				expect(callsLoop2[i][0]).to.be.closeTo(
+					expectedLoop2[i][0],
+					0.01
+				);
+			}
+
+			const expectedLoop3: Array<[number, string]> = [
+				[0, "B"],
+				[0.5, "A"],
+				[1.0, "B"],
+				[1.5, "A"],
+				[2.0, "B"],
+			];
+			expect(callsLoop3.length).to.equal(expectedLoop3.length);
+			for (let i = 0; i < expectedLoop3.length; i++) {
+				expect(callsLoop3[i][1]).to.equal(expectedLoop3[i][1]);
+				expect(callsLoop3[i][0]).to.be.closeTo(
+					expectedLoop3[i][0],
+					0.01
+				);
+			}
+		});
+
+		it("respects finite loop counts with non-zero loopStart, playbackRate, and offsets at or past loopEnd", async () => {
+			const callsLoopStartRate: Array<[number, string]> = [];
+			const callsSecondLoopOffset: Array<[number, string]> = [];
+			const callsPastAllLoops: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "P"],
+						["4n", "A"],
+						["2n", "B"],
+						["2n.", "C"],
+					],
+					loop: 2,
+					loopStart: "4n",
+					loopEnd: "1m",
+					playbackRate: 2,
+					callback(time, value): void {
+						callsLoopStartRate.push([time, value]);
+					},
+				}).start(0, "2n");
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+					],
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+					callback(time, value): void {
+						callsSecondLoopOffset.push([time, value]);
+					},
+				}).start(0, "2n.");
+
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+					],
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+					callback(time, value): void {
+						callsPastAllLoops.push([time, value]);
+					},
+				}).start(0, "1m");
+
+				transport.start(0);
+			}, 2.5);
+
+			const expectedLoopStartRate: Array<[number, string]> = [
+				[0, "B"],
+				[0.25, "C"],
+				[0.5, "A"],
+				[0.75, "B"],
+				[1.0, "C"],
+			];
+			expect(callsLoopStartRate.length).to.equal(
+				expectedLoopStartRate.length
+			);
+			for (let i = 0; i < expectedLoopStartRate.length; i++) {
+				expect(callsLoopStartRate[i][1]).to.equal(
+					expectedLoopStartRate[i][1]
+				);
+				expect(callsLoopStartRate[i][0]).to.be.closeTo(
+					expectedLoopStartRate[i][0],
+					0.01
+				);
+			}
+
+			expect(callsSecondLoopOffset.length).to.equal(1);
+			expect(callsSecondLoopOffset[0][1]).to.equal("B");
+			expect(callsSecondLoopOffset[0][0]).to.be.closeTo(0, 0.01);
+
+			expect(callsPastAllLoops).to.deep.equal([]);
+		});
+
+		it("reports loop progress accurately and returns 0 after a finite offset-started loop finishes", async () => {
+			let sawFirstLoop = false;
+			let sawSecondLoop = false;
+			let sawAfterFinished = false;
+			let sawRatedLoop1 = false;
+			let sawRatedLoop2 = false;
+			let sawRatedFinished = false;
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const part = new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+					],
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+				}).start(0, "4n");
+				const ratedPart = new Part<[number | string, string]>({
+					events: [
+						["4n", "A"],
+						["2n", "B"],
+					],
+					loop: 2,
+					loopStart: "4n",
+					loopEnd: "1m",
+					playbackRate: 2,
+				}).start(0, "2n");
+				transport.start(0);
+				return (time) => {
+					expect(part.progress).to.be.at.least(0);
+					expect(part.progress).to.be.below(1);
+					expect(ratedPart.progress).to.be.at.least(0);
+					expect(ratedPart.progress).to.be.below(1);
+					whenBetween(time, 0.05, 0.45, () => {
+						sawFirstLoop = true;
+						expect(part.progress).to.be.closeTo(time + 0.5, 0.02);
+						sawRatedLoop1 = true;
+						expect(ratedPart.progress).to.be.closeTo(
+							(time + 0.25) / 0.75,
+							0.02
+						);
+					});
+					whenBetween(time, 0.55, 1.45, () => {
+						sawSecondLoop = true;
+						expect(part.progress).to.be.closeTo(time - 0.5, 0.02);
+					});
+					whenBetween(time, 1.55, 1.95, () => {
+						sawAfterFinished = true;
+						expect(part.progress).to.equal(0);
+					});
+					whenBetween(time, 0.55, 1.2, () => {
+						sawRatedLoop2 = true;
+						expect(ratedPart.progress).to.be.closeTo(
+							(time - 0.5) / 0.75,
+							0.02
+						);
+					});
+					whenBetween(time, 1.3, 1.95, () => {
+						sawRatedFinished = true;
+						expect(ratedPart.progress).to.equal(0);
+					});
+				};
+			}, 2.0);
+			expect(sawFirstLoop).to.be.true;
+			expect(sawSecondLoop).to.be.true;
+			expect(sawAfterFinished).to.be.true;
+			expect(sawRatedLoop1).to.be.true;
+			expect(sawRatedLoop2).to.be.true;
+			expect(sawRatedFinished).to.be.true;
+		});
+
+		it("computes remaining loops independently per start segment when mixing offset and zero-offset starts", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+					],
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+				})
+					.start(0, "4n")
+					.stop("1m")
+					.start("1m", 0);
+				transport.start(0);
+			}, 4.5);
+
+			const expected: Array<[number, string]> = [
+				[0, "B"],
+				[0.5, "A"],
+				[1.0, "B"],
+				[2.0, "A"],
+				[2.5, "B"],
+				[3.0, "A"],
+				[3.5, "B"],
 			];
 			expect(calls.length).to.equal(expected.length);
 			for (let i = 0; i < expected.length; i++) {

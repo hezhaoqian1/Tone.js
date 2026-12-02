@@ -66,7 +66,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 */
 	protected _state: StateTimeline<{
 		id: number;
-		offset: number;
+		offset?: Ticks;
 	}> = new StateTimeline("stopped");
 
 	/**
@@ -306,7 +306,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	private _restartEvent(event: ToneEvent): void {
 		this._state.forEach((stateEvent) => {
 			if (stateEvent.state === "started") {
-				this._startNote(event, stateEvent.time, stateEvent.offset);
+				this._startNote(event, stateEvent.time, stateEvent.offset ?? 0);
 			} else {
 				// stop the note
 				event.stop(new TicksClass(this.context, stateEvent.time));

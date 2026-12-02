@@ -21,7 +21,7 @@ import {
 	BasicPlaybackState,
 	StateTimeline,
 } from "../core/util/StateTimeline.js";
-import { isBoolean, isNumber } from "../core/util/TypeCheck.js";
+import { isBoolean, isDefined, isNumber } from "../core/util/TypeCheck.js";
 
 export type ToneEventCallback<T> = (time: Seconds, value: T) => void;
 
@@ -91,7 +91,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 */
 	protected _state: StateTimeline<{
 		id: number;
-		offset: Ticks;
+		offset?: Ticks;
 	}> = new StateTimeline("stopped");
 
 	/**
@@ -178,6 +178,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 				}
 				const isLooping = this._isLooping();
 				let delta = this.startOffset - (event.offset ?? 0);
+				let wrappedLoops = 0;
 				if (delta < 0) {
 					if (isLooping) {
 						const loopTicks = this._loopEnd - this._loopStart;
@@ -186,7 +187,12 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 						}
 						const rem =
 							((delta % loopTicks) + loopTicks) % loopTicks;
-						delta = EQ(rem, 0) || EQ(rem, loopTicks) ? 0 : rem;
+						const wrappedDelta =
+							EQ(rem, 0) || EQ(rem, loopTicks) ? 0 : rem;
+						wrappedLoops = Math.round(
+							(wrappedDelta - delta) / loopTicks
+						);
+						delta = wrappedDelta;
 					} else {
 						return;
 					}
@@ -203,7 +209,11 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 				if (isLooping) {
 					let duration: Ticks = Infinity;
 					if (isNumber(this._loop)) {
-						duration = this._loop * this._getLoopDuration();
+						const remainingLoops = this._loop - wrappedLoops;
+						if (remainingLoops <= 0) {
+							return;
+						}
+						duration = remainingLoops * this._getLoopDuration();
 					}
 					if (nextEvent !== null) {
 						duration = clamp(
@@ -289,7 +299,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 * @param  time  When the event should start.
 	 */
 	start(time?: TransportTime | TransportTimeClass): this {
-		return this._startWithOffset(time, 0);
+		return this._startWithOffset(time);
 	}
 
 	/**
@@ -299,7 +309,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 */
 	_startWithOffset(
 		time?: TransportTime | TransportTimeClass,
-		offset: Ticks = 0
+		offset?: Ticks
 	): this {
 		const ticks = this.toTicks(time);
 		if (this._state.getValueAtTime(ticks) === "stopped") {
@@ -324,7 +334,6 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 		if (this._state.getValueAtTime(ticks) === "started") {
 			this._state.setStateAtTime("stopped", ticks, {
 				id: -1,
-				offset: 0,
 			});
 			const previousEvent = this._state.getBefore(ticks);
 			let rescheduleTime = ticks;
@@ -478,7 +487,14 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 				if (!isFinite(loopDuration) || loopDuration <= 0) {
 					return 0;
 				}
-				const elapsed = ticks - lastEvent.time;
+				const rawElapsed = ticks - lastEvent.time;
+				if (rawElapsed < 0) {
+					return 0;
+				}
+				const loopOffset = isDefined(lastEvent.offset)
+					? (lastEvent.offset - this._loopStart) / this._playbackRate
+					: 0;
+				const elapsed = rawElapsed + loopOffset;
 				if (
 					elapsed < 0 ||
 					(isNumber(this._loop) &&

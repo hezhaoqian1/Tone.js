@@ -557,6 +557,128 @@ describe("ToneEvent", () => {
 			expect(sawSecondLoop).to.be.true;
 			expect(sawAfterFinished).to.be.true;
 		});
+
+		it("reduces remaining finite loops when a wrapped start offset advances past earlier iterations", async () => {
+			const callsMidOffset: number[] = [];
+			const callsLoopStartRate: number[] = [];
+			const callsPastEnd: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+
+				const evMid = new ToneEvent({
+					callback(time): void {
+						callsMidOffset.push(time);
+					},
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "1m",
+				});
+				evMid._startWithOffset(0, evMid.toTicks("4n"));
+
+				const evRate = new ToneEvent({
+					callback(time): void {
+						callsLoopStartRate.push(time);
+					},
+					loop: 3,
+					loopStart: "4n",
+					loopEnd: "1m",
+					playbackRate: 2,
+				});
+				evRate.startOffset = evRate.toTicks("4n");
+				evRate._startWithOffset(0, evRate.toTicks("2n"));
+
+				const evPast = new ToneEvent({
+					callback(time): void {
+						callsPastEnd.push(time);
+					},
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+				});
+				evPast._startWithOffset(0, evPast.toTicks("1m"));
+
+				transport.start(0);
+			}, 4.0);
+
+			expect(callsMidOffset).to.have.lengthOf(1);
+			expect(callsMidOffset[0]).to.be.closeTo(1.5, 0.01);
+
+			expect(callsLoopStartRate).to.have.lengthOf(2);
+			expect(callsLoopStartRate[0]).to.be.closeTo(0.5, 0.01);
+			expect(callsLoopStartRate[1]).to.be.closeTo(1.25, 0.01);
+
+			expect(callsPastEnd).to.deep.equal([]);
+		});
+
+		it("accounts for start offset in progress during finite loops and returns 0 once finished", async () => {
+			let sawOffsetLoop1 = false;
+			let sawOffsetLoop2 = false;
+			let sawOffsetFinished = false;
+			let sawStandaloneLoop1 = false;
+			let sawStandaloneLoop2 = false;
+			let sawStandaloneFinished = false;
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+
+				const offsetNote = new ToneEvent({
+					loop: 2,
+					loopStart: 0,
+					loopEnd: "2n",
+				});
+				offsetNote._startWithOffset(0, offsetNote.toTicks("4n"));
+
+				const standaloneNote = new ToneEvent({
+					loop: 2,
+					loopStart: "4n",
+					loopEnd: "2n.",
+				}).start(0);
+
+				transport.start(0);
+				return (time) => {
+					whenBetween(time, 0.05, 0.45, () => {
+						sawOffsetLoop1 = true;
+						expect(offsetNote.progress).to.be.closeTo(
+							time + 0.5,
+							0.02
+						);
+						sawStandaloneLoop1 = true;
+						expect(standaloneNote.progress).to.be.closeTo(
+							time,
+							0.02
+						);
+					});
+					whenBetween(time, 0.55, 1.45, () => {
+						sawOffsetLoop2 = true;
+						expect(offsetNote.progress).to.be.closeTo(
+							time - 0.5,
+							0.02
+						);
+					});
+					whenBetween(time, 1.55, 2.4, () => {
+						sawOffsetFinished = true;
+						expect(offsetNote.progress).to.equal(0);
+					});
+					whenBetween(time, 1.05, 1.95, () => {
+						sawStandaloneLoop2 = true;
+						expect(standaloneNote.progress).to.be.closeTo(
+							time - 1.0,
+							0.02
+						);
+					});
+					whenBetween(time, 2.05, 2.4, () => {
+						sawStandaloneFinished = true;
+						expect(standaloneNote.progress).to.equal(0);
+					});
+				};
+			}, 2.5);
+
+			expect(sawOffsetLoop1).to.be.true;
+			expect(sawOffsetLoop2).to.be.true;
+			expect(sawOffsetFinished).to.be.true;
+			expect(sawStandaloneLoop1).to.be.true;
+			expect(sawStandaloneLoop2).to.be.true;
+			expect(sawStandaloneFinished).to.be.true;
+		});
 	});
 
 	context("playbackRate and humanize", () => {
