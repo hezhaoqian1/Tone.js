@@ -606,5 +606,89 @@ describe("ToneAudioBuffer", () => {
 				loadStub.restore();
 			}
 		});
+
+		it("ignores stale in-flight load results and errors superseded by fromArray", async () => {
+			let resolveSuccess!: (buffer: AudioBuffer) => void;
+			let rejectFailure!: (error: Error) => void;
+			const successPromise = new Promise<AudioBuffer>((resolve) => {
+				resolveSuccess = resolve;
+			});
+			const failurePromise = new Promise<AudioBuffer>((_, reject) => {
+				rejectFailure = reject;
+			});
+			const loadStub = sinon.stub(ToneAudioBuffer, "load");
+			loadStub.onFirstCall().returns(successPromise);
+			loadStub.onSecondCall().returns(failurePromise);
+
+			const decoded = getContext().createBuffer(
+				1,
+				128,
+				getContext().sampleRate
+			);
+			const samples = new Float32Array([0.75, -0.5, 0.25, 0]);
+			let onloadCalled = false;
+			let onerrorCalled = false;
+
+			try {
+				const resolvedBuffer = new ToneAudioBuffer();
+				resolvedBuffer.onload = () => {
+					onloadCalled = true;
+				};
+				const pendingLoad = resolvedBuffer.load("deferred-success.wav");
+				resolvedBuffer.fromArray(samples);
+				const expectedBuffer = resolvedBuffer.get();
+				expect(expectedBuffer).to.not.equal(undefined);
+
+				resolveSuccess(decoded);
+				await pendingLoad;
+
+				expect(resolvedBuffer.get()).to.equal(expectedBuffer);
+				expect(resolvedBuffer.toArray(0)[0]).to.equal(0.75);
+				expect(onloadCalled).to.equal(false);
+				resolvedBuffer.dispose();
+
+				const rejectedBuffer = new ToneAudioBuffer(
+					"deferred-failure.wav",
+					() => {
+						onloadCalled = true;
+					},
+					() => {
+						onerrorCalled = true;
+					}
+				);
+				rejectedBuffer.fromArray(samples);
+				const preservedBuffer = rejectedBuffer.get();
+				expect(preservedBuffer).to.not.equal(undefined);
+
+				rejectFailure(new Error("deferred load failure"));
+				while (ToneAudioBuffer.downloads.length > 0) {
+					try {
+						await ToneAudioBuffer.loaded();
+					} catch {
+						// expected rejection from deferred-failure.wav
+					}
+				}
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+				expect(rejectedBuffer.get()).to.equal(preservedBuffer);
+				expect(rejectedBuffer.toArray(0)[0]).to.equal(0.75);
+				expect(onloadCalled).to.equal(false);
+				expect(onerrorCalled).to.equal(false);
+				rejectedBuffer.dispose();
+			} finally {
+				loadStub.restore();
+			}
+		});
+
+		it("does not resurrect a disposed buffer when fromArray is called", () => {
+			const buffer = new ToneAudioBuffer();
+			buffer.dispose();
+
+			const returned = buffer.fromArray(new Float32Array([0.5, -0.5]));
+			expect(returned).to.equal(buffer);
+			expect(buffer.disposed).to.equal(true);
+			expect(buffer.loaded).to.equal(false);
+			expect(buffer.get()).to.equal(undefined);
+		});
 	});
 });

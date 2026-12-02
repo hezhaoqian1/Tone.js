@@ -203,6 +203,9 @@ export class ToneAudioBuffer extends Tone {
 	 * @param array The array to fill the audio buffer
 	 */
 	fromArray(array: Float32Array | Float32Array[]): this {
+		if (this.disposed) {
+			return this;
+		}
 		const isMultidimensional = isArray(array) && array[0].length > 0;
 		const channels = isMultidimensional ? array.length : 1;
 		const len = isMultidimensional
@@ -218,6 +221,7 @@ export class ToneAudioBuffer extends Tone {
 		for (let c = 0; c < channels; c++) {
 			buffer.copyToChannel(multiChannelArray[c], c);
 		}
+		this._loadGeneration++;
 		this._buffer = buffer;
 		return this;
 	}
