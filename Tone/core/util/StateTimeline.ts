@@ -74,8 +74,9 @@ export class StateTimeline<
 	): (StateTimelineEvent & AdditionalOptions) | undefined {
 		// time = this.toSeconds(time);
 		const index = this._search(time);
+		const head = this._head;
 		for (let i = index; i >= 0; i--) {
-			const event = this._timeline[i];
+			const event = this._timeline[head + i];
 			if (event.state === state) {
 				return event;
 			}
@@ -94,11 +95,13 @@ export class StateTimeline<
 	): (StateTimelineEvent & AdditionalOptions) | undefined {
 		// time = this.toSeconds(time);
 		let index = this._search(time);
-		while (index >= 0 && this._timeline[index].time > time) {
+		const head = this._head;
+		while (index >= 0 && this._timeline[head + index].time > time) {
 			index--;
 		}
-		for (let i = index + 1; i < this._timeline.length; i++) {
-			const event = this._timeline[i];
+		const len = this.length;
+		for (let i = index + 1; i < len; i++) {
+			const event = this._timeline[head + i];
 			if (event.state === state && event.time > time) {
 				return event;
 			}

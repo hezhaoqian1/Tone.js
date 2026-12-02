@@ -647,22 +647,57 @@ export class Context extends BaseContext {
 	}
 
 	/**
+	 * Remove a due timeout event from the timeline, invoke its callback, and clear it from the map.
+	 */
+	private _invokeTimeoutEvent(event: ContextTimeoutEvent): void {
+		if (this.disposed || this._timeoutMap.get(event.id) !== event) {
+			return;
+		}
+		this._timeouts.remove(event);
+		try {
+			event.callback();
+		} finally {
+			// Skips the map deletion in setInterval case where the same id
+			// is reused for the next event.
+			if (this._timeoutMap.get(event.id) === event) {
+				this._timeoutMap.delete(event.id);
+			}
+		}
+	}
+
+	/**
 	 * The private loop which keeps track of the context scheduled timeouts
 	 * Is invoked from the clock source
 	 */
 	private _timeoutLoop(): void {
+		if (this._timeouts.length === 0) {
+			return;
+		}
 		const now = this.now();
-		this._timeouts.forEachBefore(now, (event) => {
-			if (this.disposed || this._timeoutMap.get(event.id) !== event) {
-				return;
+		const upperBound = this._timeouts.searchIndex(now);
+		if (upperBound === -1) {
+			return;
+		}
+		if (upperBound === 0) {
+			const event = this._timeouts.getAt(0);
+			if (event) {
+				this._invokeTimeoutEvent(event);
 			}
-			this._timeouts.remove(event);
-			try {
-				event.callback();
-			} finally {
-				this._removeTimeoutEvent(event);
+			return;
+		}
+		const due: ContextTimeoutEvent[] = [];
+		for (let i = 0; i <= upperBound; i++) {
+			const event = this._timeouts.getAt(i);
+			if (event) {
+				due.push(event);
 			}
-		});
+		}
+		for (let i = 0; i < due.length; i++) {
+			if (this.disposed) {
+				break;
+			}
+			this._invokeTimeoutEvent(due[i]);
+		}
 	}
 
 	/**
