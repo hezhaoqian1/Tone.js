@@ -309,6 +309,173 @@ describe("Loop", () => {
 			expect(callCount).to.equal(2);
 		});
 
+		it("does not invoke the callback when iterations is 0", async () => {
+			let callCount = 0;
+			let checkedProgress = false;
+			let loop!: Loop;
+			await Offline(({ transport }) => {
+				loop = new Loop({
+					interval: 0.1,
+					iterations: 0,
+					callback: () => {
+						callCount++;
+					},
+				}).start(0);
+				expect(loop.iterations).to.equal(0);
+				expect(loop.mute).to.be.false;
+				expect(loop.state).to.equal("started");
+				transport.start(0);
+				return () => {
+					checkedProgress = true;
+					expect(loop.progress).to.equal(0);
+				};
+			}, 0.4);
+			expect(checkedProgress).to.be.true;
+			expect(callCount).to.equal(0);
+			expect(loop.iterations).to.equal(0);
+			expect(loop.mute).to.be.false;
+			loop.dispose();
+			expect(loop.disposed).to.be.true;
+		});
+
+		it("invokes the callback once with 0 progress when iterations is 1", async () => {
+			let callCount = 0;
+			let checkedProgress = false;
+			await Offline(({ transport }) => {
+				const loop = new Loop({
+					interval: 0.1,
+					iterations: 1,
+					callback: () => {
+						callCount++;
+					},
+				}).start(0);
+				expect(loop.iterations).to.equal(1);
+				transport.start(0);
+				return () => {
+					checkedProgress = true;
+					expect(loop.progress).to.equal(0);
+				};
+			}, 0.4);
+			expect(checkedProgress).to.be.true;
+			expect(callCount).to.equal(1);
+		});
+
+		it("stops invoking the callback when iterations is set to 0 before starting or mid-run", async () => {
+			let beforeStartCount = 0;
+			let midRunCount = 0;
+			let sawZeroProgress = false;
+			await Offline(({ transport }) => {
+				const beforeStart = new Loop({
+					interval: 0.1,
+					iterations: 2,
+					callback: () => {
+						beforeStartCount++;
+					},
+				}).start(0);
+				beforeStart.iterations = 0;
+				expect(beforeStart.iterations).to.equal(0);
+				expect(beforeStart.mute).to.be.false;
+
+				const midRun = new Loop({
+					interval: 0.1,
+					iterations: 3,
+					callback: () => {
+						midRunCount++;
+					},
+				}).start(0);
+
+				transport.start(0);
+				return [
+					atTime(0.05, () => {
+						midRun.iterations = 0;
+					}),
+					(time) => {
+						expect(beforeStart.progress).to.equal(0);
+						whenBetween(time, 0.06, 0.4, () => {
+							sawZeroProgress = true;
+							expect(midRun.progress).to.equal(0);
+						});
+					},
+				];
+			}, 0.4);
+			expect(beforeStartCount).to.equal(0);
+			expect(midRunCount).to.equal(1);
+			expect(sawZeroProgress).to.be.true;
+		});
+
+		it("resumes scheduling when iterations changes from 0 to a positive count", async () => {
+			let beforeTransportCount = 0;
+			let whileRunningCount = 0;
+			let mutedCount = 0;
+			let unmutedZeroCount = 0;
+			let sawBeforeZeroProgress = false;
+			let sawFinishedProgress = false;
+			await Offline(({ transport }) => {
+				const beforeTransport = new Loop({
+					interval: 0.1,
+					iterations: 0,
+					callback: () => {
+						beforeTransportCount++;
+					},
+				}).start(0);
+				beforeTransport.iterations = 2;
+
+				const whileRunning = new Loop({
+					interval: 0.1,
+					iterations: 0,
+					callback: () => {
+						whileRunningCount++;
+					},
+				}).start(0);
+
+				const muted = new Loop({
+					interval: 0.1,
+					iterations: 0,
+					mute: true,
+					callback: () => {
+						mutedCount++;
+					},
+				}).start(0);
+				muted.iterations = 2;
+				expect(muted.mute).to.be.true;
+
+				const unmutedZero = new Loop({
+					interval: 0.1,
+					iterations: 0,
+					mute: true,
+					callback: () => {
+						unmutedZeroCount++;
+					},
+				}).start(0);
+				unmutedZero.mute = false;
+				expect(unmutedZero.mute).to.be.false;
+
+				transport.start(0);
+				return [
+					atTime(0.05, () => {
+						whileRunning.iterations = 3;
+					}),
+					(time) => {
+						whenBetween(time, 0, 0.04, () => {
+							sawBeforeZeroProgress = true;
+							expect(whileRunning.progress).to.equal(0);
+						});
+						whenBetween(time, 0.35, 0.4, () => {
+							sawFinishedProgress = true;
+							expect(beforeTransport.progress).to.equal(0);
+							expect(whileRunning.progress).to.equal(0);
+						});
+					},
+				];
+			}, 0.4);
+			expect(beforeTransportCount).to.equal(2);
+			expect(whileRunningCount).to.equal(2);
+			expect(mutedCount).to.equal(0);
+			expect(unmutedZeroCount).to.equal(0);
+			expect(sawBeforeZeroProgress).to.be.true;
+			expect(sawFinishedProgress).to.be.true;
+		});
+
 		it("reports the progress of the loop", async () => {
 			await Offline(({ transport }) => {
 				const loop = new Loop({

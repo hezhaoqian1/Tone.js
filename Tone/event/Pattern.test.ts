@@ -1,7 +1,7 @@
 import { expect } from "chai";
 
 import { BasicTests } from "../../test/helper/Basic.js";
-import { Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline, whenBetween } from "../../test/helper/Offline.js";
 import { Time } from "../core/type/Time.js";
 import { Pattern } from "./Pattern.js";
 
@@ -163,6 +163,111 @@ describe("Pattern", () => {
 				transport.start(0);
 			}, 0.7);
 			expect(counter).to.equal(6);
+		});
+
+		it("does not invoke the callback or advance index when iterations is 0", async () => {
+			const received: Array<string | undefined> = [];
+			let checkedProgress = false;
+			let pattern!: Pattern<string>;
+			await Offline(({ transport }) => {
+				pattern = new Pattern({
+					callback: (_time, note) => {
+						received.push(note);
+					},
+					values: ["C4", "E4", "G4"],
+					interval: 0.1,
+					iterations: 0,
+				}).start(0);
+				expect(pattern.iterations).to.equal(0);
+				expect(pattern.mute).to.be.false;
+				transport.start(0);
+				return () => {
+					checkedProgress = true;
+					expect(pattern.progress).to.equal(0);
+				};
+			}, 0.4);
+			expect(checkedProgress).to.be.true;
+			expect(received).to.deep.equal([]);
+			expect(pattern.index).to.be.undefined;
+			expect(pattern.value).to.be.undefined;
+			pattern.dispose();
+			expect(pattern.disposed).to.be.true;
+		});
+
+		it("starts from the first value when iterations changes from 0 to a positive count", async () => {
+			const received: Array<string | undefined> = [];
+			let checkedBeforeEnable = false;
+			let pattern!: Pattern<string>;
+			await Offline(({ transport }) => {
+				pattern = new Pattern({
+					callback: (_time, note) => {
+						received.push(note);
+					},
+					values: ["C4", "E4", "G4"],
+					interval: 0.1,
+					iterations: 0,
+				}).start(0);
+				transport.start(0);
+				return atTime(0.05, () => {
+					checkedBeforeEnable = true;
+					expect(pattern.index).to.be.undefined;
+					expect(pattern.value).to.be.undefined;
+					pattern.iterations = 3;
+				});
+			}, 0.4);
+			expect(checkedBeforeEnable).to.be.true;
+			expect(received).to.deep.equal(["C4", "E4"]);
+			expect(pattern.index).to.equal(1);
+			expect(pattern.value).to.equal("E4");
+		});
+
+		it("stops invoking callbacks and advancing index when iterations is set to 0", async () => {
+			const beforeStartReceived: Array<string | undefined> = [];
+			const midRunReceived: Array<string | undefined> = [];
+			let sawZeroProgress = false;
+			let beforeStart!: Pattern<string>;
+			let midRun!: Pattern<string>;
+			await Offline(({ transport }) => {
+				beforeStart = new Pattern({
+					callback: (_time, note) => {
+						beforeStartReceived.push(note);
+					},
+					values: ["C4", "E4", "G4"],
+					interval: 0.1,
+					iterations: 2,
+				}).start(0);
+				beforeStart.iterations = 0;
+
+				midRun = new Pattern({
+					callback: (_time, note) => {
+						midRunReceived.push(note);
+					},
+					values: ["C4", "E4", "G4"],
+					interval: 0.1,
+					iterations: 3,
+				}).start(0);
+
+				transport.start(0);
+				return [
+					atTime(0.05, () => {
+						midRun.iterations = 0;
+					}),
+					(time) => {
+						expect(beforeStart.progress).to.equal(0);
+						whenBetween(time, 0.06, 0.4, () => {
+							sawZeroProgress = true;
+							expect(midRun.progress).to.equal(0);
+						});
+					},
+				];
+			}, 0.4);
+			expect(beforeStartReceived).to.deep.equal([]);
+			expect(beforeStart.index).to.be.undefined;
+			expect(beforeStart.value).to.be.undefined;
+			expect(midRunReceived).to.deep.equal(["C4"]);
+			expect(midRun.index).to.equal(0);
+			expect(midRun.value).to.equal("C4");
+			expect(sawZeroProgress).to.be.true;
 		});
 	});
 });

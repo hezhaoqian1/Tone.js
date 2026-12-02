@@ -48,6 +48,11 @@ export class Loop<
 	private _event: ToneEvent;
 
 	/**
+	 * Whether the loop is muted
+	 */
+	private _mute: boolean;
+
+	/**
 	 * The callback to invoke with the next event in the pattern
 	 */
 	callback: (time: Seconds) => void;
@@ -65,6 +70,7 @@ export class Loop<
 		]);
 		super(options);
 
+		this._mute = options.mute;
 		this._event = new ToneEvent({
 			context: this.context,
 			callback: this._tick.bind(this),
@@ -192,11 +198,12 @@ export class Loop<
 	 * Muting the Loop means that no callbacks are invoked.
 	 */
 	get mute(): boolean {
-		return this._event.mute;
+		return this._mute;
 	}
 
 	set mute(mute) {
-		this._event.mute = mute;
+		this._mute = mute;
+		this._updateMute();
 	}
 
 	/**
@@ -215,6 +222,14 @@ export class Loop<
 		} else {
 			this._event.loop = iters;
 		}
+		this._updateMute();
+	}
+
+	/**
+	 * Keep the internal ToneEvent muted when the Loop is muted or has non-positive iterations.
+	 */
+	private _updateMute(): void {
+		this._event.mute = this._mute || !(this.iterations > 0);
 	}
 
 	dispose(): this {
