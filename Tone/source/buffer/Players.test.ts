@@ -378,5 +378,26 @@ describe("Players", () => {
 				volumeDisposeSpy.restore();
 			}
 		});
+
+		it("clears disposed Player references from _players on dispose()", () => {
+			const players = new Players({
+				a: buffer,
+			});
+			const player = players.player("a");
+			const internalPlayers = (
+				players as unknown as {
+					_players: Map<string, Player>;
+				}
+			)._players;
+			expect(internalPlayers.size).to.equal(1);
+
+			players.dispose();
+			expect(player.disposed).to.equal(true);
+			expect(internalPlayers.size).to.equal(0);
+
+			// double dispose stays clean
+			players.dispose();
+			expect(internalPlayers.size).to.equal(0);
+		});
 	});
 });

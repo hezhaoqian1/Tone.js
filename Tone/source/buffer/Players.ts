@@ -272,6 +272,7 @@ export class Players extends ToneAudioNode<PlayersOptions> {
 		this._volume.dispose();
 		this.volume.dispose();
 		this._players.forEach((player) => player.dispose());
+		this._players.clear();
 		this._buffers.dispose();
 		return this;
 	}

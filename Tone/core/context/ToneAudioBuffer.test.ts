@@ -1,4 +1,5 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { getContext } from "../Global.js";
 import { ToneAudioBuffer } from "./ToneAudioBuffer.js";
@@ -439,6 +440,171 @@ describe("ToneAudioBuffer", () => {
 			ToneAudioBuffer.fromUrl(testFile);
 			ToneAudioBuffer.fromUrl("nosuchfile.wav");
 			return ToneAudioBuffer.loaded();
+		});
+	});
+
+	context("dispose", () => {
+		it("does not retain decoded buffer or invoke onload/onerror when disposed mid-load", async () => {
+			let resolveSuccess!: (buffer: AudioBuffer) => void;
+			let rejectFailure!: (error: Error) => void;
+			const successPromise = new Promise<AudioBuffer>((resolve) => {
+				resolveSuccess = resolve;
+			});
+			const failurePromise = new Promise<AudioBuffer>((_, reject) => {
+				rejectFailure = reject;
+			});
+			const loadStub = sinon.stub(ToneAudioBuffer, "load");
+			loadStub.onFirstCall().returns(successPromise);
+			loadStub.onSecondCall().returns(failurePromise);
+
+			const decoded = getContext().createBuffer(
+				1,
+				128,
+				getContext().sampleRate
+			);
+			let onloadCalled = false;
+			let onerrorCalled = false;
+
+			try {
+				const resolvedBuffer = new ToneAudioBuffer(
+					"deferred-success.wav",
+					() => {
+						onloadCalled = true;
+					}
+				);
+				resolvedBuffer.dispose();
+				resolveSuccess(decoded);
+				await ToneAudioBuffer.loaded();
+
+				expect(resolvedBuffer.disposed).to.equal(true);
+				expect(resolvedBuffer.loaded).to.equal(false);
+				expect(resolvedBuffer.get()).to.equal(undefined);
+				expect(onloadCalled).to.equal(false);
+
+				const rejectedBuffer = new ToneAudioBuffer(
+					"deferred-failure.wav",
+					() => {
+						onloadCalled = true;
+					},
+					() => {
+						onerrorCalled = true;
+					}
+				);
+				rejectedBuffer.dispose();
+				rejectFailure(new Error("deferred load failure"));
+				while (ToneAudioBuffer.downloads.length > 0) {
+					try {
+						await ToneAudioBuffer.loaded();
+					} catch {
+						// expected rejection from deferred-failure.wav
+					}
+				}
+				await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+				expect(rejectedBuffer.disposed).to.equal(true);
+				expect(rejectedBuffer.loaded).to.equal(false);
+				expect(rejectedBuffer.get()).to.equal(undefined);
+				expect(onloadCalled).to.equal(false);
+				expect(onerrorCalled).to.equal(false);
+			} finally {
+				loadStub.restore();
+			}
+		});
+
+		it("does not resurrect a disposed wrapper or fire its onload when the wrapped buffer loads", async () => {
+			let resolveSource!: (buffer: AudioBuffer) => void;
+			const sourcePromise = new Promise<AudioBuffer>((resolve) => {
+				resolveSource = resolve;
+			});
+			const loadStub = sinon
+				.stub(ToneAudioBuffer, "load")
+				.returns(sourcePromise);
+
+			const decoded = getContext().createBuffer(
+				1,
+				128,
+				getContext().sampleRate
+			);
+			let sourceOnloadCalled = false;
+			let wrapperOnloadCalled = false;
+
+			try {
+				const source = new ToneAudioBuffer(
+					"deferred-source.wav",
+					() => {
+						sourceOnloadCalled = true;
+					}
+				);
+				const wrapper = new ToneAudioBuffer(source, () => {
+					wrapperOnloadCalled = true;
+				});
+				wrapper.dispose();
+
+				resolveSource(decoded);
+				await ToneAudioBuffer.loaded();
+
+				expect(source.loaded).to.equal(true);
+				expect(source.get()).to.equal(decoded);
+				expect(sourceOnloadCalled).to.equal(true);
+
+				expect(wrapper.disposed).to.equal(true);
+				expect(wrapper.loaded).to.equal(false);
+				expect(wrapper.get()).to.equal(undefined);
+				expect(wrapperOnloadCalled).to.equal(false);
+
+				source.dispose();
+			} finally {
+				loadStub.restore();
+			}
+		});
+
+		it("ignores stale in-flight load results superseded by a newer load", async () => {
+			let resolveFirst!: (buffer: AudioBuffer) => void;
+			let resolveSecond!: (buffer: AudioBuffer) => void;
+			const firstPromise = new Promise<AudioBuffer>((resolve) => {
+				resolveFirst = resolve;
+			});
+			const secondPromise = new Promise<AudioBuffer>((resolve) => {
+				resolveSecond = resolve;
+			});
+			const loadStub = sinon.stub(ToneAudioBuffer, "load");
+			loadStub.onFirstCall().returns(firstPromise);
+			loadStub.onSecondCall().returns(secondPromise);
+
+			const firstDecoded = getContext().createBuffer(
+				1,
+				64,
+				getContext().sampleRate
+			);
+			const secondDecoded = getContext().createBuffer(
+				1,
+				128,
+				getContext().sampleRate
+			);
+			let onloadCount = 0;
+
+			try {
+				const buffer = new ToneAudioBuffer();
+				buffer.onload = () => {
+					onloadCount++;
+				};
+				const firstLoad = buffer.load("slow.wav");
+				const secondLoad = buffer.load("fast.wav");
+
+				resolveSecond(secondDecoded);
+				await secondLoad;
+				expect(buffer.get()).to.equal(secondDecoded);
+				expect(onloadCount).to.equal(1);
+
+				resolveFirst(firstDecoded);
+				await firstLoad;
+				expect(buffer.get()).to.equal(secondDecoded);
+				expect(onloadCount).to.equal(1);
+
+				buffer.dispose();
+			} finally {
+				loadStub.restore();
+			}
 		});
 	});
 });

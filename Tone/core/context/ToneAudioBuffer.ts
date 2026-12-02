@@ -37,6 +37,11 @@ export class ToneAudioBuffer extends Tone {
 	private _reversed!: boolean;
 
 	/**
+	 * Monotonic counter used to invalidate superseded or disposed loads.
+	 */
+	private _loadGeneration = 0;
+
+	/**
 	 * Callback when the buffer is loaded.
 	 */
 	onload: (buffer: ToneAudioBuffer) => void = noOp;
@@ -69,7 +74,13 @@ export class ToneAudioBuffer extends Tone {
 
 		if (isString(options.url)) {
 			// initiate the download
-			this.load(options.url).catch(options.onerror);
+			const loadPromise = this.load(options.url);
+			const loadGeneration = this._loadGeneration;
+			loadPromise.catch((error) => {
+				if (!this.disposed && loadGeneration === this._loadGeneration) {
+					options.onerror(error);
+				}
+			});
 		} else if (options.url) {
 			this.set(options.url);
 		}
@@ -91,29 +102,45 @@ export class ToneAudioBuffer extends Tone {
 	}
 
 	/**
+	 * Apply a decoded AudioBuffer directly without changing the active load generation.
+	 */
+	private _applyBuffer(buffer: AudioBuffer | undefined): void {
+		this._buffer = buffer;
+		if (this._reversed) {
+			this._reverse();
+		}
+	}
+
+	/**
 	 * Pass in an AudioBuffer or ToneAudioBuffer to set the value of this buffer.
 	 */
 	set(buffer: AudioBuffer | ToneAudioBuffer): this {
+		if (this.disposed) {
+			return this;
+		}
+		const loadGeneration = ++this._loadGeneration;
 		if (buffer instanceof ToneAudioBuffer) {
 			// if it's loaded, set it
 			if (buffer.loaded) {
-				this._buffer = buffer.get();
-			} else {
+				this._applyBuffer(buffer.get());
+			} else if (!buffer.disposed) {
 				// Chain so a wrapper does not replace the buffer's own onload.
 				// An early note constructs that wrapper before the fetch finishes.
 				const previousOnload = buffer.onload;
 				buffer.onload = () => {
 					previousOnload.call(buffer, buffer);
-					this.set(buffer);
-					this.onload(this);
+					if (
+						!this.disposed &&
+						loadGeneration === this._loadGeneration &&
+						buffer.loaded
+					) {
+						this._applyBuffer(buffer.get());
+						this.onload(this);
+					}
 				};
 			}
 		} else {
-			this._buffer = buffer;
-		}
-		// reverse it initially
-		if (this._reversed) {
-			this._reverse();
+			this._applyBuffer(buffer);
 		}
 		return this;
 	}
@@ -132,9 +159,16 @@ export class ToneAudioBuffer extends Tone {
 	 * @returns A Promise which resolves with this ToneAudioBuffer
 	 */
 	async load(url: string): Promise<this> {
+		if (this.disposed) {
+			return this;
+		}
+		const loadGeneration = ++this._loadGeneration;
 		const doneLoading: Promise<void> = ToneAudioBuffer.load(url).then(
 			(audioBuffer) => {
-				this.set(audioBuffer);
+				if (this.disposed || loadGeneration !== this._loadGeneration) {
+					return;
+				}
+				this._applyBuffer(audioBuffer);
 				// invoke the onload method
 				this.onload(this);
 			}
@@ -145,7 +179,9 @@ export class ToneAudioBuffer extends Tone {
 		} finally {
 			// remove the downloaded file
 			const index = ToneAudioBuffer.downloads.indexOf(doneLoading);
-			ToneAudioBuffer.downloads.splice(index, 1);
+			if (index !== -1) {
+				ToneAudioBuffer.downloads.splice(index, 1);
+			}
 		}
 		return this;
 	}
@@ -155,7 +191,9 @@ export class ToneAudioBuffer extends Tone {
 	 */
 	dispose(): this {
 		super.dispose();
+		this._loadGeneration++;
 		this._buffer = undefined;
+		this.onload = noOp;
 		return this;
 	}
 
