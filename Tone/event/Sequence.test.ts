@@ -159,6 +159,199 @@ describe("Sequence", () => {
 				seq.dispose();
 			});
 		});
+
+		it("clears events array and prevents callbacks from firing", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4"],
+					"8n"
+				).start(0);
+				seq.clear();
+				expect(seq.events).to.deep.equal([]);
+				expect(seq.events.length).to.equal(0);
+				expect(seq.length).to.equal(0);
+				transport.start(0);
+			}, 0.8);
+			expect(calls).to.deep.equal([]);
+		});
+
+		it("does not resurrect cleared notes on index assignment after clear", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4"],
+					"8n"
+				).start(0);
+				seq.clear();
+				seq.events[0] = "A4";
+				expect(seq.events).to.deep.equal(["A4"]);
+				expect(seq.length).to.equal(1);
+				transport.start(0);
+			}, 0.65);
+
+			const expected: Array<[number, string]> = [
+				[0, "A4"],
+				[0.25, "A4"],
+				[0.5, "A4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("does not resurrect cleared notes on push after clear", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4"],
+					"8n"
+				).start(0);
+				seq.clear();
+				seq.events.push("A4");
+				expect(seq.events).to.deep.equal(["A4"]);
+				expect(seq.length).to.equal(1);
+				transport.start(0);
+			}, 0.65);
+
+			const expected: Array<[number, string]> = [
+				[0, "A4"],
+				[0.25, "A4"],
+				[0.5, "A4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("clears nested sub-array events without resurrecting nested notes", async () => {
+			const source = ["C4", ["E4", "G4"], "B4"];
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					source,
+					"8n"
+				).start(0);
+				expect(seq.length).to.equal(4);
+				seq.clear();
+				expect(seq.events).to.deep.equal([]);
+				expect(seq.length).to.equal(0);
+				seq.events.push(["D4", "F4"]);
+				expect(seq.events).to.deep.equal([["D4", "F4"]]);
+				expect(seq.length).to.equal(2);
+				seq.loop = false;
+				transport.start(0);
+			}, 0.65);
+
+			expect(source).to.deep.equal(["C4", ["E4", "G4"], "B4"]);
+			const expected: Array<[number, string]> = [
+				[0, "D4"],
+				[0.125, "F4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("preserves explicit loopEnd across clear and subsequent mutations", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>({
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+					events: ["C4", "E4", "G4"],
+					loop: true,
+					loopEnd: 4,
+					subdivision: "8n",
+				}).start(0);
+				seq.clear();
+				expect(seq.loopEnd).to.equal(4);
+				expect(seq.events).to.deep.equal([]);
+				expect(seq.length).to.equal(0);
+				seq.events[0] = "A4";
+				expect(seq.loopEnd).to.equal(4);
+				expect(seq.events).to.deep.equal(["A4"]);
+				expect(seq.length).to.equal(1);
+				transport.start(0);
+			}, 1.35);
+
+			const expected: Array<[number, string]> = [
+				[0, "A4"],
+				[1, "A4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("replaces events via setter and disposes cleanly after clear", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4"],
+					"8n"
+				).start(0);
+				seq.events = ["D4", "F4"];
+				expect(seq.events).to.deep.equal(["D4", "F4"]);
+				expect(seq.length).to.equal(2);
+				transport.start(0);
+			}, 0.9);
+
+			const expected: Array<[number, string]> = [
+				[0, "D4"],
+				[0.25, "F4"],
+				[0.5, "D4"],
+				[0.75, "F4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+
+			await Offline(() => {
+				const seq = new Sequence<string>(
+					noOp,
+					["C4", ["E4", "G4"], "B4"],
+					"8n"
+				);
+				seq.clear();
+				expect(seq.events).to.deep.equal([]);
+				expect(seq.length).to.equal(0);
+				seq.dispose();
+				expect(seq.disposed).to.be.true;
+			});
+		});
 	});
 	context("Sequence callback", () => {
 		it("invokes the callback after it's started", async () => {

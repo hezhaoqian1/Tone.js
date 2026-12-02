@@ -128,7 +128,6 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 		return this._events;
 	}
 	set events(s) {
-		this.clear();
 		this._events = this._createSequence(s);
 		this._eventsArray = this._events;
 		this._eventsUpdated();
@@ -260,7 +259,7 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	 * Clear all of the events
 	 */
 	clear(): this {
-		this._part.clear();
+		this.events = [];
 		return this;
 	}
 
