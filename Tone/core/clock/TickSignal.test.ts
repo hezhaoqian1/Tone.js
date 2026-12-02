@@ -1,7 +1,11 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
+import { Signal } from "../../signal/Signal.js";
+import { ToneConstantSource } from "../../signal/ToneConstantSource.js";
+import { Context } from "../context/Context.js";
 import { TickSignal } from "./TickSignal.js";
 
 describe("TickSignal", () => {
@@ -563,6 +567,166 @@ describe("TickSignal", () => {
 				);
 				tickSignal.dispose();
 			});
+		});
+	});
+
+	context("Suspended AudioContext, range bounds, and overrides", () => {
+		it("keeps TickParam swappable onto the live ConstantSourceNode when resumed from a suspended context", async () => {
+			const context = new Context();
+			let signal: TickSignal<"bpm"> | undefined;
+			let modulator: Signal | undefined;
+			let modulated: TickSignal<"bpm"> | undefined;
+			const origCreate = context.createConstantSource.bind(context);
+			const offsetSpies = new Map<AudioParam, sinon.SinonSpy>();
+			const createStub = sinon
+				.stub(context, "createConstantSource")
+				.callsFake(() => {
+					const node = origCreate();
+					offsetSpies.set(
+						node.offset,
+						sinon.spy(node.offset, "setValueAtTime")
+					);
+					return node;
+				});
+			try {
+				expect(context.state).to.equal("suspended");
+				signal = new TickSignal({
+					context,
+					multiplier: 10,
+					units: "bpm",
+					value: 120,
+				});
+				signal.setValueAtTime(180, 0);
+				// Also verify Transport.bpm initialized while context is suspended
+				const transport = context.transport;
+
+				// Also verify a modulator connected while suspended preserves override across resume
+				modulated = new TickSignal({
+					context,
+					multiplier: 10,
+					units: "bpm",
+					value: 120,
+				});
+				modulator = new Signal({ context, value: 5 });
+				modulator.connect(modulated);
+
+				await context.resume();
+
+				const sigInternals = signal as unknown as {
+					_constantSource: { _source?: ConstantSourceNode };
+					_param: { _getNativeParam(): AudioParam };
+				};
+				expect(sigInternals._constantSource._source).to.not.be
+					.undefined;
+				const sigNative = sigInternals._constantSource._source!.offset;
+				expect(
+					sigInternals._param._getNativeParam() === sigNative
+				).to.equal(true);
+				const sigSpy = offsetSpies.get(sigNative)!;
+				expect(sigSpy.callCount).to.be.greaterThan(0);
+				expect(sigSpy.lastCall.args[0]).to.be.closeTo(30, 1e-6);
+
+				signal.setValueAtTime(240, 0.5);
+				expect(sigSpy.lastCall.args[0]).to.be.closeTo(40, 1e-6);
+				expect(sigSpy.lastCall.args[1]).to.equal(0.5);
+
+				const bpmInternals = transport.bpm as unknown as {
+					_constantSource: { _source?: ConstantSourceNode };
+					_param: { _getNativeParam(): AudioParam };
+				};
+				expect(bpmInternals._constantSource._source).to.not.be
+					.undefined;
+				const bpmNative = bpmInternals._constantSource._source!.offset;
+				expect(
+					bpmInternals._param._getNativeParam() === bpmNative
+				).to.equal(true);
+				const bpmSpy = offsetSpies.get(bpmNative)!;
+				expect(bpmSpy.callCount).to.be.greaterThan(0);
+				expect(bpmSpy.lastCall.args[0]).to.be.closeTo(384, 1e-6);
+
+				const modInternals = modulated as unknown as {
+					_constantSource: { _source?: ConstantSourceNode };
+					_param: { _getNativeParam(): AudioParam };
+				};
+				const modNative = modInternals._constantSource._source!.offset;
+				expect(
+					modInternals._param._getNativeParam() === modNative
+				).to.equal(true);
+				expect(modulated.overridden).to.equal(true);
+				const modSpy = offsetSpies.get(modNative)!;
+				expect(modSpy.lastCall.args[0]).to.equal(0);
+				modulator.disconnect(modulated);
+				expect(modulated.overridden).to.equal(false);
+				expect(modSpy.lastCall.args[0]).to.be.closeTo(20, 1e-6);
+			} finally {
+				createStub.restore();
+				offsetSpies.forEach((spy) => spy.restore());
+				modulator?.dispose();
+				modulated?.dispose();
+				signal?.dispose();
+				await context.close();
+				context.dispose();
+			}
+		});
+
+		it("forwards minValue and maxValue and disposes internal ConstantSource on constructor error", async () => {
+			const bounded = new TickSignal({
+				maxValue: 200,
+				minValue: 40,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				expect(bounded.minValue).to.equal(40);
+				expect(bounded.maxValue).to.equal(200);
+				expect(() => bounded.setValueAtTime(300, 0)).to.throw(
+					RangeError
+				);
+			} finally {
+				bounded.dispose();
+			}
+
+			const context = new Context();
+			const startSpy = sinon.spy(ConstantSourceNode.prototype, "start");
+			const disposeSpy = sinon.spy(
+				ToneConstantSource.prototype,
+				"dispose"
+			);
+			try {
+				expect(
+					() =>
+						new TickSignal({
+							context,
+							multiplier: Infinity,
+							units: "bpm",
+							value: 120,
+						})
+				).to.throw();
+				expect(disposeSpy.callCount).to.equal(1);
+				await context.resume();
+				expect(startSpy.callCount).to.equal(0);
+			} finally {
+				startSpy.restore();
+				disposeSpy.restore();
+				await context.close();
+				context.dispose();
+			}
+		});
+
+		it("ignores scheduled values on an overridden bpm TickSignal", async () => {
+			const buffer = await Offline((context) => {
+				const bpmSignal = new TickSignal({
+					context,
+					multiplier: 10,
+					units: "bpm",
+					value: 120,
+				}).toDestination();
+				const mod = new Signal({ context, value: 5 });
+				mod.connect(bpmSignal);
+				bpmSignal.setValueAtTime(180, 0);
+			}, 0.05);
+			expect(buffer.getValueAtTime(0.02)).to.be.closeTo(5, 0.01);
 		});
 	});
 });

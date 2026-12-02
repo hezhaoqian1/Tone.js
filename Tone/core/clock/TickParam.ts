@@ -75,13 +75,12 @@ export class TickParam<
 		// clear the ticks from the beginning
 		this._events.cancel(0);
 		// set an initial event
-		this._events.add({
-			ticks: 0,
-			time: 0,
-			type: "setValueAtTime",
-			value: this._fromType(options.value),
-		});
-		this.setValueAtTime(options.value, 0);
+		try {
+			this.setValueAtTime(options.value, 0);
+		} catch (error) {
+			this.dispose();
+			throw error;
+		}
 	}
 
 	static getDefaults(): TickParamOptions<any> {
@@ -172,11 +171,20 @@ export class TickParam<
 		// approximate it with multiple linear ramps
 		const computedTime = this.toSeconds(time);
 		const computedVal = this._fromType(value);
+		assert(
+			isFinite(computedVal) && isFinite(computedTime),
+			`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
+		);
+		this._assertRange(computedVal);
+		assertRange(computedTime, 0);
 
 		// start from previously scheduled value
-		const prevEvent = this._events.get(
+		let prevEvent = this._events.get(
 			computedTime
 		) as TickAutomationEvent | null;
+		while (prevEvent && prevEvent.time > computedTime) {
+			prevEvent = this._events.previousEvent(prevEvent);
+		}
 		if (!prevEvent || computedTime <= prevEvent.time) {
 			return this.setValueAtTime(value, computedTime);
 		}
@@ -186,7 +194,8 @@ export class TickParam<
 		);
 		const segmentDur = (computedTime - prevEvent.time) / segments;
 		for (let i = 0; i <= segments; i++) {
-			const segTime = segmentDur * i + prevEvent.time;
+			const segTime =
+				i === segments ? computedTime : segmentDur * i + prevEvent.time;
 			const rampVal = this._exponentialInterpolate(
 				prevEvent.time,
 				prevEvent.value,
@@ -244,7 +253,9 @@ export class TickParam<
 			event = this._events.previousEvent(event);
 		}
 		if (event === null) {
-			return Math.max(computedTime, 0) * this._initialValue;
+			return this._initialValue === 0
+				? 0
+				: Math.max(computedTime, 0) * this._initialValue;
 		}
 		const dt = Math.max(computedTime - event.time, 0);
 		if (dt === 0) {
@@ -263,6 +274,9 @@ export class TickParam<
 				computedTime
 			);
 			return Math.max(event.ticks + 0.5 * dt * (event.value + val1), 0);
+		}
+		if (event.value === 0) {
+			return Math.max(event.ticks, 0);
 		}
 		return Math.max(event.ticks + dt * event.value, 0);
 	}
@@ -328,7 +342,7 @@ export class TickParam<
 				return before.time + (tick - before.ticks) / before.value;
 			}
 		} else {
-			return tick / this._initialValue;
+			return tick === 0 ? 0 : tick / this._initialValue;
 		}
 	}
 
@@ -443,7 +457,9 @@ export class TickParam<
 	 * Convert from the type when the unit value is BPM
 	 */
 	protected _fromType(val: UnitMap[TypeName]): number {
-		if (this.units === "bpm" && this.multiplier) {
+		if (this.overridden) {
+			return 0;
+		} else if (this.units === "bpm" && this.multiplier) {
 			return 1 / (60 / val / this.multiplier);
 		} else {
 			return super._fromType(val);

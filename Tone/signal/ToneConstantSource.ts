@@ -131,11 +131,33 @@ export class ToneConstantSource<
 		}
 	}
 
+	/**
+	 * Replace the offset Param wrapper while preserving suspended-context swapping.
+	 * @internal
+	 */
+	_replaceOffsetParam<P extends Param<TypeName>>(
+		factory: (param: AudioParam, swappable: boolean) => P
+	): P {
+		const oldOffset = this.offset;
+		const swappable = !this._source;
+		const nativeParam = this._source
+			? this._source.offset
+			: oldOffset._getNativeParam();
+		const nextOffset = factory(nativeParam, swappable);
+		if (!oldOffset.disposed) {
+			oldOffset.dispose();
+		}
+		(this as { offset: Param<TypeName> }).offset = nextOffset;
+		return nextOffset;
+	}
+
 	dispose(): this {
 		super.dispose();
 		this._stopSource();
 		this._source?.disconnect();
-		this.offset.dispose();
+		if (!this.offset.disposed) {
+			this.offset.dispose();
+		}
 		return this;
 	}
 }

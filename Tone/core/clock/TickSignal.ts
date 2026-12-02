@@ -43,14 +43,25 @@ export class TickSignal<
 		);
 		super(options);
 
-		this.input = this._param = new TickParam({
-			context: this.context,
-			convert: options.convert,
-			multiplier: options.multiplier,
-			param: this._constantSource.offset,
-			units: options.units,
-			value: options.value,
-		});
+		try {
+			this.input = this._param = this._constantSource._replaceOffsetParam(
+				(param, swappable) =>
+					new TickParam({
+						context: this.context,
+						convert: options.convert,
+						maxValue: options.maxValue,
+						minValue: options.minValue,
+						multiplier: options.multiplier,
+						param,
+						swappable,
+						units: options.units,
+						value: options.value,
+					})
+			);
+		} catch (error) {
+			super.dispose();
+			throw error;
+		}
 	}
 
 	static getDefaults(): TickSignalOptions<any> {
@@ -100,7 +111,9 @@ export class TickSignal<
 
 	dispose(): this {
 		super.dispose();
-		this._param.dispose();
+		if (!this._param.disposed) {
+			this._param.dispose();
+		}
 		return this;
 	}
 }

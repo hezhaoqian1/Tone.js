@@ -2,7 +2,9 @@ import { expect } from "chai";
 
 import { BasicTests, testAudioContext } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
+import { getAttachedParams } from "../context/Param.js";
 import { TickParam } from "./TickParam.js";
+import { TickSignal } from "./TickSignal.js";
 
 describe("TickParam", () => {
 	// sanity checks
@@ -723,6 +725,100 @@ describe("TickParam", () => {
 			} finally {
 				param.dispose();
 			}
+		});
+
+		it("validates exponentialRampToValueAtTime atomically, avoids sub-epsilon lookahead, and pins the final timestamp", async () => {
+			const param = new TickParam({
+				context: testAudioContext,
+				param: testAudioContext.createOscillator().frequency,
+				units: "hertz",
+				value: 1,
+			});
+			try {
+				const events = (
+					param as unknown as { _events: { length: number } }
+				)._events;
+				const initialLength = events.length;
+				expect(initialLength).to.equal(1);
+				for (const badVal of [-10, NaN, Infinity]) {
+					expect(() =>
+						param.exponentialRampToValueAtTime(badVal, 2)
+					).to.throw();
+				}
+				for (const badTime of [-1, NaN, Infinity]) {
+					expect(() =>
+						param.exponentialRampToValueAtTime(4, badTime)
+					).to.throw();
+				}
+				expect(events.length).to.equal(initialLength);
+
+				// Sub-epsilon lookahead must not collapse ramp into a step
+				param.setValueAtTime(10, 2);
+				param.exponentialRampToValueAtTime(4, 2 - 5e-7);
+				expect(param.getValueAtTime(1)).to.be.closeTo(2, 0.05);
+			} finally {
+				param.dispose();
+			}
+
+			// Endpoint pinning: 0.3 -> 0.9 must not overshoot 0.9 and clobber setValueAtTime(1, 0.9)
+			const buffer = await Offline((context) => {
+				const sig = new TickSignal({
+					context,
+					value: 1,
+				}).toDestination();
+				sig.setValueAtTime(1, 0.3);
+				sig.exponentialRampToValueAtTime(4, 0.9);
+				sig.setValueAtTime(1, 0.9);
+			}, 1.0);
+			expect(buffer.getValueAtTime(0.95)).to.be.closeTo(1, 0.01);
+		});
+
+		it("avoids NaN for infinite queries at 0 frequency and cleared 0-default getTimeOfTick(0), and cleans up on constructor error", () => {
+			const param = new TickParam({
+				context: testAudioContext,
+				multiplier: 192,
+				param: testAudioContext.createOscillator().frequency,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				param.setValueAtTime(120, 0);
+				param.setValueAtTime(0, 1);
+				expect(param.getTicksAtTime(Infinity)).to.equal(384);
+				expect(param.timeToTicks(Infinity, 0)).to.equal(384);
+				expect(param.timeToTicks(Infinity, 2)).to.equal(0);
+			} finally {
+				param.dispose();
+			}
+
+			const zeroDefault = new TickParam({
+				context: testAudioContext,
+				param: testAudioContext.createDelay().delayTime,
+				units: "hertz",
+				value: 0,
+			});
+			try {
+				zeroDefault.cancelScheduledValues(0);
+				expect(zeroDefault.getTicksAtTime(Infinity)).to.equal(0);
+				expect(zeroDefault.getTimeOfTick(0)).to.equal(0);
+				expect(zeroDefault.getTimeOfTick(1)).to.equal(Infinity);
+			} finally {
+				zeroDefault.dispose();
+			}
+
+			const nativeParam = testAudioContext.createGain().gain;
+			expect(
+				() =>
+					new TickParam({
+						context: testAudioContext,
+						multiplier: Infinity,
+						param: nativeParam,
+						swappable: true,
+						units: "bpm",
+						value: 120,
+					})
+			).to.throw();
+			expect(getAttachedParams(nativeParam)).to.be.undefined;
 		});
 	});
 });
