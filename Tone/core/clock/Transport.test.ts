@@ -280,6 +280,138 @@ describe("Transport", () => {
 			expect(snapUpCount).to.equal(1);
 			expect(snapUpTime).to.be.closeTo(1 / 384, 1e-4);
 		});
+
+		it("does not fire scheduled events after stop or pause inside loop callbacks", async () => {
+			const stopInLoopTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.setLoopPoints(0, "4n");
+				transport.loop = true;
+				transport.schedule((time) => {
+					stopInLoopTimes.push(time);
+				}, 0);
+				transport.on("loop", (time) => {
+					transport.stop(time);
+				});
+				transport.start(0);
+			}, 0.75);
+			expect(stopInLoopTimes).to.have.length(1);
+			expect(stopInLoopTimes[0]).to.be.closeTo(0, 1e-4);
+
+			const pauseInLoopTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.setLoopPoints(0, "4n");
+				transport.loop = true;
+				transport.schedule((time) => {
+					pauseInLoopTimes.push(time);
+				}, 0);
+				transport.on("loop", (time) => {
+					transport.pause(time);
+				});
+				transport.start(0);
+			}, 0.75);
+			expect(pauseInLoopTimes).to.have.length(1);
+			expect(pauseInLoopTimes[0]).to.be.closeTo(0, 1e-4);
+
+			const loopEndStopEvents: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.setLoopPoints(0, "4n");
+				transport.loop = true;
+				transport.schedule(() => {
+					loopEndStopEvents.push("start");
+				}, 0);
+				transport.schedule(() => {
+					loopEndStopEvents.push("quarter");
+				}, "4n");
+				transport.on("loopEnd", (time) => {
+					loopEndStopEvents.push("loopEnd");
+					transport.stop(time);
+				});
+				transport.on("loopStart", () => {
+					loopEndStopEvents.push("loopStart");
+				});
+				transport.on("loop", () => {
+					loopEndStopEvents.push("loop");
+				});
+				transport.start(0);
+			}, 0.75);
+			expect(loopEndStopEvents).to.deep.equal(["start", "loopEnd"]);
+
+			const loopStartStopEvents: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.setLoopPoints(0, "4n");
+				transport.loop = true;
+				transport.schedule(() => {
+					loopStartStopEvents.push("start");
+				}, 0);
+				transport.on("loopEnd", () => {
+					loopStartStopEvents.push("loopEnd");
+				});
+				transport.on("loopStart", (time) => {
+					loopStartStopEvents.push("loopStart");
+					transport.stop(time);
+				});
+				transport.on("loop", () => {
+					loopStartStopEvents.push("loop");
+				});
+				transport.start(0);
+			}, 0.75);
+			expect(loopStartStopEvents).to.deep.equal([
+				"start",
+				"loopEnd",
+				"loopStart",
+			]);
+		});
+
+		it("cancels loop wrap when loop is disabled inside loopEnd", async () => {
+			let loopEndCount = 0;
+			let loopStartCount = 0;
+			let loopCount = 0;
+			let finalLoopState = true;
+			const startTimes: number[] = [];
+			const quarterTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.setLoopPoints(0, "4n");
+				transport.loop = true;
+				transport.on("loopEnd", () => {
+					loopEndCount++;
+					transport.loop = false;
+				});
+				transport.on("loopStart", () => {
+					loopStartCount++;
+				});
+				transport.on("loop", () => {
+					loopCount++;
+				});
+				transport.schedule((time) => {
+					startTimes.push(time);
+				}, 0);
+				transport.schedule((time) => {
+					quarterTimes.push(time);
+				}, "4n");
+				transport.start(0);
+				return atTime(0.7, () => {
+					finalLoopState = transport.loop;
+				});
+			}, 0.8);
+			expect(loopEndCount).to.equal(1);
+			expect(loopStartCount).to.equal(0);
+			expect(loopCount).to.equal(0);
+			expect(finalLoopState).to.equal(false);
+			expect(startTimes).to.have.length(1);
+			expect(startTimes[0]).to.be.closeTo(0, 1e-4);
+			expect(quarterTimes).to.have.length(1);
+			expect(quarterTimes[0]).to.be.closeTo(0.5, 1e-4);
+		});
 	});
 
 	context("nextSubdivision", () => {
@@ -1229,6 +1361,76 @@ describe("Transport", () => {
 			expect(fracMidTick[0]).to.be.closeTo(38.1 / 384, 1e-6);
 			expect(fracMidTick[1]).to.be.closeTo(38.2 / 384, 1e-6);
 			expect(fracMidTick[2]).to.be.closeTo(0.1, 1e-6);
+		});
+
+		it("suppresses remaining sibling events in the same tick bucket after stop or pause", async () => {
+			const stopLog: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					stopLog.push("A");
+					transport.stop(time);
+				}, 0);
+				transport.schedule(() => {
+					stopLog.push("B");
+				}, 0);
+				transport.schedule(() => {
+					stopLog.push("C");
+				}, "0.5i");
+				transport.start(0);
+			}, 0.1);
+			expect(stopLog).to.deep.equal(["A"]);
+
+			const pauseLog: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					pauseLog.push("A");
+					transport.pause(time);
+				}, 0);
+				transport.schedule(() => {
+					pauseLog.push("B");
+				}, 0);
+				transport.schedule(() => {
+					pauseLog.push("C");
+				}, "0.5i");
+				transport.start(0);
+			}, 0.1);
+			expect(pauseLog).to.deep.equal(["A"]);
+
+			const subTickLog: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					subTickLog.push("A");
+					transport.stop(time);
+				}, "0.2i");
+				transport.schedule(() => {
+					subTickLog.push("B");
+				}, "0.5i");
+				transport.start(0);
+			}, 0.1);
+			expect(subTickLog).to.deep.equal(["A"]);
+
+			const swungLog: string[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => {
+					swungLog.push("A");
+					transport.stop(time);
+				}, "8n");
+				transport.schedule(() => {
+					swungLog.push("B");
+				}, "8n");
+				transport.start(0);
+			}, 0.6);
+			expect(swungLog).to.deep.equal(["A"]);
 		});
 	});
 

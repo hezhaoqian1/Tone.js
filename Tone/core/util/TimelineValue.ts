@@ -44,6 +44,14 @@ export class TimelineValue<Type> extends Tone {
 	}
 
 	/**
+	 * Cancel events at and after the given time
+	 */
+	cancel(after: Seconds): this {
+		this._timeline.cancel(after);
+		return this;
+	}
+
+	/**
 	 * Get the value at the given time
 	 */
 	get(time: Seconds): Type {

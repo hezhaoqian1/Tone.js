@@ -116,6 +116,11 @@ export class TransportInstance
 	 */
 	private _loopEnd: Ticks = 0;
 
+	/**
+	 * The AudioContext timestamp of the tick currently being processed, or null outside `_processTick`.
+	 */
+	private _activeTickTime: Seconds | null = null;
+
 	//-------------------------------------
 	// 	CLOCK/TEMPO
 	//-------------------------------------
@@ -278,118 +283,175 @@ export class TransportInstance
 	 * @param  tickTime clock relative tick time
 	 */
 	private _processTick(tickTime: Seconds, ticks: Ticks = 0): void {
-		let exactTicks = this._snapIntegerTick(
-			this._clock.getTicksAtTime(tickTime)
-		);
-		// do the loop test
-		const isLooping = this._loop.get(tickTime);
-		if (isLooping && GTE(exactTicks, this._loopEnd)) {
-			this.emit("loopEnd", tickTime);
-			this._clock.setTicksAtTime(this._loopStart, tickTime);
-			exactTicks = this._snapIntegerTick(this._loopStart);
-			this.emit(
-				"loopStart",
-				tickTime,
-				this._clock.getSecondsAtTime(tickTime)
+		const prevActiveTickTime = this._activeTickTime;
+		this._activeTickTime = tickTime;
+		try {
+			let exactTicks = this._snapIntegerTick(
+				this._clock.getTicksAtTime(tickTime)
 			);
-			this.emit("loop", tickTime);
-		}
-		if (this.disposed) {
-			return;
-		}
-		const floorTick = Math.floor(exactTicks);
-		const frac = exactTicks - floorTick;
-		if (frac === 0) {
-			ticks = floorTick;
-			const swungTime = tickTime + this._getSwingOffset(ticks);
-			// invoke the timeline events scheduled on this tick
-			enterScheduledCallback(true);
-			try {
-				this._timeline.forEachAtTime(ticks, (event) => {
+			// do the loop test
+			if (this._loop.get(tickTime) && GTE(exactTicks, this._loopEnd)) {
+				this.emit("loopEnd", tickTime);
+				if (
+					this.disposed ||
+					this._clock.getExactStateAtTime(tickTime) !== "started"
+				) {
+					return;
+				}
+				exactTicks = this._snapIntegerTick(
+					this._clock.getTicksAtTime(tickTime)
+				);
+				if (
+					this._loop.get(tickTime) &&
+					GTE(exactTicks, this._loopEnd)
+				) {
+					this._clock.setTicksAtTime(this._loopStart, tickTime);
+					exactTicks = this._snapIntegerTick(this._loopStart);
+					this.emit(
+						"loopStart",
+						tickTime,
+						this._clock.getSecondsAtTime(tickTime)
+					);
 					if (
 						this.disposed ||
-						(isLooping &&
-							GT(this._loopEnd, exactTicks) &&
-							GTE(event.floatTime, this._loopEnd))
+						this._clock.getExactStateAtTime(tickTime) !== "started"
 					) {
 						return;
 					}
-					event.invoke(swungTime);
-				});
-			} finally {
-				enterScheduledCallback(false);
+					this.emit("loop", tickTime);
+				}
 			}
-		} else {
-			const snapTol = this._tickSnapTolerance(exactTicks);
-			const lowerBound = exactTicks - snapTol;
-			const nextExactTicks = this._snapIntegerTick(exactTicks + 1);
-			const upperBound =
-				nextExactTicks === Math.floor(nextExactTicks)
-					? nextExactTicks
-					: Math.max(
-							floorTick + 1,
-							nextExactTicks -
-								this._tickSnapTolerance(nextExactTicks)
+			if (
+				this.disposed ||
+				this._clock.getExactStateAtTime(tickTime) !== "started"
+			) {
+				return;
+			}
+			const floorTick = Math.floor(exactTicks);
+			const frac = exactTicks - floorTick;
+			if (frac === 0) {
+				ticks = floorTick;
+				const swungTime = tickTime + this._getSwingOffset(ticks);
+				// invoke the timeline events scheduled on this tick
+				enterScheduledCallback(true);
+				try {
+					this._timeline.forEachAtTime(ticks, (event) => {
+						if (
+							this.disposed ||
+							this._clock.getExactStateAtTime(tickTime) !==
+								"started" ||
+							(this._loop.get(tickTime) &&
+								GT(this._loopEnd, exactTicks) &&
+								GTE(event.floatTime, this._loopEnd))
+						) {
+							return;
+						}
+						const invokeTime = event.resolveInvokeTime(swungTime);
+						if (
+							invokeTime === null ||
+							(invokeTime !== tickTime &&
+								this._clock.getExactStateAtTime(invokeTime) !==
+									"started")
+						) {
+							return;
+						}
+						event.invokeAtTime(invokeTime);
+					});
+				} finally {
+					enterScheduledCallback(false);
+				}
+			} else {
+				const snapTol = this._tickSnapTolerance(exactTicks);
+				const lowerBound = exactTicks - snapTol;
+				const nextExactTicks = this._snapIntegerTick(exactTicks + 1);
+				const upperBound =
+					nextExactTicks === Math.floor(nextExactTicks)
+						? nextExactTicks
+						: Math.max(
+								floorTick + 1,
+								nextExactTicks -
+									this._tickSnapTolerance(nextExactTicks)
+							);
+				const tickDuration = this.bpm.getDurationOfTicks(1, tickTime);
+				const invokeInWindow = (
+					bucketTick: Ticks,
+					checkLower: boolean
+				): void => {
+					const swingOffset = this._getSwingOffset(bucketTick);
+					this._timeline.forEachAtTime(bucketTick, (event) => {
+						if (
+							this.disposed ||
+							this._clock.getExactStateAtTime(tickTime) !==
+								"started" ||
+							(checkLower && event.floatTime < lowerBound) ||
+							event.floatTime >= upperBound ||
+							(this._loop.get(tickTime) &&
+								GT(this._loopEnd, exactTicks) &&
+								GTE(event.floatTime, this._loopEnd))
+						) {
+							return;
+						}
+						const tickDelta = Math.max(
+							0,
+							event.floatTime - exactTicks
 						);
-			const hasLoopEnd = isLooping && GT(this._loopEnd, exactTicks);
-			const tickDuration = this.bpm.getDurationOfTicks(1, tickTime);
-			const invokeInWindow = (
-				bucketTick: Ticks,
-				checkLower: boolean
-			): void => {
-				const swingOffset = this._getSwingOffset(bucketTick);
-				this._timeline.forEachAtTime(bucketTick, (event) => {
-					if (
-						this.disposed ||
-						(checkLower && event.floatTime < lowerBound) ||
-						event.floatTime >= upperBound ||
-						(hasLoopEnd && GTE(event.floatTime, this._loopEnd))
-					) {
-						return;
-					}
-					const tickDelta = Math.max(0, event.floatTime - exactTicks);
-					let deltaDuration: Seconds;
-					if (tickDelta === 0) {
-						deltaDuration = 0;
-					} else if (isFinite(tickDuration)) {
-						deltaDuration = tickDelta * tickDuration;
-					} else {
-						deltaDuration = this.bpm.getDurationOfTicks(
-							tickDelta,
-							tickTime
-						);
-						if (!isFinite(deltaDuration)) {
+						let deltaDuration: Seconds;
+						if (tickDelta === 0) {
+							deltaDuration = 0;
+						} else if (isFinite(tickDuration)) {
+							deltaDuration = tickDelta * tickDuration;
+						} else {
 							deltaDuration = this.bpm.getDurationOfTicks(
-								Math.max(0, tickDelta - snapTol),
+								tickDelta,
 								tickTime
 							);
 							if (!isFinite(deltaDuration)) {
-								return;
+								deltaDuration = this.bpm.getDurationOfTicks(
+									Math.max(0, tickDelta - snapTol),
+									tickTime
+								);
+								if (!isFinite(deltaDuration)) {
+									return;
+								}
 							}
+							deltaDuration = Math.max(0, deltaDuration);
 						}
-						deltaDuration = Math.max(0, deltaDuration);
+						const eventTime = tickTime + deltaDuration;
+						const invokeTime = eventTime + swingOffset;
+						if (
+							(eventTime !== tickTime &&
+								this._clock.getStateAtTime(eventTime) !==
+									"started") ||
+							this._clock.getExactStateAtTime(eventTime) !==
+								"started" ||
+							(invokeTime !== eventTime &&
+								this._clock.getExactStateAtTime(invokeTime) !==
+									"started")
+						) {
+							return;
+						}
+						event.invokeAtTime(invokeTime);
+					});
+				};
+				enterScheduledCallback(true);
+				try {
+					invokeInWindow(floorTick, true);
+					if (
+						!this.disposed &&
+						floorTick + 1 < upperBound &&
+						(!this._loop.get(tickTime) ||
+							!GT(this._loopEnd, exactTicks) ||
+							LT(floorTick + 1, this._loopEnd)) &&
+						this._clock.getExactStateAtTime(tickTime) === "started"
+					) {
+						invokeInWindow(floorTick + 1, false);
 					}
-					const eventTime = tickTime + deltaDuration;
-					if (this._clock.getStateAtTime(eventTime) !== "started") {
-						return;
-					}
-					event.invokeAtTime(eventTime + swingOffset);
-				});
-			};
-			enterScheduledCallback(true);
-			try {
-				invokeInWindow(floorTick, true);
-				if (
-					!this.disposed &&
-					floorTick + 1 < upperBound &&
-					(!hasLoopEnd || LT(floorTick + 1, this._loopEnd)) &&
-					this._clock.getStateAtTime(tickTime) === "started"
-				) {
-					invokeInWindow(floorTick + 1, false);
+				} finally {
+					enterScheduledCallback(false);
 				}
-			} finally {
-				enterScheduledCallback(false);
 			}
+		} finally {
+			this._activeTickTime = prevActiveTickTime;
 		}
 	}
 
@@ -674,10 +736,12 @@ export class TransportInstance
 	 * If the transport loops or not.
 	 */
 	get loop(): boolean {
-		return this._loop.get(this.now());
+		return this._loop.get(this._activeTickTime ?? this.now());
 	}
 	set loop(loop) {
-		this._loop.set(loop, this.now());
+		const time = this._activeTickTime ?? this.now();
+		this._loop.cancel(time);
+		this._loop.set(loop, time);
 	}
 
 	/**

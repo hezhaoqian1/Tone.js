@@ -394,8 +394,9 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 
 	/**
 	 * Return the exact state at `time` without Timeline's EPSILON lookahead.
+	 * @internal
 	 */
-	private _getExactStateAtTime(time: Seconds): PlaybackState {
+	getExactStateAtTime(time: Seconds): PlaybackState {
 		let event = this._state.get(time);
 		while (event && event.time > time) {
 			event = this._state.previousEvent(event);
@@ -508,8 +509,7 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 								);
 								if (
 									this.disposed ||
-									this._getExactStateAtTime(time) !==
-										"started"
+									this.getExactStateAtTime(time) !== "started"
 								) {
 									return;
 								}

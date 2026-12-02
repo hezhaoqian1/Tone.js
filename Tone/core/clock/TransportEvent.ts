@@ -84,21 +84,21 @@ export class TransportEvent {
 	}
 
 	/**
-	 * Invoke the event callback.
-	 * @param  time  The AudioContext time in seconds of the event
+	 * Resolve the AudioContext time at which this event should be invoked,
+	 * or `null` if the event has been cleared or its sub-tick remainder is
+	 * unreachable (e.g. at 0 BPM).
+	 * @internal
 	 */
-	invoke(time: Seconds): void {
+	resolveInvokeTime(time: Seconds): Seconds | null {
 		if (!this.callback) {
-			return;
+			return null;
 		}
 		if (this._remainderTime === 0) {
-			this.invokeAtTime(time);
-			return;
+			return time;
 		}
 		const tickDuration = this.transport.bpm.getDurationOfTicks(1, time);
 		if (isFinite(tickDuration)) {
-			this.invokeAtTime(time + this._remainderTime * tickDuration);
-			return;
+			return time + this._remainderTime * tickDuration;
 		}
 		let remainderDuration = this.transport.bpm.getDurationOfTicks(
 			this._remainderTime,
@@ -114,10 +114,21 @@ export class TransportEvent {
 				time
 			);
 			if (!isFinite(remainderDuration)) {
-				return;
+				return null;
 			}
 		}
-		this.invokeAtTime(time + Math.max(0, remainderDuration));
+		return time + Math.max(0, remainderDuration);
+	}
+
+	/**
+	 * Invoke the event callback.
+	 * @param  time  The AudioContext time in seconds of the event
+	 */
+	invoke(time: Seconds): void {
+		const invokeTime = this.resolveInvokeTime(time);
+		if (invokeTime !== null) {
+			this.invokeAtTime(invokeTime);
+		}
 	}
 
 	/**
