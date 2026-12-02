@@ -183,7 +183,9 @@ export class MonoSynth extends Monophonic<MonoSynthOptions> {
 		if (this.envelope.sustain === 0) {
 			const computedAttack = this.toSeconds(this.envelope.attack);
 			const computedDecay = this.toSeconds(this.envelope.decay);
-			this.oscillator.stop(time + computedAttack + computedDecay);
+			const stopTime = time + computedAttack + computedDecay;
+			this.filterEnvelope.triggerRelease(stopTime);
+			this.oscillator.stop(stopTime);
 		}
 	}
 
