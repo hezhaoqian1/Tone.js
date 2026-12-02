@@ -238,6 +238,76 @@ describe("Synth", () => {
 			expect(zeroBpmBuf.getRmsAtTime(0.7)).to.be.greaterThan(0.05);
 			expect(zeroBpmBuf.getRmsAtTime(1.1)).to.equal(0);
 		});
+
+		it("snaps floating-point rounding drift on synced release ticks to exact integer boundaries", async () => {
+			// 1. With swing = 1 at default 120 BPM / 192 PPQ, 0.15 + 0.35 = 0.5s
+			//    must land on downbeat tick 192 (0 swing) instead of swung bucket 191 (+2.727ms).
+			const swungReleaseTimes: number[] = [];
+			await Offline(({ transport }) => {
+				transport.swing = 1;
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				}).toDestination();
+				const origTriggerRelease = synth.envelope.triggerRelease.bind(
+					synth.envelope
+				);
+				synth.envelope.triggerRelease = (time) => {
+					swungReleaseTimes.push(synth.toSeconds(time));
+					return origTriggerRelease(time);
+				};
+				synth.sync();
+				synth.triggerAttackRelease("C4", 0.35, 0.15);
+				transport.start(0);
+			}, 0.6);
+			expect(swungReleaseTimes).to.have.lengthOf(1);
+			expect(swungReleaseTimes[0]).to.be.closeTo(0.5, 1e-6);
+
+			// 2. Freezing BPM to 0 at 0.499s (after tick 191 at 0.4974s, before beat 1 at 0.5s)
+			//    must not prematurely release the note while Transport is frozen before tick 192.
+			const frozenReleaseTimes: number[] = [];
+			const frozenBuf = await Offline(({ transport }) => {
+				const synth = new Synth({
+					envelope: { release: 0.01 },
+				})
+					.toDestination()
+					.sync();
+				const origTriggerRelease = synth.envelope.triggerRelease.bind(
+					synth.envelope
+				);
+				synth.envelope.triggerRelease = (time) => {
+					frozenReleaseTimes.push(synth.toSeconds(time));
+					return origTriggerRelease(time);
+				};
+				synth.triggerAttackRelease("C4", 0.35, 0.15);
+				transport.start(0);
+				return atTime(0.499, () => {
+					transport.bpm.value = 0;
+				});
+			}, 0.7);
+			expect(frozenReleaseTimes).to.have.lengthOf(0);
+			expect(frozenBuf.getRmsAtTime(0.6)).to.be.greaterThan(0.05);
+
+			// 3. Exact integer sums (0.3 + 0.7 = 1.0s -> tick 384; PPQ=100 "4t" + {"4t": 2} -> tick 200)
+			//    snap to exact integers, while non-integer fractional release ticks (including at huge
+			//    tick counts) are preserved without snapping.
+			const scheduledReleaseTicks: number[] = [];
+			await Offline(({ transport }) => {
+				const synth = new Synth().toDestination().sync();
+				const syncedTriggerRelease = synth.triggerRelease.bind(synth);
+				synth.triggerRelease = (time) => {
+					scheduledReleaseTicks.push(transport.toTicks(time));
+					return syncedTriggerRelease(time);
+				};
+				synth.triggerAttackRelease("C4", 0.7, 0.3);
+				synth.triggerAttackRelease("C4", "0.5i", 0);
+				synth.triggerAttackRelease("C4", "0.5i", "1000000000000i");
+				transport.PPQ = 100;
+				synth.triggerAttackRelease("C4", { "4t": 2 }, "4t");
+			}, 0.05);
+			expect(scheduledReleaseTicks).to.deep.equal([
+				384, 0.5, 1000000000000.5, 200,
+			]);
+		});
 	});
 
 	context("Portamento", () => {

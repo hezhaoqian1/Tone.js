@@ -176,7 +176,23 @@ export abstract class Instrument<
 		attackTicks: Ticks,
 		duration: Time
 	): Ticks {
-		return attackTicks + new TimeClass(this.context, duration).toTicks();
+		const durationTicks = new TimeClass(this.context, duration).toTicks();
+		const releaseTicks = attackTicks + durationTicks;
+		if (!isFinite(releaseTicks) || durationTicks === 0) {
+			return releaseTicks;
+		}
+		const rounded = Math.round(releaseTicks);
+		const snapTol = Math.min(
+			0.25,
+			Math.max(1e-12, Math.abs(releaseTicks) * 1e-12)
+		);
+		if (
+			Math.abs(releaseTicks - rounded) < snapTol &&
+			(durationTicks > 0 ? rounded > attackTicks : rounded < attackTicks)
+		) {
+			return rounded;
+		}
+		return releaseTicks;
 	}
 
 	/**
