@@ -486,6 +486,77 @@ describe("ToneEvent", () => {
 			expect(calls[0]).to.be.closeTo(0.2, 0.01);
 			expect(calls[1]).to.be.closeTo(1.2, 0.01);
 		});
+
+		it("progress is 0 throughout playback when loop is 1", async () => {
+			let checked = false;
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const note = new ToneEvent({
+					loop: 1,
+					loopEnd: "4n",
+				}).start(0);
+				transport.start(0);
+				return () => {
+					checked = true;
+					expect(note.progress).to.equal(0);
+				};
+			}, 1.2);
+			expect(checked).to.be.true;
+		});
+
+		it("progress is 0 when loopStart equals loopEnd", async () => {
+			let checked = false;
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const note = new ToneEvent({
+					loop: true,
+					loopStart: "4n",
+					loopEnd: "4n",
+				}).start(0);
+				transport.start(0);
+				return () => {
+					checked = true;
+					expect(note.progress).to.equal(0);
+				};
+			}, 0.5);
+			expect(checked).to.be.true;
+		});
+
+		it("reports progress during finite loops and returns 0 once finished", async () => {
+			let sawFirstLoop = false;
+			let sawSecondLoop = false;
+			let sawAfterFinished = false;
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const note = new ToneEvent({
+					loop: 2,
+					loopEnd: "4n",
+				}).start(0);
+				transport.start(0);
+				return (time) => {
+					expect(note.progress).to.be.at.least(0);
+					expect(note.progress).to.be.below(1);
+					whenBetween(time, 0.05, 0.45, () => {
+						sawFirstLoop = true;
+						expect(note.progress).to.be.closeTo(time / 0.5, 0.02);
+					});
+					whenBetween(time, 0.55, 0.95, () => {
+						sawSecondLoop = true;
+						expect(note.progress).to.be.closeTo(
+							(time - 0.5) / 0.5,
+							0.02
+						);
+					});
+					whenBetween(time, 1.05, 1.5, () => {
+						sawAfterFinished = true;
+						expect(note.progress).to.equal(0);
+					});
+				};
+			}, 1.5);
+			expect(sawFirstLoop).to.be.true;
+			expect(sawSecondLoop).to.be.true;
+			expect(sawAfterFinished).to.be.true;
+		});
 	});
 
 	context("playbackRate and humanize", () => {

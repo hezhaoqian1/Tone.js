@@ -119,7 +119,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 		if (this._state.getValueAtTime(ticks) !== "started") {
 			const computedOffset = isDefined(offset)
 				? this.toTicks(offset)
-				: this._loop
+				: this._isLooping()
 					? this._loopStart
 					: 0;
 			this._state.add({
@@ -157,7 +157,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 * @param  offset
 	 */
 	private _startNote(event: ToneEvent, ticks: Ticks, offset: Ticks): void {
-		if (this._loop) {
+		if (this._isLooping()) {
 			if (
 				event.startOffset >= this._loopStart &&
 				event.startOffset < this._loopEnd
@@ -407,7 +407,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	 */
 	private _testLoopBoundaries(event: ToneEvent): void {
 		if (
-			this._loop &&
+			this._isLooping() &&
 			(event.startOffset < this._loopStart ||
 				event.startOffset >= this._loopEnd)
 		) {
@@ -475,7 +475,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	}
 	set loopEnd(loopEnd) {
 		this._loopEnd = this.toTicks(loopEnd);
-		if (this._loop) {
+		if (this._isLooping()) {
 			this._forEach((event) => {
 				event.loopEnd = loopEnd;
 				this._testLoopBoundaries(event);
@@ -492,7 +492,7 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	}
 	set loopStart(loopStart) {
 		this._loopStart = this.toTicks(loopStart);
-		if (this._loop) {
+		if (this._isLooping()) {
 			this._forEach((event) => {
 				event.loopStart = this.loopStart;
 				this._testLoopBoundaries(event);

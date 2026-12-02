@@ -176,9 +176,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 					this.context.transport.clear(event.id);
 					event.id = -1;
 				}
-				const isLooping =
-					this._loop === true ||
-					(isNumber(this._loop) && this._loop > 1);
+				const isLooping = this._isLooping();
 				let delta = this.startOffset - (event.offset ?? 0);
 				if (delta < 0) {
 					if (isLooping) {
@@ -399,6 +397,13 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	}
 
 	/**
+	 * Returns true if the event is configured to loop (true or a number greater than 1).
+	 */
+	protected _isLooping(): boolean {
+		return this._loop === true || (isNumber(this._loop) && this._loop > 1);
+	}
+
+	/**
 	 * If the note should loop or not
 	 * between ToneEvent.loopStart and
 	 * ToneEvent.loopEnd. If set to true,
@@ -441,7 +446,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	}
 	set loopEnd(loopEnd) {
 		this._loopEnd = this.toTicks(loopEnd);
-		if (this._loop) {
+		if (this._isLooping()) {
 			this._rescheduleEvents();
 		}
 	}
@@ -454,7 +459,7 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	}
 	set loopStart(loopStart) {
 		this._loopStart = this.toTicks(loopStart);
-		if (this._loop) {
+		if (this._isLooping()) {
 			this._rescheduleEvents();
 		}
 	}
@@ -465,12 +470,23 @@ export class ToneEvent<ValueType = any> extends ToneWithContext<
 	 * it is not set to loop.
 	 */
 	get progress(): NormalRange {
-		if (this._loop) {
+		if (this._isLooping()) {
 			const ticks = this.context.transport.ticks;
 			const lastEvent = this._state.get(ticks);
 			if (lastEvent !== null && lastEvent.state === "started") {
 				const loopDuration = this._getLoopDuration();
-				const progress = (ticks - lastEvent.time) % loopDuration;
+				if (!isFinite(loopDuration) || loopDuration <= 0) {
+					return 0;
+				}
+				const elapsed = ticks - lastEvent.time;
+				if (
+					elapsed < 0 ||
+					(isNumber(this._loop) &&
+						GTE(elapsed, this._loop * loopDuration))
+				) {
+					return 0;
+				}
+				const progress = elapsed % loopDuration;
 				return progress / loopDuration;
 			} else {
 				return 0;

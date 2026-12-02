@@ -869,6 +869,114 @@ describe("Part", () => {
 			}, 0.7);
 			expect(iteration).to.equal(5);
 		});
+
+		it("plays all events at or after loopEnd once when loop is 1, matching loop = false and loop = 0", async () => {
+			const callsLoop1: Array<[number, string]> = [];
+			const callsLoop0: Array<[number, string]> = [];
+			const callsLoopFalse: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const events: Array<[number | string, string]> = [
+					[0, "A"],
+					["1m", "B"],
+					["2m", "C"],
+				];
+				new Part<[number | string, string]>({
+					events,
+					loop: 1,
+					callback(time, value): void {
+						callsLoop1.push([time, value]);
+					},
+				}).start(0);
+				new Part<[number | string, string]>({
+					events,
+					loop: 0,
+					callback(time, value): void {
+						callsLoop0.push([time, value]);
+					},
+				}).start(0);
+				new Part<[number | string, string]>({
+					events,
+					loop: false,
+					callback(time, value): void {
+						callsLoopFalse.push([time, value]);
+					},
+				}).start(0);
+				transport.start(0);
+			}, 4.5);
+
+			const expected: Array<[number, string]> = [
+				[0, "A"],
+				[2, "B"],
+				[4, "C"],
+			];
+			for (const calls of [callsLoop1, callsLoop0, callsLoopFalse]) {
+				expect(calls.length).to.equal(expected.length);
+				for (let i = 0; i < expected.length; i++) {
+					expect(calls[i][1]).to.equal(expected[i][1]);
+					expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+				}
+			}
+		});
+
+		it("starts from offset 0 when loop is 1, loopStart is non-zero, and offset is omitted", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["2n", "B"],
+						["1m", "C"],
+					],
+					loop: 1,
+					loopStart: "2n",
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+				}).start(0);
+				transport.start(0);
+			}, 2.5);
+
+			expect(calls.length).to.equal(3);
+			expect(calls[0][1]).to.equal("A");
+			expect(calls[0][0]).to.be.closeTo(0, 0.01);
+			expect(calls[1][1]).to.equal("B");
+			expect(calls[1][0]).to.be.closeTo(1, 0.01);
+			expect(calls[2][1]).to.equal("C");
+			expect(calls[2][0]).to.be.closeTo(2, 0.01);
+		});
+
+		it("restores events at or after loopEnd when transitioning loop from 2 to 1", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const part = new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["1m", "B"],
+						["2m", "C"],
+					],
+					loop: 2,
+					loopEnd: "1m",
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+				}).start(0);
+				part.loop = 1;
+				part.loopStart = "4n";
+				part.loopEnd = "2n";
+				transport.start(0);
+			}, 4.5);
+
+			expect(calls.length).to.equal(3);
+			expect(calls[0][1]).to.equal("A");
+			expect(calls[0][0]).to.be.closeTo(0, 0.01);
+			expect(calls[1][1]).to.equal("B");
+			expect(calls[1][0]).to.be.closeTo(2, 0.01);
+			expect(calls[2][1]).to.equal("C");
+			expect(calls[2][0]).to.be.closeTo(4, 0.01);
+		});
 	});
 
 	context("playbackRate", () => {
