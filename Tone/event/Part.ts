@@ -287,8 +287,8 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 		event.set({
 			humanize: this.humanize,
 			loop: this.loop,
-			loopEnd: this.loopEnd,
-			loopStart: this.loopStart,
+			loopEnd: this._ticksToTime(this._loopEnd),
+			loopStart: this._ticksToTime(this._loopStart),
 			playbackRate: this.playbackRate,
 			probability: this.probability,
 		});
@@ -440,6 +440,15 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	}
 
 	/**
+	 * Wrap a tick count in a TicksClass typed as Time so child events receive
+	 * exact ticks without round-tripping through seconds (which becomes
+	 * Infinity at 0 BPM).
+	 */
+	private _ticksToTime(ticks: Ticks): Time {
+		return new TicksClass(this.context, ticks) as unknown as Time;
+	}
+
+	/**
 	 * If the part should loop or not
 	 * between Part.loopStart and
 	 * Part.loopEnd. If set to true,
@@ -458,9 +467,11 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	}
 	set loop(loop) {
 		this._loop = loop;
+		const loopStart = this._ticksToTime(this._loopStart);
+		const loopEnd = this._ticksToTime(this._loopEnd);
 		this._forEach((event) => {
-			event.loopStart = this.loopStart;
-			event.loopEnd = this.loopEnd;
+			event.loopStart = loopStart;
+			event.loopEnd = loopEnd;
 			event.loop = loop;
 			this._testLoopBoundaries(event);
 		});
@@ -476,8 +487,9 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	set loopEnd(loopEnd) {
 		this._loopEnd = this.toTicks(loopEnd);
 		if (this._isLooping()) {
+			const loopEndTime = this._ticksToTime(this._loopEnd);
 			this._forEach((event) => {
-				event.loopEnd = loopEnd;
+				event.loopEnd = loopEndTime;
 				this._testLoopBoundaries(event);
 			});
 		}
@@ -493,8 +505,9 @@ export class Part<ValueType = any> extends ToneEvent<ValueType> {
 	set loopStart(loopStart) {
 		this._loopStart = this.toTicks(loopStart);
 		if (this._isLooping()) {
+			const loopStartTime = this._ticksToTime(this._loopStart);
 			this._forEach((event) => {
-				event.loopStart = this.loopStart;
+				event.loopStart = loopStartTime;
 				this._testLoopBoundaries(event);
 			});
 		}

@@ -977,6 +977,181 @@ describe("Part", () => {
 			expect(calls[2][1]).to.equal("C");
 			expect(calls[2][0]).to.be.closeTo(4, 0.01);
 		});
+
+		it("plays and loops parts created at 0 BPM once tempo resumes", async () => {
+			const defaultLoopCalls: Array<[number, string]> = [];
+			const boundedLoopCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(0, 0);
+				transport.bpm.setValueAtTime(120, 0.2);
+				new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["2n", "B"],
+					],
+					loop: true,
+					callback(time, value): void {
+						defaultLoopCalls.push([time, value]);
+					},
+				}).start(0);
+				new Part<[number | string, string]>({
+					events: [
+						[0, "skip"],
+						["4n", "X"],
+						["2n", "Y"],
+						["1m", "after"],
+					],
+					loop: true,
+					loopStart: "4n",
+					loopEnd: "1m",
+					callback(time, value): void {
+						boundedLoopCalls.push([time, value]);
+					},
+				}).start(0);
+				transport.start(0);
+			}, 3.5);
+
+			const expectedDefault: Array<[number, string]> = [
+				[0.2, "A"],
+				[1.2, "B"],
+				[2.2, "A"],
+				[3.2, "B"],
+			];
+			expect(defaultLoopCalls.length).to.equal(expectedDefault.length);
+			for (let i = 0; i < expectedDefault.length; i++) {
+				expect(defaultLoopCalls[i][1]).to.equal(expectedDefault[i][1]);
+				expect(defaultLoopCalls[i][0]).to.be.closeTo(
+					expectedDefault[i][0],
+					0.01
+				);
+			}
+
+			const expectedBounded: Array<[number, string]> = [
+				[0.2, "X"],
+				[0.7, "Y"],
+				[1.7, "X"],
+				[2.2, "Y"],
+				[3.2, "X"],
+			];
+			expect(boundedLoopCalls.length).to.equal(expectedBounded.length);
+			for (let i = 0; i < expectedBounded.length; i++) {
+				expect(boundedLoopCalls[i][1]).to.equal(expectedBounded[i][1]);
+				expect(boundedLoopCalls[i][0]).to.be.closeTo(
+					expectedBounded[i][0],
+					0.01
+				);
+			}
+		});
+
+		it("preserves loop settings and event mutations configured at 0 BPM", async () => {
+			const calls: Array<[number, string]> = [];
+			const finiteCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const part = new Part<[number | string, string]>({
+					events: [
+						[0, "A"],
+						["4n", "B"],
+						["2n", "C"],
+						["2n.", "D"],
+					],
+					loop: false,
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+				});
+				part.remove("2n.");
+				part.at("2n", "C2");
+				expect((part.at("2n") as ToneEvent).value).to.equal("C2");
+				part.add("2n.", "D2");
+				part.start(0);
+				part.loop = true;
+				part.loopStart = "4n";
+				part.loopEnd = "2n.";
+
+				new Part<[number | string, string]>({
+					events: [
+						["4n", "X"],
+						["2n", "Y"],
+					],
+					loop: 2,
+					loopStart: "4n",
+					loopEnd: "2n.",
+					callback(time, value): void {
+						finiteCalls.push([time, value]);
+					},
+				}).start(0);
+
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 2.2);
+
+			const expectedCalls: Array<[number, string]> = [
+				[0.5, "B"],
+				[1.0, "C2"],
+				[1.5, "B"],
+				[2.0, "C2"],
+			];
+			expect(calls.length).to.equal(expectedCalls.length);
+			for (let i = 0; i < expectedCalls.length; i++) {
+				expect(calls[i][1]).to.equal(expectedCalls[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expectedCalls[i][0], 0.01);
+			}
+
+			const expectedFinite: Array<[number, string]> = [
+				[0, "X"],
+				[0.5, "Y"],
+				[1.0, "X"],
+				[1.5, "Y"],
+			];
+			expect(finiteCalls.length).to.equal(expectedFinite.length);
+			for (let i = 0; i < expectedFinite.length; i++) {
+				expect(finiteCalls[i][1]).to.equal(expectedFinite[i][1]);
+				expect(finiteCalls[i][0]).to.be.closeTo(
+					expectedFinite[i][0],
+					0.01
+				);
+			}
+		});
+
+		it("preserves nested part timing when configured at 0 BPM across tempo changes", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const subPart = new Part<[number | string, string]>({
+					events: [
+						[0, "S1"],
+						["8n", "S2"],
+					],
+				});
+				transport.bpm.value = 0;
+				new Part<[number | string, string]>({
+					loop: true,
+					loopEnd: "2n",
+					callback(time, value): void {
+						calls.push([time, value]);
+					},
+				})
+					.add(0, "P0")
+					.add("4n", subPart)
+					.start(0);
+				transport.bpm.value = 90;
+				transport.start(0);
+			}, 2.2);
+
+			const expected: Array<[number, string]> = [
+				[0, "P0"],
+				[2 / 3, "S1"],
+				[1, "S2"],
+				[4 / 3, "P0"],
+				[2, "S1"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
 	});
 
 	context("playbackRate", () => {

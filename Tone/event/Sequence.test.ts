@@ -445,6 +445,162 @@ describe("Sequence", () => {
 			}, 0.7);
 			expect(invoked).to.be.true;
 		});
+
+		it("plays and loops flat sequences created at 0 BPM once tempo resumes", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.setValueAtTime(0, 0);
+				transport.bpm.setValueAtTime(120, 0.2);
+				new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4", "B4"],
+					"8n"
+				).start(0);
+				transport.start(0);
+			}, 1.8);
+
+			const expected: Array<[number, string]> = [
+				[0.2, "C4"],
+				[0.45, "E4"],
+				[0.7, "G4"],
+				[0.95, "B4"],
+				[1.2, "C4"],
+				[1.45, "E4"],
+				[1.7, "G4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("plays and loops nested sub-array sequences created at 0 BPM", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", ["E4", "G4"], "B4"],
+					"4n"
+				).start(0);
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 2.4);
+
+			const expected: Array<[number, string]> = [
+				[0, "C4"],
+				[0.5, "E4"],
+				[0.75, "G4"],
+				[1.0, "B4"],
+				[1.5, "C4"],
+				[2.0, "E4"],
+				[2.25, "G4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
+
+		it("supports event mutations, loop bounds, and start offset while at 0 BPM", async () => {
+			const mutatedCalls: Array<[number, string]> = [];
+			const offsetCalls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						mutatedCalls.push([time, value]);
+					},
+					["C4", "E4"],
+					"8n"
+				).start(0);
+				seq.events[2] = "G4";
+
+				new Sequence<string>({
+					callback(time, value): void {
+						offsetCalls.push([time, value]);
+					},
+					events: ["C4", "E4", "G4", "B4"],
+					loop: true,
+					loopStart: 1,
+					loopEnd: 3,
+					subdivision: "8n",
+				}).start(0, 2);
+
+				transport.bpm.value = 120;
+				transport.start(0);
+			}, 1.15);
+
+			const expectedMutated: Array<[number, string]> = [
+				[0, "C4"],
+				[0.25, "E4"],
+				[0.5, "G4"],
+				[0.75, "C4"],
+				[1.0, "E4"],
+			];
+			expect(mutatedCalls.length).to.equal(expectedMutated.length);
+			for (let i = 0; i < expectedMutated.length; i++) {
+				expect(mutatedCalls[i][1]).to.equal(expectedMutated[i][1]);
+				expect(mutatedCalls[i][0]).to.be.closeTo(
+					expectedMutated[i][0],
+					0.01
+				);
+			}
+
+			const expectedOffset: Array<[number, string]> = [
+				[0, "G4"],
+				[0.25, "E4"],
+				[0.5, "G4"],
+				[0.75, "E4"],
+				[1.0, "G4"],
+			];
+			expect(offsetCalls.length).to.equal(expectedOffset.length);
+			for (let i = 0; i < expectedOffset.length; i++) {
+				expect(offsetCalls[i][1]).to.equal(expectedOffset[i][1]);
+				expect(offsetCalls[i][0]).to.be.closeTo(
+					expectedOffset[i][0],
+					0.01
+				);
+			}
+		});
+
+		it("preserves musical timing when mutated at 0 BPM between tempo changes", async () => {
+			const calls: Array<[number, string]> = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				const seq = new Sequence<string>(
+					(time, value) => {
+						calls.push([time, value]);
+					},
+					["C4", "E4", "G4", "B4"],
+					"8n"
+				).start(0);
+				transport.bpm.value = 0;
+				seq.events[1] = ["E4", "F4"];
+				transport.bpm.value = 90;
+				transport.start(0);
+			}, 1.5);
+
+			const expected: Array<[number, string]> = [
+				[0, "C4"],
+				[1 / 3, "E4"],
+				[0.5, "F4"],
+				[2 / 3, "G4"],
+				[1, "B4"],
+				[4 / 3, "C4"],
+			];
+			expect(calls.length).to.equal(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(calls[i][1]).to.equal(expected[i][1]);
+				expect(calls[i][0]).to.be.closeTo(expected[i][0], 0.01);
+			}
+		});
 	});
 
 	context("playbackRate", () => {

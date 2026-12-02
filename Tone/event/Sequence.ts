@@ -238,7 +238,7 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 				const startTime = new TicksClass(
 					this.context,
 					eventOffset
-				).toSeconds();
+				) as unknown as Time;
 				this._part.add(startTime, value);
 			}
 		});
@@ -249,11 +249,11 @@ export class Sequence<ValueType = any> extends ToneEvent<ValueType> {
 	 * @param  index
 	 * @return The time of that index
 	 */
-	private _indexTime(index: number): Seconds {
+	private _indexTime(index: number): Time {
 		return new TicksClass(
 			this.context,
 			index * this._subdivision + this.startOffset
-		).toSeconds();
+		) as unknown as Time;
 	}
 
 	/**
