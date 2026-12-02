@@ -84,8 +84,9 @@ export abstract class Monophonic<
 	): this {
 		this.log("triggerAttack", note, time, velocity);
 		const seconds = this.toSeconds(time);
-		this._triggerEnvelopeAttack(seconds, velocity);
+		// set the note before triggering the envelope so portamento checks the prior level
 		this.setNote(note, seconds);
+		this._triggerEnvelopeAttack(seconds, velocity);
 		return this;
 	}
 

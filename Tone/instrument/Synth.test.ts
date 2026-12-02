@@ -331,5 +331,147 @@ describe("Synth", () => {
 				}
 			});
 		});
+
+		it("does not glide the first note when attack is 0", async () => {
+			const c5 = Frequency("C5").toFrequency();
+			const buffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0,
+					},
+					portamento: 0.2,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C5", 0);
+			}, 0.25);
+			buffer.forEach((val) => {
+				expect(val).to.be.closeTo(c5, 1);
+			});
+		});
+
+		it("does not glide a note triggered from silence after release when attack is 0", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const buffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.2,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttackRelease("C4", 0.05, 0);
+				synth.triggerAttack("C5", 0.2);
+			}, 0.45);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.195
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.205,
+				0.45
+			);
+		});
+
+		it("still glides legato notes when attack is 0", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const midFreq = Math.sqrt(c4 * c5);
+			const buffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.2,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.35);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.within(c4 - 1, c5 + 1);
+				},
+				0.1,
+				0.3
+			);
+			expect(Number(buffer.getValueAtTime(0.2))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.305,
+				0.35
+			);
+		});
+
+		it("preserves portamento behavior when attack is greater than 0", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const g5 = Frequency("G5").toFrequency();
+			const midFreq = Math.sqrt(c4 * c5);
+			const buffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.02,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.2,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttackRelease("C5", 0.25, 0.1);
+				synth.triggerAttack("G5", 0.5);
+			}, 0.75);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			expect(Number(buffer.getValueAtTime(0.2))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.305,
+				0.495
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(g5, 1);
+				},
+				0.505,
+				0.75
+			);
+		});
 	});
 });

@@ -4,6 +4,7 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { Frequency } from "../core/type/Frequency.js";
 import { MonoSynth } from "./MonoSynth.js";
 import { PolySynth } from "./PolySynth.js";
 
@@ -141,6 +142,55 @@ describe("MonoSynth", () => {
 					synthB.dispose();
 				}
 			}, 0.1);
+		});
+	});
+
+	context("Portamento", () => {
+		it("snaps notes from silence and glides legato notes when attack is 0", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const g5 = Frequency("G5").toFrequency();
+			const midFreq = Math.sqrt(c5 * c4);
+			const buffer = await Offline(() => {
+				const synth = new MonoSynth({
+					envelope: {
+						attack: 0,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.2,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C5", 0);
+				synth.triggerAttackRelease("C4", 0.25, 0.1);
+				synth.triggerAttack("G5", 0.5);
+			}, 0.75);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0,
+				0.095
+			);
+			expect(Number(buffer.getValueAtTime(0.2))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0.305,
+				0.495
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(g5, 1);
+				},
+				0.505,
+				0.75
+			);
 		});
 	});
 });
