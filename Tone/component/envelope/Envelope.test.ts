@@ -1126,5 +1126,318 @@ describe("Envelope", () => {
 			expect(buffer.getValueAtTime(0.35)).to.be.closeTo(0.2, 0.02);
 			expect(buffer.getValueAtTime(0.42)).to.be.closeTo(0.2, 0.02);
 		});
+
+		it("avoids clicks when retriggering sine, cosine, and custom array attack curves at velocity < 1", async () => {
+			// Sine curve retriggered at the same velocity (0.5) from sustain (0.4)
+			const sineBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: "sine",
+					decay: 0.05,
+					decayCurve: "linear",
+					sustain: 0.8,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 0.5);
+				env.triggerAttack(0.2, 0.5);
+			}, 0.35);
+			let sineMaxDiff = 0;
+			let lastSample = 0;
+			sineBuffer.forEach((sample) => {
+				sineMaxDiff = Math.max(
+					sineMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(sineMaxDiff).to.be.lessThan(0.003);
+			expect(sineBuffer.getValueAtTime(0.2)).to.be.closeTo(0.4, 0.01);
+			expect(sineBuffer.getValueAtTime(0.21)).to.be.closeTo(0.5, 0.01);
+			expect(sineBuffer.getValueAtTime(0.26)).to.be.closeTo(0.4, 0.01);
+
+			// Cosine curve retriggered at same (0.5) and higher (0.8) velocity
+			const cosineBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: "cosine",
+					decay: 0.05,
+					decayCurve: "linear",
+					sustain: 0.8,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 0.5);
+				env.triggerAttack(0.2, 0.5);
+				env.triggerAttack(0.3, 0.8);
+			}, 0.45);
+			let cosineMaxDiff = 0;
+			lastSample = 0;
+			cosineBuffer.forEach((sample) => {
+				cosineMaxDiff = Math.max(
+					cosineMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(cosineMaxDiff).to.be.lessThan(0.003);
+			expect(cosineBuffer.getValueAtTime(0.2)).to.be.closeTo(0.4, 0.01);
+			expect(cosineBuffer.getValueAtTime(0.21)).to.be.closeTo(0.5, 0.01);
+			expect(cosineBuffer.getValueAtTime(0.3)).to.be.closeTo(0.4, 0.01);
+			expect(cosineBuffer.getValueAtTime(0.34)).to.be.closeTo(0.8, 0.01);
+
+			// Custom array curve retriggered during release at velocity < 1
+			const customBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: [0, 0.25, 1],
+					decay: 0,
+					sustain: 1,
+					release: 0.2,
+					releaseCurve: "linear",
+				}).toDestination();
+				env.triggerAttack(0, 0.5);
+				env.triggerRelease(0.15);
+				env.triggerAttack(0.23, 0.5);
+			}, 0.3);
+			let customMaxDiff = 0;
+			lastSample = 0;
+			customBuffer.forEach((sample) => {
+				customMaxDiff = Math.max(
+					customMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(customMaxDiff).to.be.lessThan(0.002);
+			expect(customBuffer.getValueAtTime(0.23)).to.be.closeTo(0.3, 0.01);
+			expect(customBuffer.getValueAtTime(0.24)).to.be.closeTo(0.4, 0.01);
+			expect(customBuffer.getValueAtTime(0.25)).to.be.closeTo(0.5, 0.01);
+
+			// Unbracketed custom array curve falls back to a smooth linear ramp
+			const fallbackBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: [0, 0.4, 0.2, 0.5],
+					decay: 0,
+					sustain: 1,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 1);
+				env.triggerAttack(0.15, 0.8);
+			}, 0.25);
+			let fallbackMaxDiff = 0;
+			lastSample = 0;
+			fallbackBuffer.forEach((sample) => {
+				fallbackMaxDiff = Math.max(
+					fallbackMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(fallbackMaxDiff).to.be.lessThan(0.002);
+			expect(fallbackBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0.5,
+				0.01
+			);
+			expect(fallbackBuffer.getValueAtTime(0.165)).to.be.closeTo(
+				0.65,
+				0.01
+			);
+			expect(fallbackBuffer.getValueAtTime(0.18)).to.be.closeTo(
+				0.8,
+				0.01
+			);
+		});
+
+		it("ramps smoothly on loud-to-soft legato retriggers from peak sustain", async () => {
+			const curves: EnvelopeCurve[] = [
+				"linear",
+				"exponential",
+				"sine",
+				[0, 0.3, 1],
+			];
+			for (const attackCurve of curves) {
+				const buffer = await Offline(() => {
+					const env = new Envelope({
+						attack: 0.05,
+						attackCurve,
+						decay: 0,
+						sustain: 1,
+						release: 0.1,
+					}).toDestination();
+					env.triggerAttack(0, 1);
+					env.triggerAttack(0.1, 0.2);
+				}, 0.2);
+				let maxDiff = 0;
+				let lastSample = 0;
+				buffer.forEach((sample) => {
+					maxDiff = Math.max(maxDiff, Math.abs(sample - lastSample));
+					lastSample = sample;
+				});
+				const maxAllowedDiff =
+					attackCurve === "exponential" ? 0.005 : 0.002;
+				expect(maxDiff).to.be.lessThan(maxAllowedDiff);
+				expect(buffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+				if (attackCurve === "exponential") {
+					expect(buffer.getValueAtTime(0.105)).to.be.within(0.3, 0.9);
+				} else {
+					expect(buffer.getValueAtTime(0.12)).to.be.closeTo(
+						0.6,
+						0.01
+					);
+				}
+				expect(buffer.getValueAtTime(0.14)).to.be.closeTo(0.2, 0.01);
+				expect(buffer.getValueAtTime(0.18)).to.be.closeTo(0.2, 0.01);
+			}
+
+			// Loud-to-soft retrigger at attack peak with decay enabled
+			const decayBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.05,
+					attackCurve: "linear",
+					decay: 0.05,
+					decayCurve: "linear",
+					sustain: 0.5,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 1);
+				env.triggerAttack(0.05, 0.4);
+			}, 0.2);
+			let decayMaxDiff = 0;
+			let lastSample = 0;
+			decayBuffer.forEach((sample) => {
+				decayMaxDiff = Math.max(
+					decayMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(decayMaxDiff).to.be.lessThan(0.002);
+			expect(decayBuffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(decayBuffer.getValueAtTime(0.08)).to.be.closeTo(0.4, 0.01);
+			expect(decayBuffer.getValueAtTime(0.13)).to.be.closeTo(0.2, 0.01);
+		});
+
+		it("handles zero-velocity and equal-level retriggers without clicks", async () => {
+			const curves: EnvelopeCurve[] = ["linear", "exponential", "sine"];
+			for (const attackCurve of curves) {
+				const buffer = await Offline(() => {
+					const env = new Envelope({
+						attack: 0.05,
+						attackCurve,
+						decay: 0.05,
+						sustain: 1,
+						release: 0.1,
+					}).toDestination();
+					env.triggerAttack(0, 0.8);
+					env.triggerAttack(0.1, 0);
+				}, 0.2);
+				let maxDiff = 0;
+				let lastSample = 0;
+				buffer.forEach((sample) => {
+					maxDiff = Math.max(maxDiff, Math.abs(sample - lastSample));
+					lastSample = sample;
+				});
+				const maxAllowedDiff =
+					attackCurve === "exponential" ? 0.005 : 0.002;
+				expect(maxDiff).to.be.lessThan(maxAllowedDiff);
+				expect(buffer.getValueAtTime(0.1)).to.be.closeTo(0.8, 0.01);
+				expect(buffer.getValueAtTime(0.14)).to.be.closeTo(0, 0.01);
+				expect(buffer.getValueAtTime(0.18)).to.be.closeTo(0, 0.001);
+			}
+
+			// Retrigger where currentValue equals velocity holds smoothly and starts decay
+			const equalBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.05,
+					attackCurve: "sine",
+					decay: 0.05,
+					decayCurve: "linear",
+					sustain: 0.5,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 1);
+				env.triggerAttack(0.15, 0.5);
+			}, 0.25);
+			let equalMaxDiff = 0;
+			let lastSample = 0;
+			equalBuffer.forEach((sample) => {
+				equalMaxDiff = Math.max(
+					equalMaxDiff,
+					Math.abs(sample - lastSample)
+				);
+				lastSample = sample;
+			});
+			expect(equalMaxDiff).to.be.lessThan(0.002);
+			expect(equalBuffer.getValueAtTime(0.15)).to.be.closeTo(0.5, 0.01);
+			expect(equalBuffer.getValueAtTime(0.175)).to.be.closeTo(
+				0.375,
+				0.01
+			);
+			expect(equalBuffer.getValueAtTime(0.2)).to.be.closeTo(0.25, 0.01);
+		});
+
+		it("preserves unity-velocity retrigger and zero-attack behavior", async () => {
+			const sineUnityBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0.1,
+					attackCurve: "sine",
+					decay: 0.1,
+					decayCurve: "linear",
+					sustain: 0.5,
+					release: 0.2,
+					releaseCurve: "linear",
+				}).toDestination();
+				env.triggerAttack(0);
+				env.triggerRelease(0.25);
+				env.triggerAttack(0.35, 1);
+			}, 0.6);
+			let maxDiff = 0;
+			let lastSample = 0;
+			sineUnityBuffer.forEach((sample) => {
+				maxDiff = Math.max(maxDiff, Math.abs(sample - lastSample));
+				lastSample = sample;
+			});
+			expect(maxDiff).to.be.lessThan(0.003);
+			expect(sineUnityBuffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+			expect(sineUnityBuffer.getValueAtTime(0.2)).to.be.closeTo(
+				0.5,
+				0.01
+			);
+			expect(sineUnityBuffer.getValueAtTime(0.35)).to.be.closeTo(
+				0.25,
+				0.01
+			);
+			expect(sineUnityBuffer.getValueAtTime(0.425)).to.be.closeTo(
+				1,
+				0.01
+			);
+			expect(sineUnityBuffer.getValueAtTime(0.525)).to.be.closeTo(
+				0.5,
+				0.01
+			);
+
+			// Zero attack retriggers cleanly to a lower velocity without NaN
+			const zeroAttackBuffer = await Offline(() => {
+				const env = new Envelope({
+					attack: 0,
+					decay: 0,
+					sustain: 1,
+					release: 0.1,
+				}).toDestination();
+				env.triggerAttack(0, 1);
+				env.triggerAttack(0.1, 0.2);
+			}, 0.2);
+			zeroAttackBuffer.forEach((sample) => {
+				expect(Number.isFinite(sample)).to.be.true;
+			});
+			expect(zeroAttackBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				1,
+				0.001
+			);
+			expect(zeroAttackBuffer.getValueAtTime(0.1)).to.be.closeTo(
+				0.2,
+				0.001
+			);
+		});
 	});
 });

@@ -370,10 +370,10 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 		const decay = this.toSeconds(this.decay);
 		// check if it's not a complete attack
 		const currentValue = this.getValueAtTime(time);
-		if (currentValue > 0) {
-			// subtract the current value from the attack time
+		if (currentValue > 0 && attack > 0) {
+			// scale the attack time to the remaining distance to velocity
 			const attackRate = 1 / attack;
-			const remainingDistance = 1 - currentValue;
+			const remainingDistance = Math.abs(velocity - currentValue);
 			// the attack is now the remaining time
 			attack = remainingDistance / attackRate;
 		}
@@ -386,23 +386,45 @@ export class Envelope extends ToneAudioNode<EnvelopeOptions> {
 			this._sig.linearRampTo(velocity, attack, time);
 		} else if (this._attackCurve === "exponential") {
 			this._sig.targetRampTo(velocity, attack, time);
+		} else if (
+			currentValue > 0 &&
+			(velocity <= 0 || currentValue >= velocity)
+		) {
+			this._sig.linearRampTo(velocity, attack, time);
 		} else {
-			this._sig.cancelAndHoldAtTime(time);
-			let curve = this._attackCurve;
+			const normalizedCurrent =
+				currentValue > 0 ? currentValue / velocity : 0;
+			let curve: number[] | undefined;
 			// find the starting position in the curve
-			for (let i = 1; i < curve.length; i++) {
+			for (let i = 1; i < this._attackCurve.length; i++) {
 				// the starting index is between the two values
-				if (curve[i - 1] <= currentValue && currentValue <= curve[i]) {
+				if (
+					this._attackCurve[i - 1] <= normalizedCurrent &&
+					normalizedCurrent <= this._attackCurve[i]
+				) {
 					curve =
 						i < this._attackCurve.length - 1
 							? this._attackCurve.slice(i)
-							: [currentValue, this._attackCurve[i]];
-					// the first index is the current value
-					curve[0] = currentValue;
+							: [normalizedCurrent, this._attackCurve[i]];
+					// the first index is the normalized current value
+					curve[0] = normalizedCurrent;
 					break;
 				}
 			}
-			this._sig.setValueCurveAtTime(curve, time, attack, velocity);
+			if (curve) {
+				this._sig.cancelAndHoldAtTime(time);
+				this._sig.setValueCurveAtTime(curve, time, attack, velocity);
+			} else if (currentValue > 0) {
+				this._sig.linearRampTo(velocity, attack, time);
+			} else {
+				this._sig.cancelAndHoldAtTime(time);
+				this._sig.setValueCurveAtTime(
+					this._attackCurve,
+					time,
+					attack,
+					velocity
+				);
+			}
 		}
 		// decay
 		if (decay && this.sustain < 1) {
