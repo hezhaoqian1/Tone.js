@@ -903,10 +903,18 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 	);
 	let waveformRmsError = combinedWave.rmsError;
 	let waveformMaxAbsDiff = combinedWave.maxAbsDiff;
-	let pcmSha256Match = shaCompare
-		? typeof expected.combined.pcmSha256 === "string" &&
-			actual.combined.pcmSha256 === expected.combined.pcmSha256
-		: null;
+	const shaMismatches = [];
+	if (
+		shaCompare &&
+		(typeof expected.combined.pcmSha256 !== "string" ||
+			actual.combined.pcmSha256 !== expected.combined.pcmSha256)
+	) {
+		shaMismatches.push({
+			stream: "combined",
+			actual: actual.combined.pcmSha256,
+			expected: expected.combined.pcmSha256,
+		});
+	}
 
 	const channelCount = Math.min(
 		actual.channelMetrics.length,
@@ -929,13 +937,40 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 		const chWave = arrayRmsAndMaxDiff(a.waveform, e.waveform);
 		waveformRmsError = Math.max(waveformRmsError, chWave.rmsError);
 		waveformMaxAbsDiff = Math.max(waveformMaxAbsDiff, chWave.maxAbsDiff);
-		if (shaCompare) {
-			pcmSha256Match =
-				pcmSha256Match &&
-				typeof e.pcmSha256 === "string" &&
-				a.pcmSha256 === e.pcmSha256;
+		if (
+			shaCompare &&
+			(typeof e.pcmSha256 !== "string" || a.pcmSha256 !== e.pcmSha256)
+		) {
+			shaMismatches.push({
+				stream: `ch${ch}`,
+				actual: a.pcmSha256,
+				expected: e.pcmSha256,
+			});
 		}
 	}
+	if (
+		shaCompare &&
+		actual.channelMetrics.length !== expected.channelMetrics.length
+	) {
+		const maxChannels = Math.max(
+			actual.channelMetrics.length,
+			expected.channelMetrics.length
+		);
+		for (let ch = channelCount; ch < maxChannels; ch++) {
+			shaMismatches.push({
+				stream: `ch${ch}`,
+				actual:
+					ch < actual.channelMetrics.length
+						? actual.channelMetrics[ch].pcmSha256
+						: "<missing>",
+				expected:
+					ch < expected.channelMetrics.length
+						? expected.channelMetrics[ch].pcmSha256
+						: "<missing>",
+			});
+		}
+	}
+	const pcmSha256Match = shaCompare ? shaMismatches.length === 0 : null;
 
 	const maxBandEnergyDiff = maxArrayAbsDiff(
 		actual.combined.bandEnergies,
@@ -1036,9 +1071,11 @@ export function compareCaseMetrics(actual, expected, options = {}) {
 		failures.push(`peakIndexDiff=${peakIndexDiff} > ${tol.peakIndexSamples}`);
 	}
 	if (shaCompare && !pcmSha256Match) {
-		failures.push(
-			`pcmSha256 mismatch: actual=${actual.combined.pcmSha256} expected=${expected.combined.pcmSha256}`
-		);
+		for (const mismatch of shaMismatches) {
+			failures.push(
+				`pcmSha256 mismatch (${mismatch.stream}): actual=${mismatch.actual} expected=${mismatch.expected}`
+			);
+		}
 	}
 
 	return {

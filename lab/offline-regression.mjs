@@ -726,11 +726,81 @@ async function runSelfTest() {
 		);
 	}
 
+	const stereoLeft = synthTone({ freqHz: 440 });
+	const stereoRight = synthTone({ freqHz: 554.37 });
+	const stereoRefMetrics = roundMetricsForBaseline(
+		await computeBufferMetrics([stereoLeft, stereoRight], sampleRate)
+	);
+
+	const ch0OnlyLeft = new Float32Array(stereoLeft);
+	ch0OnlyLeft[0] = 6e-6;
+
+	const stereoShaProbes = [
+		{
+			name: "stereo_ch0_only_sha",
+			channels: [ch0OnlyLeft, stereoRight],
+			expectedStreams: ["ch0"],
+		},
+		{
+			name: "stereo_swap_sha",
+			channels: [stereoRight, stereoLeft],
+			expectedStreams: ["ch0", "ch1"],
+		},
+	];
+
+	const shaFailurePattern =
+		/^pcmSha256 mismatch \(([^)]+)\): actual=(\S+) expected=(\S+)$/;
+	for (const probe of stereoShaProbes) {
+		const actual = await computeBufferMetrics(probe.channels, sampleRate);
+		const cmp = compareCaseMetrics(actual, stereoRefMetrics, {
+			deterministic: true,
+			shaCompare: true,
+		});
+		const shaFailures = cmp.failures.filter((f) =>
+			f.startsWith("pcmSha256 mismatch")
+		);
+		const parsed = shaFailures
+			.map((f) => {
+				const match = shaFailurePattern.exec(f);
+				return match
+					? { stream: match[1], actual: match[2], expected: match[3] }
+					: null;
+			})
+			.filter(Boolean);
+		const combinedUnchanged =
+			actual.combined.pcmSha256 === stereoRefMetrics.combined.pcmSha256;
+		const streamsMatch =
+			parsed.length === probe.expectedStreams.length &&
+			shaFailures.length === probe.expectedStreams.length &&
+			parsed.every((item, idx) => {
+				const stream = probe.expectedStreams[idx];
+				const chIdx = Number(stream.slice(2));
+				return (
+					item.stream === stream &&
+					item.actual !== item.expected &&
+					item.actual === actual.channelMetrics[chIdx].pcmSha256 &&
+					item.expected ===
+						stereoRefMetrics.channelMetrics[chIdx].pcmSha256
+				);
+			});
+		const matchedExpectation =
+			combinedUnchanged &&
+			!cmp.passed &&
+			cmp.stats.pcmSha256Match === false &&
+			streamsMatch;
+		if (!matchedExpectation) {
+			ok = false;
+		}
+		console.log(
+			`  ${padRight(probe.name, 20)} expected=FAIL sha=${cmp.passed ? "PASS" : "FAIL"} combinedShaEqual=${combinedUnchanged} reported=[${parsed.map((p) => p.stream).join(",")}] -> ${matchedExpectation ? "OK" : "MISMATCH"}`
+		);
+	}
+
 	if (!ok) {
 		throw new Error("Comparator sensitivity self-test failed");
 	}
 	console.log(
-		"All 6 comparator sensitivity probes passed (both SHA and metric-only modes)."
+		`All ${probes.length} comparator sensitivity probes and ${stereoShaProbes.length} stereo per-channel SHA probes passed.`
 	);
 }
 
