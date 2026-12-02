@@ -104,10 +104,12 @@ export abstract class LFOStereoEffect<
 	 * Sync the effect to the transport.
 	 */
 	sync(): this {
-		this._lfoL.sync();
-		this._lfoR.sync();
-		this.context.transport.syncSignal(this.frequency);
-		this._synced = true;
+		if (!this._synced) {
+			this._lfoL.sync();
+			this._lfoR.sync();
+			this.context.transport.syncSignal(this.frequency);
+			this._synced = true;
+		}
 		return this;
 	}
 
@@ -115,10 +117,12 @@ export abstract class LFOStereoEffect<
 	 * Unsync the filter from the transport
 	 */
 	unsync(): this {
-		this._lfoL.unsync();
-		this._lfoR.unsync();
-		this.context.transport.unsyncSignal(this.frequency);
-		this._synced = false;
+		if (this._synced) {
+			this._lfoL.unsync();
+			this._lfoR.unsync();
+			this.context.transport.unsyncSignal(this.frequency);
+			this._synced = false;
+		}
 		return this;
 	}
 
