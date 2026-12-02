@@ -3,7 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
-import { Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline } from "../../test/helper/Offline.js";
 import { AMSynth } from "./AMSynth.js";
 
 describe("AMSynth", () => {
@@ -75,6 +75,51 @@ describe("AMSynth", () => {
 			expect(amSynth.get().harmonicity).to.equal(1.5);
 			expect(amSynth.get().detune).to.be.closeTo(1200, 1);
 			amSynth.dispose();
+		});
+
+		it("stops the modulator and resets modulationEnvelope when envelope sustain is 0", async () => {
+			let modulatorStateBeforeStop = "";
+			let modulatorStateAfterStop = "";
+			let modEnvAfterStop = -1;
+			let modulatorStopCount = 0;
+
+			const buffer = await Offline(() => {
+				const amSynth = new AMSynth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.1,
+						sustain: 0,
+						release: 0.5,
+					},
+					modulationEnvelope: {
+						attack: 0.01,
+						decay: 0.05,
+						sustain: 0.8,
+						release: 0.5,
+					},
+				}).toDestination();
+				amSynth.modulation.onstop = () => {
+					modulatorStopCount++;
+				};
+				amSynth.triggerAttack("C4", 0);
+				return [
+					atTime(0.08, () => {
+						modulatorStateBeforeStop = amSynth.modulation.state;
+					}),
+					atTime(0.15, () => {
+						modulatorStateAfterStop = amSynth.modulation.state;
+						modEnvAfterStop =
+							amSynth.modulationEnvelope.getValueAtTime(0.15);
+					}),
+				];
+			}, 0.4);
+
+			expect(modulatorStateBeforeStop).to.equal("started");
+			expect(modulatorStateAfterStop).to.equal("stopped");
+			expect(modEnvAfterStop).to.equal(0);
+			expect(modulatorStopCount).to.equal(1);
+			expect(buffer.getTimeOfLastSound()).to.be.closeTo(0.11, 0.01);
+			expect(buffer.getRmsAtTime(0.15)).to.equal(0);
 		});
 	});
 });

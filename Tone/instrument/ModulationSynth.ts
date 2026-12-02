@@ -201,6 +201,20 @@ export abstract class ModulationSynth<
 		this._carrier._triggerEnvelopeAttack(time, velocity);
 		// @ts-ignore
 		this._modulator._triggerEnvelopeAttack(time, velocity);
+		if (this.envelope.sustain === 0) {
+			const computedAttack = this.toSeconds(this.envelope.attack);
+			const computedDecay = this.toSeconds(this.envelope.decay);
+			const stopTime = time + computedAttack + computedDecay;
+			// stop the modulator cleanly once the carrier finishes
+			const prevRelease = this.modulationEnvelope.release;
+			try {
+				this.modulationEnvelope.release = 0;
+				this.modulationEnvelope.triggerRelease(stopTime);
+			} finally {
+				this.modulationEnvelope.release = prevRelease;
+			}
+			this.modulation.stop(stopTime);
+		}
 	}
 
 	/**
