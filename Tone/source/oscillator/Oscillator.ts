@@ -3,6 +3,7 @@ import {
 	Degrees,
 	Frequency,
 	Radians,
+	Seconds,
 	Time,
 } from "../../core/type/Units.js";
 import { assertRange } from "../../core/util/Debug.js";
@@ -44,6 +45,15 @@ export class Oscillator
 	 * the main oscillator
 	 */
 	private _oscillator: ToneOscillatorNode | null = null;
+
+	/**
+	 * All currently active oscillator nodes (including ones awaiting a scheduled stop),
+	 * mapped to their scheduled start and optional stop times.
+	 */
+	private _activeOscillators: Map<
+		ToneOscillatorNode,
+		{ startTime: Seconds; stopTime?: Seconds }
+	> = new Map();
 
 	/**
 	 * The frequency control.
@@ -144,10 +154,17 @@ export class Oscillator
 		const oscillator = new ToneOscillatorNode({
 			context: this.context,
 			onended: () => {
+				this._activeOscillators.delete(oscillator);
+				if (this._oscillator === oscillator) {
+					this._oscillator = null;
+				}
 				this._cleanUpConnections(oscillator);
-				this.onstop(this);
+				if (!this.disposed) {
+					this.onstop(this);
+				}
 			},
 		});
+		this._activeOscillators.set(oscillator, { startTime: computedTime });
 		this._oscillator = oscillator;
 		if (this._wave) {
 			this._oscillator.setPeriodicWave(this._wave);
@@ -164,11 +181,31 @@ export class Oscillator
 	}
 
 	/**
+	 * Remove, disconnect, and dispose a tracked oscillator node.
+	 */
+	private _disposeOscillator(oscillator: ToneOscillatorNode): void {
+		this._activeOscillators.delete(oscillator);
+		if (this._oscillator === oscillator) {
+			this._oscillator = null;
+		}
+		this._cleanUpConnections(oscillator);
+		if (!oscillator.disposed) {
+			oscillator.dispose();
+		}
+	}
+
+	/**
 	 * Cleans up the connections to the oscillator for online contexts once it
 	 * has stopped.
 	 */
 	private _cleanUpConnections(oscillator: ToneOscillatorNode): void {
-		if (this.context.isOffline) {
+		if (
+			this.context.isOffline ||
+			this.disposed ||
+			oscillator.disposed ||
+			this.frequency.disposed ||
+			this.detune.disposed
+		) {
 			return;
 		}
 		// Clean up connections fixes #1379
@@ -182,8 +219,38 @@ export class Oscillator
 	 */
 	protected _stop(time?: Time): void {
 		const computedTime = this.toSeconds(time);
-		if (this._oscillator) {
-			this._oscillator.stop(computedTime);
+		const entries = Array.from(this._activeOscillators);
+		const hasEarlierOscillator = entries.some(
+			([oscillator, times]) =>
+				!oscillator.disposed && times.startTime < computedTime
+		);
+		let latestRemaining: ToneOscillatorNode | null = null;
+		for (const [oscillator, times] of entries) {
+			if (oscillator.disposed) {
+				this._activeOscillators.delete(oscillator);
+				if (this._oscillator === oscillator) {
+					this._oscillator = null;
+				}
+				continue;
+			}
+			if (
+				times.startTime >= computedTime &&
+				times.startTime > this.context.currentTime &&
+				(hasEarlierOscillator ||
+					latestRemaining !== null ||
+					times.startTime > this.now())
+			) {
+				this._disposeOscillator(oscillator);
+				continue;
+			}
+			if (times.stopTime === undefined || times.stopTime > computedTime) {
+				times.stopTime = computedTime;
+				oscillator.stop(computedTime);
+			}
+			latestRemaining = oscillator;
+		}
+		if (this._oscillator === null) {
+			this._oscillator = latestRemaining;
 		}
 	}
 
@@ -194,8 +261,24 @@ export class Oscillator
 	protected _restart(time?: Time): this {
 		const computedTime = this.toSeconds(time);
 		this.log("restart", computedTime);
-		if (this._oscillator) {
-			this._oscillator.cancelStop();
+		for (const [oscillator, times] of Array.from(this._activeOscillators)) {
+			if (oscillator.disposed) {
+				this._activeOscillators.delete(oscillator);
+				if (this._oscillator === oscillator) {
+					this._oscillator = null;
+				}
+				continue;
+			}
+			if (times.startTime > computedTime) {
+				this._disposeOscillator(oscillator);
+			} else if (
+				times.stopTime === undefined ||
+				times.stopTime > computedTime
+			) {
+				oscillator.cancelStop();
+				times.stopTime = undefined;
+				this._oscillator = oscillator;
+			}
 		}
 		this._state.cancel(computedTime);
 		return this;
@@ -299,9 +382,11 @@ export class Oscillator
 			this._wave = undefined;
 			this._partialCount = 0;
 			// just go with the basic approach
-			if (this._oscillator !== null) {
-				// already tested that it's a basic type
-				this._oscillator.type = type as OscillatorType;
+			for (const oscillator of this._activeOscillators.keys()) {
+				if (!oscillator.disposed) {
+					// already tested that it's a basic type
+					oscillator.type = type as OscillatorType;
+				}
 			}
 		} else {
 			// first check if the value is cached
@@ -310,8 +395,10 @@ export class Oscillator
 				const { partials, wave } = cache;
 				this._wave = wave;
 				this._partials = partials;
-				if (this._oscillator !== null) {
-					this._oscillator.setPeriodicWave(this._wave);
+				for (const oscillator of this._activeOscillators.keys()) {
+					if (!oscillator.disposed) {
+						oscillator.setPeriodicWave(wave);
+					}
 				}
 			} else {
 				const [real, imag] = this._getRealImaginary(type, this._phase);
@@ -320,8 +407,10 @@ export class Oscillator
 					imag
 				);
 				this._wave = periodicWave;
-				if (this._oscillator !== null) {
-					this._oscillator.setPeriodicWave(this._wave);
+				for (const oscillator of this._activeOscillators.keys()) {
+					if (!oscillator.disposed) {
+						oscillator.setPeriodicWave(periodicWave);
+					}
 				}
 				// set the cache
 				Oscillator._periodicWaveCache.push({
@@ -537,10 +626,15 @@ export class Oscillator
 	}
 
 	dispose(): this {
+		const activeOscillators = Array.from(this._activeOscillators.keys());
+		this._activeOscillators.clear();
+		this._oscillator = null;
 		super.dispose();
-		if (this._oscillator !== null) {
-			this._oscillator.dispose();
-		}
+		activeOscillators.forEach((oscillator) => {
+			if (!oscillator.disposed) {
+				oscillator.dispose();
+			}
+		});
 		this._wave = undefined;
 		if (this._frequencySynced) {
 			this.unsyncFrequency();

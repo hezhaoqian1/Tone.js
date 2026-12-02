@@ -5,8 +5,10 @@ import { BasicTests } from "../../../test/helper/Basic.js";
 import { atTime, Offline } from "../../../test/helper/Offline.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SignalConnectAndDisconnect } from "../../../test/helper/SignalTests.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { LFO, LFOOptions } from "./LFO.js";
+import { ToneOscillatorNode } from "./ToneOscillatorNode.js";
 
 describe("LFO", () => {
 	BasicTests(LFO);
@@ -879,6 +881,112 @@ describe("LFO", () => {
 				lfo.dispose();
 				lfo.dispose();
 			}, 0.05);
+		});
+
+		it("disposes all scheduled oscillator nodes and clears pending timeouts on multi-segment dispose", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let lfo: LFO | undefined;
+			try {
+				let fakeTime = 0;
+				sinon.stub(ctx, "currentTime").get(() => fakeTime);
+				sinon
+					.stub(ctx, "now")
+					.callsFake(() => fakeTime + ctx.lookAhead);
+
+				const timeoutMap = (
+					ctx as unknown as {
+						_timeoutMap: Map<number, unknown>;
+					}
+				)._timeoutMap;
+				const initialTimeouts = timeoutMap.size;
+
+				lfo = new LFO({
+					context: ctx,
+					frequency: 10,
+					max: 1,
+					min: 0,
+				});
+				const internalOsc = (
+					lfo as unknown as {
+						_oscillator: {
+							_oscillator: ToneOscillatorNode | null;
+						};
+					}
+				)._oscillator;
+
+				lfo.start(0).stop(0.2);
+				const firstNode = internalOsc._oscillator;
+				lfo.start(0.3).stop(0.5);
+				const secondNode = internalOsc._oscillator;
+
+				expect(firstNode).to.not.be.null;
+				expect(secondNode).to.not.be.null;
+				expect(firstNode).to.not.equal(secondNode);
+				expect(firstNode?.disposed).to.be.false;
+				expect(secondNode?.disposed).to.be.false;
+				expect(timeoutMap.size).to.equal(initialTimeouts + 2);
+
+				lfo.dispose();
+				expect(lfo.disposed).to.be.true;
+				expect(firstNode?.disposed).to.be.true;
+				expect(secondNode?.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+
+				expect(() => {
+					fakeTime = 0.35;
+					ctx.emit("tick");
+					fakeTime = 0.65;
+					ctx.emit("tick");
+				}).to.not.throw();
+
+				lfo.dispose();
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+			} finally {
+				lfo?.dispose();
+				await ctx.close();
+				ctx.dispose();
+				sinon.restore();
+			}
+		});
+
+		it("restarts the active segment and disposes future segments across multi-segment schedules", async () => {
+			const buffer = await Offline(() => {
+				const lfo = new LFO({
+					frequency: 20,
+					max: 1,
+					min: 0,
+					phase: 90,
+				}).toDestination();
+				lfo.start(0).stop(0.2).start(0.3).stop(0.5);
+				lfo.start(0.1);
+				lfo.stop(0.6);
+			}, 0.7);
+
+			let gapMin = Infinity;
+			let gapMax = -Infinity;
+			buffer.forEachBetween(
+				(sample) => {
+					gapMin = Math.min(gapMin, sample);
+					gapMax = Math.max(gapMax, sample);
+				},
+				0.21,
+				0.29
+			);
+			expect(gapMin).to.be.gte(-0.05);
+			expect(gapMax).to.be.lte(1.05);
+			expect(gapMin).to.be.lt(0.05);
+			expect(gapMax).to.be.gt(0.95);
+
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0, 0.05);
+				},
+				0.62,
+				0.68
+			);
 		});
 	});
 });

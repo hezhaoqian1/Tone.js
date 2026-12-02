@@ -9,10 +9,12 @@ import { Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { OutputAudio } from "../../../test/helper/OutputAudio.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
+import { Context } from "../../core/context/Context.js";
 import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "./Oscillator.js";
 import { ToneOscillatorType } from "./OscillatorInterface.js";
+import { ToneOscillatorNode } from "./ToneOscillatorNode.js";
 
 describe("Oscillator", () => {
 	// run the common tests
@@ -444,6 +446,368 @@ describe("Oscillator", () => {
 			});
 			expect(zeroOsc.getInitialValue()).to.equal(0);
 			zeroOsc.dispose();
+		});
+	});
+
+	context("Multi-segment Scheduling & Disposal", () => {
+		it("disposes all scheduled oscillator nodes and clears pending timeouts without throwing on tick", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let osc: Oscillator | undefined;
+			try {
+				let fakeTime = 0;
+				sinon.stub(ctx, "currentTime").get(() => fakeTime);
+				sinon
+					.stub(ctx, "now")
+					.callsFake(() => fakeTime + ctx.lookAhead);
+
+				const onstopSpy = sinon.spy();
+				const timeoutMap = (
+					ctx as unknown as {
+						_timeoutMap: Map<number, unknown>;
+					}
+				)._timeoutMap;
+				const initialTimeouts = timeoutMap.size;
+
+				osc = new Oscillator({
+					context: ctx,
+					onstop: onstopSpy,
+				});
+				const oscInternal = osc as unknown as {
+					_oscillator: ToneOscillatorNode | null;
+				};
+
+				osc.start(0).stop(0.2);
+				const firstNode = oscInternal._oscillator;
+				osc.start(0.3).stop(0.5);
+				const secondNode = oscInternal._oscillator;
+
+				expect(firstNode).to.not.be.null;
+				expect(secondNode).to.not.be.null;
+				expect(firstNode).to.not.equal(secondNode);
+				expect(firstNode?.disposed).to.be.false;
+				expect(secondNode?.disposed).to.be.false;
+				expect(timeoutMap.size).to.equal(initialTimeouts + 2);
+
+				osc.dispose();
+				expect(osc.disposed).to.be.true;
+				expect(firstNode?.disposed).to.be.true;
+				expect(secondNode?.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+
+				expect(() => {
+					fakeTime = 0.35;
+					ctx.emit("tick");
+					fakeTime = 0.65;
+					ctx.emit("tick");
+				}).to.not.throw();
+				expect(onstopSpy.called).to.be.false;
+
+				osc.dispose();
+				expect(osc.disposed).to.be.true;
+				expect(timeoutMap.size).to.equal(initialTimeouts);
+			} finally {
+				osc?.dispose();
+				await ctx.close();
+				ctx.dispose();
+				sinon.restore();
+			}
+		});
+
+		it("updates waveform type on all active scheduled oscillator nodes", async () => {
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let osc: Oscillator | undefined;
+			try {
+				sinon.stub(ctx, "currentTime").get(() => 0);
+				sinon.stub(ctx, "now").callsFake(() => ctx.lookAhead);
+
+				osc = new Oscillator({
+					context: ctx,
+					type: "sine",
+				});
+				const oscInternal = osc as unknown as {
+					_oscillator: ToneOscillatorNode | null;
+				};
+
+				osc.start(0).stop(0.2);
+				const firstNode = oscInternal._oscillator;
+				osc.start(0.3).stop(0.5);
+				const secondNode = oscInternal._oscillator;
+
+				expect(firstNode).to.not.be.null;
+				expect(secondNode).to.not.be.null;
+				expect(firstNode).to.not.equal(secondNode);
+				expect(firstNode?.type).to.equal("sine");
+				expect(secondNode?.type).to.equal("sine");
+
+				osc.type = "square";
+				expect(firstNode?.type).to.equal("square");
+				expect(secondNode?.type).to.equal("square");
+
+				const firstWaveSpy = sinon.spy(
+					firstNode as ToneOscillatorNode,
+					"setPeriodicWave"
+				);
+				const secondWaveSpy = sinon.spy(
+					secondNode as ToneOscillatorNode,
+					"setPeriodicWave"
+				);
+
+				// uncached periodic wave
+				osc.type = "sawtooth4";
+				expect(firstWaveSpy.callCount).to.equal(1);
+				expect(secondWaveSpy.callCount).to.equal(1);
+				expect(firstNode?.type).to.equal("custom");
+				expect(secondNode?.type).to.equal("custom");
+
+				// switch back to basic type, then cached periodic wave
+				osc.type = "square";
+				expect(firstNode?.type).to.equal("square");
+				expect(secondNode?.type).to.equal("square");
+				osc.type = "sawtooth4";
+				expect(firstWaveSpy.callCount).to.equal(2);
+				expect(secondWaveSpy.callCount).to.equal(2);
+
+				// phase rotation updates periodic wave on all active nodes
+				osc.phase = 90;
+				expect(firstWaveSpy.callCount).to.equal(3);
+				expect(secondWaveSpy.callCount).to.equal(3);
+			} finally {
+				osc?.dispose();
+				await ctx.close();
+				ctx.dispose();
+				sinon.restore();
+			}
+		});
+
+		it("stops earlier segments without duplicate onstop callbacks on early stop", async () => {
+			const onstopSpy = sinon.spy();
+			const buffer = await Offline(() => {
+				const osc = new Oscillator({
+					frequency: 440,
+					onstop: onstopSpy,
+				}).toDestination();
+				osc.start(0).stop(0.2).start(0.3).stop(0.5);
+			}, 0.6);
+
+			let maxFirstSegment = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxFirstSegment = Math.max(
+						maxFirstSegment,
+						Math.abs(sample)
+					);
+				},
+				0.05,
+				0.15
+			);
+			expect(maxFirstSegment).to.be.greaterThan(0.5);
+
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.22,
+				0.28
+			);
+
+			let maxSecondSegment = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxSecondSegment = Math.max(
+						maxSecondSegment,
+						Math.abs(sample)
+					);
+				},
+				0.35,
+				0.45
+			);
+			expect(maxSecondSegment).to.be.greaterThan(0.5);
+
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.52,
+				0.58
+			);
+			expect(onstopSpy.callCount).to.equal(2);
+
+			const earlyOnstopSpy = sinon.spy();
+			const earlyStopBuffer = await Offline(() => {
+				const osc = new Oscillator({
+					frequency: 440,
+					onstop: earlyOnstopSpy,
+				}).toDestination();
+				osc.start(0).stop(0.5).start(0.75);
+				osc.stop(0.2);
+			}, 0.9);
+
+			let maxBeforeEarlyStop = 0;
+			earlyStopBuffer.forEachBetween(
+				(sample) => {
+					maxBeforeEarlyStop = Math.max(
+						maxBeforeEarlyStop,
+						Math.abs(sample)
+					);
+				},
+				0.05,
+				0.15
+			);
+			expect(maxBeforeEarlyStop).to.be.greaterThan(0.5);
+
+			earlyStopBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.22,
+				0.88
+			);
+			expect(earlyOnstopSpy.callCount).to.equal(1);
+
+			const midOnstopSpy = sinon.spy();
+			const midStopBuffer = await Offline(() => {
+				const osc = new Oscillator({
+					frequency: 440,
+					onstop: midOnstopSpy,
+				}).toDestination();
+				osc.start(0).stop(0.2).start(0.3).stop(0.5);
+				osc.stop(0.25);
+			}, 0.6);
+
+			let maxBeforeMidStop = 0;
+			midStopBuffer.forEachBetween(
+				(sample) => {
+					maxBeforeMidStop = Math.max(
+						maxBeforeMidStop,
+						Math.abs(sample)
+					);
+				},
+				0.05,
+				0.15
+			);
+			expect(maxBeforeMidStop).to.be.greaterThan(0.5);
+
+			midStopBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.22,
+				0.58
+			);
+			expect(midOnstopSpy.callCount).to.equal(1);
+		});
+
+		it("restarts the active segment and disposes future segments across multi-segment schedules", async () => {
+			const firstOnstopTimes: number[] = [];
+			const firstBuffer = await Offline((context) => {
+				const osc = new Oscillator({
+					frequency: 440,
+					onstop: () => firstOnstopTimes.push(context.currentTime),
+				}).toDestination();
+				osc.start(0).stop(0.2).start(0.3).stop(0.5);
+				osc.restart(0.1);
+				osc.stop(0.6);
+			}, 0.7);
+
+			let maxBeforeOldStop = 0;
+			firstBuffer.forEachBetween(
+				(sample) => {
+					maxBeforeOldStop = Math.max(
+						maxBeforeOldStop,
+						Math.abs(sample)
+					);
+				},
+				0.05,
+				0.15
+			);
+			expect(maxBeforeOldStop).to.be.greaterThan(0.5);
+
+			let maxAcrossOldGap = 0;
+			firstBuffer.forEachBetween(
+				(sample) => {
+					maxAcrossOldGap = Math.max(
+						maxAcrossOldGap,
+						Math.abs(sample)
+					);
+				},
+				0.22,
+				0.28
+			);
+			expect(maxAcrossOldGap).to.be.greaterThan(0.5);
+
+			let maxAfterOldGap = 0;
+			firstBuffer.forEachBetween(
+				(sample) => {
+					maxAfterOldGap = Math.max(maxAfterOldGap, Math.abs(sample));
+				},
+				0.35,
+				0.55
+			);
+			expect(maxAfterOldGap).to.be.greaterThan(0.5);
+
+			firstBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.62,
+				0.68
+			);
+			expect(firstOnstopTimes.length).to.equal(1);
+			expect(firstOnstopTimes[0]).to.be.closeTo(0.6, 0.02);
+
+			const secondOnstopTimes: number[] = [];
+			const secondBuffer = await Offline((context) => {
+				const osc = new Oscillator({
+					frequency: 440,
+					onstop: () => secondOnstopTimes.push(context.currentTime),
+				}).toDestination();
+				osc.start(0).stop(0.5).start(0.75);
+				osc.stop(0.2);
+				osc.restart(0.1);
+				osc.stop(0.4);
+			}, 0.9);
+
+			let maxSecondFirstPart = 0;
+			secondBuffer.forEachBetween(
+				(sample) => {
+					maxSecondFirstPart = Math.max(
+						maxSecondFirstPart,
+						Math.abs(sample)
+					);
+				},
+				0.05,
+				0.15
+			);
+			expect(maxSecondFirstPart).to.be.greaterThan(0.5);
+
+			let maxSecondExtended = 0;
+			secondBuffer.forEachBetween(
+				(sample) => {
+					maxSecondExtended = Math.max(
+						maxSecondExtended,
+						Math.abs(sample)
+					);
+				},
+				0.22,
+				0.35
+			);
+			expect(maxSecondExtended).to.be.greaterThan(0.5);
+
+			secondBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.42,
+				0.85
+			);
+			expect(secondOnstopTimes.length).to.equal(1);
+			expect(secondOnstopTimes[0]).to.be.closeTo(0.4, 0.02);
 		});
 	});
 });
