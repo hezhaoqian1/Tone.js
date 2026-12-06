@@ -1,13 +1,15 @@
 import {
+	AudioRange,
 	Cents,
 	Degrees,
 	Frequency,
+	Positive,
 	Seconds,
 	Time,
 } from "../../core/type/Units.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
 import { noOp, readOnly } from "../../core/util/Interface.js";
-import { isNumber, isString } from "../../core/util/TypeCheck.js";
+import { isDefined, isNumber, isString } from "../../core/util/TypeCheck.js";
 import { Signal } from "../../signal/Signal.js";
 import { Source } from "../Source.js";
 import { AMOscillator } from "./AMOscillator.js";
@@ -15,9 +17,13 @@ import { FatOscillator } from "./FatOscillator.js";
 import { FMOscillator } from "./FMOscillator.js";
 import { Oscillator } from "./Oscillator.js";
 import {
+	AMConstructorOptions,
+	FatConstructorOptions,
+	FMConstructorOptions,
 	generateWaveform,
 	OmniOscillatorOptions,
 	OmniOscillatorType,
+	ToneOscillatorConstructorOptions,
 	ToneOscillatorInterface,
 	ToneOscillatorType,
 } from "./OscillatorInterface.js";
@@ -80,6 +86,26 @@ const OmniOscillatorSourceMap: {
 	pwm: PWMOscillator,
 };
 
+interface InitialOscillatorOptions {
+	phase?: Degrees;
+	partials?: number[];
+	partialCount?: number;
+	width?: AudioRange;
+	modulationFrequency?: Frequency;
+	harmonicity?: Positive;
+	modulationType?: Exclude<ToneOscillatorType, "custom">;
+	modulationIndex?: Positive;
+	count?: Positive;
+	spread?: Cents;
+}
+
+const BASIC_OSCILLATOR_TYPES: readonly string[] = [
+	"sine",
+	"square",
+	"sawtooth",
+	"triangle",
+];
+
 /**
  * OmniOscillator aggregates all of the oscillator types into one.
  * @example
@@ -138,8 +164,9 @@ export class OmniOscillator<OscType extends AnyOscillator>
 		});
 		readOnly(this, ["frequency", "detune"]);
 
-		// set the options
-		this.set(options);
+		// initialize the sub-oscillator directly with constructor options so
+		// Signal/Param values take effect at t = 0 rather than after lookAhead
+		this._setType(options.type, options);
 	}
 
 	static getDefaults(): OmniOscillatorOptions {
@@ -195,28 +222,7 @@ export class OmniOscillator<OscType extends AnyOscillator>
 		return (prefix + this._oscillator.type) as OmniOscillatorType;
 	}
 	set type(type) {
-		if (type.substr(0, 2) === "fm") {
-			this._createNewOscillator("fm");
-			this._oscillator = this._oscillator as FMOscillator;
-			this._oscillator.type = type.substr(2) as ToneOscillatorType;
-		} else if (type.substr(0, 2) === "am") {
-			this._createNewOscillator("am");
-			this._oscillator = this._oscillator as AMOscillator;
-			this._oscillator.type = type.substr(2) as ToneOscillatorType;
-		} else if (type.substr(0, 3) === "fat") {
-			this._createNewOscillator("fat");
-			this._oscillator = this._oscillator as FatOscillator;
-			this._oscillator.type = type.substr(3) as ToneOscillatorType;
-		} else if (type === "pwm") {
-			this._createNewOscillator("pwm");
-			this._oscillator = this._oscillator as PWMOscillator;
-		} else if (type === "pulse") {
-			this._createNewOscillator("pulse");
-		} else {
-			this._createNewOscillator("oscillator");
-			this._oscillator = this._oscillator as Oscillator;
-			this._oscillator.type = type as ToneOscillatorType;
-		}
+		this._setType(type);
 	}
 
 	/**
@@ -250,12 +256,257 @@ export class OmniOscillator<OscType extends AnyOscillator>
 
 	set(props: Partial<OmniOscillatorOptions>): this {
 		// make sure the type is set first
-		if (Reflect.has(props, "type") && props.type) {
-			this.type = props.type;
+		if (
+			props &&
+			typeof props === "object" &&
+			Reflect.has(props, "type") &&
+			props.type
+		) {
+			const { created, sourceType } = this._setType(props.type, props);
+			if (created) {
+				super.set(this._omitAppliedOptions(sourceType, props));
+				return this;
+			}
 		}
 		// then set the rest
 		super.set(props);
 		return this;
+	}
+
+	/**
+	 * Parse an OmniOscillatorType string into its source type and optional carrier sub-type.
+	 */
+	private _parseType(type: OmniOscillatorType): {
+		sourceType: OmniOscSourceType;
+		subType?: ToneOscillatorType;
+	} {
+		if (type.startsWith("fm")) {
+			return {
+				sourceType: "fm",
+				subType: type.slice(2) as ToneOscillatorType,
+			};
+		} else if (type.startsWith("am")) {
+			return {
+				sourceType: "am",
+				subType: type.slice(2) as ToneOscillatorType,
+			};
+		} else if (type.startsWith("fat")) {
+			return {
+				sourceType: "fat",
+				subType: type.slice(3) as ToneOscillatorType,
+			};
+		} else if (type === "pwm") {
+			return { sourceType: "pwm" };
+		} else if (type === "pulse") {
+			return { sourceType: "pulse" };
+		} else {
+			return {
+				sourceType: "oscillator",
+				subType: type as ToneOscillatorType,
+			};
+		}
+	}
+
+	/**
+	 * Switch to or initialize the sub-oscillator for the given OmniOscillatorType.
+	 */
+	private _setType(
+		type: OmniOscillatorType,
+		initialOptions?: InitialOscillatorOptions
+	): {
+		created: boolean;
+		sourceType: OmniOscSourceType;
+	} {
+		const { sourceType, subType } = this._parseType(type);
+		const created = this._createNewOscillator(
+			sourceType,
+			subType,
+			initialOptions
+		);
+		if (!created && subType !== undefined) {
+			(
+				this._oscillator as
+					| FMOscillator
+					| AMOscillator
+					| FatOscillator
+					| Oscillator
+			).type = subType;
+		}
+		return { created, sourceType };
+	}
+
+	/**
+	 * Construct a new sub-oscillator instance initialized with the relevant options.
+	 */
+	private _instantiateOscillator(
+		oscType: OmniOscSourceType,
+		subType?: ToneOscillatorType,
+		initialOptions?: InitialOscillatorOptions
+	): AnyOscillator {
+		let resolvedSubType = subType;
+		if (
+			resolvedSubType &&
+			initialOptions?.partialCount &&
+			BASIC_OSCILLATOR_TYPES.includes(resolvedSubType)
+		) {
+			resolvedSubType = (resolvedSubType +
+				initialOptions.partialCount.toString()) as ToneOscillatorType;
+		}
+		const phase = initialOptions?.phase;
+		switch (oscType) {
+			case "pulse":
+				return new PulseOscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(isDefined(initialOptions?.width)
+						? { width: initialOptions.width }
+						: {}),
+				});
+			case "pwm":
+				return new PWMOscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(isDefined(initialOptions?.modulationFrequency)
+						? {
+								modulationFrequency:
+									initialOptions.modulationFrequency,
+							}
+						: {}),
+				});
+			case "am": {
+				const osc = new AMOscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(isDefined(initialOptions?.harmonicity)
+						? { harmonicity: initialOptions.harmonicity }
+						: {}),
+					...(isDefined(initialOptions?.modulationType)
+						? { modulationType: initialOptions.modulationType }
+						: {}),
+					...(isDefined(resolvedSubType)
+						? { type: resolvedSubType }
+						: {}),
+				} as Partial<AMConstructorOptions>);
+				if (
+					resolvedSubType === "custom" &&
+					initialOptions?.partials &&
+					initialOptions.partials.length > 0
+				) {
+					osc.partials = initialOptions.partials;
+				}
+				return osc;
+			}
+			case "fm": {
+				const osc = new FMOscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(isDefined(initialOptions?.harmonicity)
+						? { harmonicity: initialOptions.harmonicity }
+						: {}),
+					...(isDefined(initialOptions?.modulationIndex)
+						? { modulationIndex: initialOptions.modulationIndex }
+						: {}),
+					...(isDefined(initialOptions?.modulationType)
+						? { modulationType: initialOptions.modulationType }
+						: {}),
+					...(isDefined(resolvedSubType)
+						? { type: resolvedSubType }
+						: {}),
+				} as Partial<FMConstructorOptions>);
+				if (
+					resolvedSubType === "custom" &&
+					initialOptions?.partials &&
+					initialOptions.partials.length > 0
+				) {
+					osc.partials = initialOptions.partials;
+				}
+				return osc;
+			}
+			case "fat":
+				return new FatOscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(isDefined(initialOptions?.count)
+						? { count: initialOptions.count }
+						: {}),
+					...(isDefined(initialOptions?.spread)
+						? { spread: initialOptions.spread }
+						: {}),
+					...(resolvedSubType === "custom" &&
+					isDefined(initialOptions?.partials)
+						? { partials: initialOptions.partials }
+						: {}),
+					...(isDefined(resolvedSubType)
+						? { type: resolvedSubType }
+						: {}),
+				} as Partial<FatConstructorOptions>);
+			case "oscillator":
+				return new Oscillator({
+					context: this.context,
+					...(isDefined(phase) ? { phase } : {}),
+					...(resolvedSubType === "custom" &&
+					isDefined(initialOptions?.partials)
+						? {
+								partialCount: initialOptions.partials.length,
+								partials: initialOptions.partials,
+							}
+						: {}),
+					...(isDefined(resolvedSubType)
+						? { type: resolvedSubType }
+						: {}),
+				} as Partial<ToneOscillatorConstructorOptions>);
+		}
+	}
+
+	/**
+	 * Omit properties already applied when instantiating a replacement sub-oscillator
+	 * so `super.set()` does not re-schedule Signal/Param values at `this.now()`.
+	 */
+	private _omitAppliedOptions(
+		oscType: OmniOscSourceType,
+		props: Partial<OmniOscillatorOptions>
+	): Partial<OmniOscillatorOptions> {
+		const applied = new Set<string>(["phase"]);
+		switch (oscType) {
+			case "pulse":
+				applied.add("type");
+				applied.add("width");
+				break;
+			case "pwm":
+				applied.add("type");
+				applied.add("modulationFrequency");
+				break;
+			case "am":
+				applied.add("harmonicity");
+				applied.add("modulationType");
+				break;
+			case "fm":
+				applied.add("harmonicity");
+				applied.add("modulationIndex");
+				applied.add("modulationType");
+				break;
+			case "fat":
+				applied.add("count");
+				applied.add("spread");
+				break;
+			case "oscillator":
+				break;
+		}
+		if (
+			oscType !== "pulse" &&
+			oscType !== "pwm" &&
+			!Reflect.has(props, "partials") &&
+			!Reflect.has(props, "partialCount")
+		) {
+			applied.add("type");
+		}
+		const remaining: Record<string, unknown> = {};
+		for (const key of Object.keys(props)) {
+			if (!applied.has(key)) {
+				remaining[key] = (props as Record<string, unknown>)[key];
+			}
+		}
+		return remaining as Partial<OmniOscillatorOptions>;
 	}
 
 	/**
@@ -279,10 +530,18 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	/**
 	 * connect the oscillator to the frequency and detune signals
 	 */
-	private _createNewOscillator(oscType: OmniOscSourceType): void {
+	private _createNewOscillator(
+		oscType: OmniOscSourceType,
+		subType?: ToneOscillatorType,
+		initialOptions?: InitialOscillatorOptions
+	): boolean {
 		if (oscType !== this._sourceType) {
+			const newOsc = this._instantiateOscillator(
+				oscType,
+				subType,
+				initialOptions
+			);
 			this._sourceType = oscType;
-			const OscConstructor = OmniOscillatorSourceMap[oscType];
 			// short delay to avoid clicks on the change
 			const now = this.now();
 			const isStarted = this.state === "started";
@@ -303,9 +562,7 @@ export class OmniOscillator<OscType extends AnyOscillator>
 					this._disposeOscillator(oldOsc);
 				}
 			}
-			this._oscillator = new OscConstructor({
-				context: this.context,
-			});
+			this._oscillator = newOsc;
 			this.frequency.connect(this._oscillator.frequency);
 			this.detune.connect(this._oscillator.detune);
 			this._oscillator.connect(this.output);
@@ -319,7 +576,9 @@ export class OmniOscillator<OscType extends AnyOscillator>
 					this._oscillator.stop(nextStop.time);
 				}
 			}
+			return true;
 		}
+		return false;
 	}
 
 	get phase(): Degrees {

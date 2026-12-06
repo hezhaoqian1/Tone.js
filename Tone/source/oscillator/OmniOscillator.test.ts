@@ -13,7 +13,7 @@ import { Signal } from "../../signal/Signal.js";
 import { AMOscillator } from "./AMOscillator.js";
 import { FatOscillator } from "./FatOscillator.js";
 import { FMOscillator } from "./FMOscillator.js";
-import { OmniOscillator } from "./OmniOscillator.js";
+import { OmniOscillator, OmniOscillatorOptions } from "./OmniOscillator.js";
 import { Oscillator } from "./Oscillator.js";
 import { OmniOscillatorType } from "./OscillatorInterface.js";
 import { PulseOscillator } from "./PulseOscillator.js";
@@ -613,6 +613,274 @@ describe("OmniOscillator", () => {
 				expect(oldOsc.disposed).to.be.true;
 			} finally {
 				sinon.restore();
+			}
+		});
+	});
+
+	context("LookAhead", () => {
+		async function renderWithAndWithoutLookAhead(
+			options: Partial<OmniOscillatorOptions>,
+			duration = 0.15
+		) {
+			const reference = await Offline(() => {
+				new OmniOscillator(options).toDestination().start(0);
+			}, duration);
+			const withLookAhead = await Offline((ctx) => {
+				ctx.lookAhead = 0.1;
+				ctx.now = () => ctx.currentTime + ctx.lookAhead;
+				new OmniOscillator(options).toDestination().start(0);
+			}, duration);
+			const refSamples = reference.toArray()[0];
+			const lookAheadSamples = withLookAhead.toArray()[0];
+			expect(lookAheadSamples.length).to.equal(refSamples.length);
+			let maxDiff = 0;
+			for (let i = 0; i < refSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(lookAheadSamples[i] - refSamples[i])
+				);
+			}
+			return { reference, withLookAhead, maxDiff };
+		}
+
+		it("initializes pulse width immediately under lookAhead without a jump at 0.10s", async () => {
+			const { reference, withLookAhead, maxDiff } =
+				await renderWithAndWithoutLookAhead({
+					frequency: 200,
+					type: "pulse",
+					width: 0.8,
+				});
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			const samples = withLookAhead.toArray()[0];
+			const positiveRatio = (startTime: number, endTime: number) => {
+				const startIdx = Math.floor(
+					startTime * withLookAhead.sampleRate
+				);
+				const endIdx = Math.floor(endTime * withLookAhead.sampleRate);
+				let positive = 0;
+				for (let i = startIdx; i < endIdx; i++) {
+					if (samples[i] > 0) {
+						positive++;
+					}
+				}
+				return positive / (endIdx - startIdx);
+			};
+			const earlyRatio = positiveRatio(0.01, 0.09);
+			const lateRatio = positiveRatio(0.105, 0.145);
+			expect(earlyRatio).to.be.greaterThan(0.8);
+			expect(Math.abs(earlyRatio - lateRatio)).to.be.lessThan(0.05);
+		});
+
+		it("initializes fmsine harmonicity and modulationIndex immediately under lookAhead without a spectral burst at 0.10s", async () => {
+			const { reference, withLookAhead, maxDiff } =
+				await renderWithAndWithoutLookAhead({
+					frequency: 200,
+					harmonicity: 3,
+					modulationIndex: 20,
+					type: "fmsine",
+				});
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			const samples = withLookAhead.toArray()[0];
+			const meanAbsSlope = (startTime: number, endTime: number) => {
+				const startIdx = Math.max(
+					1,
+					Math.floor(startTime * withLookAhead.sampleRate)
+				);
+				const endIdx = Math.floor(endTime * withLookAhead.sampleRate);
+				let sum = 0;
+				for (let i = startIdx; i < endIdx; i++) {
+					sum += Math.abs(samples[i] - samples[i - 1]);
+				}
+				return sum / (endIdx - startIdx);
+			};
+			const earlySlope = meanAbsSlope(0.01, 0.09);
+			const lateSlope = meanAbsSlope(0.105, 0.145);
+			expect(earlySlope).to.be.greaterThan(0.1);
+			expect(Math.abs(earlySlope - lateSlope) / lateSlope).to.be.lessThan(
+				0.05
+			);
+		});
+
+		it("initializes pwm modulationFrequency immediately under lookAhead", async () => {
+			const { reference, maxDiff } = await renderWithAndWithoutLookAhead({
+				frequency: 200,
+				modulationFrequency: 8,
+				type: "pwm",
+			});
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+		});
+
+		it("initializes amsine harmonicity immediately under lookAhead", async () => {
+			const { reference, maxDiff } = await renderWithAndWithoutLookAhead({
+				frequency: 200,
+				harmonicity: 3,
+				type: "amsine",
+			});
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+		});
+
+		it("initializes fatsawtooth spread immediately under lookAhead", async () => {
+			const { reference, maxDiff } = await renderWithAndWithoutLookAhead({
+				frequency: 200,
+				spread: 40,
+				type: "fatsawtooth",
+			});
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+		});
+
+		it("initializes replacement sub-oscillator options on set() under lookAhead and preserves same-sourceType settings on live switch", async () => {
+			const reference = await Offline(() => {
+				const osc = new OmniOscillator(200, "sine").toDestination();
+				osc.set({
+					type: "pulse",
+					width: 0.8,
+				});
+				osc.start(0);
+			}, 0.15);
+			const withLookAhead = await Offline((ctx) => {
+				ctx.lookAhead = 0.1;
+				ctx.now = () => ctx.currentTime + ctx.lookAhead;
+				const osc = new OmniOscillator(200, "sine").toDestination();
+				osc.set({
+					type: "pulse",
+					width: 0.8,
+				});
+				osc.start(0);
+			}, 0.15);
+			const refSamples = reference.toArray()[0];
+			const lookAheadSamples = withLookAhead.toArray()[0];
+			let maxDiff = 0;
+			for (let i = 0; i < refSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(lookAheadSamples[i] - refSamples[i])
+				);
+			}
+			expect(reference.isSilent()).to.be.false;
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			const fm = new OmniOscillator<FMOscillator>({
+				harmonicity: 3,
+				modulationIndex: 12,
+				modulationType: "triangle",
+				phase: 90,
+				type: "fmsquare2",
+			});
+			fm.type = "fmsine";
+			expect(fm.type).to.equal("fmsine");
+			expect(fm.phase).to.be.closeTo(90, 0.01);
+			expect(fm.harmonicity.value).to.be.closeTo(3, 0.01);
+			expect(fm.modulationIndex.value).to.be.closeTo(12, 0.01);
+			expect(fm.modulationType).to.equal("triangle");
+
+			fm.type = "fmsquare2";
+			const cloned = new OmniOscillator<FMOscillator>(440, "sine");
+			cloned.set(fm.get());
+			expect(cloned.type).to.equal("fmsquare2");
+			expect(cloned.partialCount).to.equal(2);
+			expect(cloned.harmonicity.value).to.be.closeTo(3, 0.01);
+			fm.dispose();
+			cloned.dispose();
+		});
+
+		it("preserves partialCount and partials for repeated custom OmniOscillator instances and pulse-to-custom set()", async () => {
+			const partials = [1, 0.5, 0.25];
+			const osc1 = new OmniOscillator({ partials, type: "custom" });
+			const osc2 = new OmniOscillator({ partials, type: "custom" });
+			const fromGet = new OmniOscillator(440, "pulse");
+			const switched = new OmniOscillator(440, "pulse");
+			try {
+				expect(osc1.partialCount).to.equal(3);
+				expect(osc1.partials).to.deep.equal(partials);
+				expect(osc2.partialCount).to.equal(3);
+				expect(osc2.partials).to.deep.equal(partials);
+
+				const waveform = await osc2.asArray(128);
+				expect(waveform.some((sample) => Math.abs(sample) > 1e-3)).to.be
+					.true;
+
+				fromGet.set(osc2.get());
+				expect(fromGet.type).to.equal("custom");
+				expect(fromGet.partialCount).to.equal(3);
+				expect(fromGet.partials).to.deep.equal(partials);
+
+				osc2.set(osc2.get());
+				expect(osc2.partialCount).to.equal(3);
+				expect(osc2.partials).to.deep.equal(partials);
+
+				switched.set({ type: "custom", partials });
+				expect(switched.type).to.equal("custom");
+				expect(switched.partialCount).to.equal(3);
+				expect(switched.partials).to.deep.equal(partials);
+			} finally {
+				osc1.dispose();
+				osc2.dispose();
+				fromGet.dispose();
+				switched.dispose();
+			}
+		});
+
+		it("preserves explicit partialCount and key-order precedence on set() across sourceType switches", () => {
+			const osc = new OmniOscillator(440, "pulse");
+			const constructed = new OmniOscillator({
+				partialCount: 3,
+				type: "sine",
+			});
+			try {
+				expect(constructed.type).to.equal("sine3");
+				expect(constructed.partialCount).to.equal(3);
+
+				osc.set({
+					type: "fmcustom",
+					partials: [1, 0.5],
+					partialCount: 4,
+				} as unknown as Partial<OmniOscillatorOptions>);
+				expect(osc.type).to.equal("fmcustom");
+				expect(osc.partialCount).to.equal(4);
+				expect(osc.partials).to.deep.equal([1, 0.5, 0, 0]);
+
+				osc.set({
+					type: "custom",
+					partials: [1, 0.25],
+					partialCount: 4,
+				} as unknown as Partial<OmniOscillatorOptions>);
+				expect(osc.type).to.equal("custom");
+				expect(osc.partialCount).to.equal(4);
+				expect(osc.partials).to.deep.equal([1, 0.25, 0, 0]);
+
+				osc.type = "pulse";
+				osc.set({
+					type: "square2",
+					partialCount: 0,
+				} as unknown as Partial<OmniOscillatorOptions>);
+				expect(osc.type).to.equal("square");
+				expect(osc.partialCount).to.equal(0);
+
+				osc.type = "pulse";
+				osc.set({
+					partialCount: 4,
+					type: "square2",
+				} as unknown as Partial<OmniOscillatorOptions>);
+				expect(osc.type).to.equal("square2");
+				expect(osc.partialCount).to.equal(2);
+
+				osc.type = "pulse";
+				osc.set({
+					partialCount: 4,
+					type: "sine",
+				});
+				expect(osc.type).to.equal("sine");
+				expect(osc.partialCount).to.equal(0);
+			} finally {
+				osc.dispose();
+				constructed.dispose();
 			}
 		});
 	});
