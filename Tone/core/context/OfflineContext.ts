@@ -72,6 +72,13 @@ export class OfflineContext extends Context {
 	}
 
 	/**
+	 * Override the immediate method to point to the internal clock time
+	 */
+	immediate(): Seconds {
+		return this._currentTime;
+	}
+
+	/**
 	 * Same as this.now()
 	 */
 	get currentTime(): Seconds {

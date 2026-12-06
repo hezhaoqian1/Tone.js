@@ -3,6 +3,7 @@ import "./Destination.js";
 
 import { expect } from "chai";
 
+import { getContext } from "./GlobalContext.js";
 import { OfflineContext } from "./OfflineContext.js";
 
 context("OfflineContext", () => {
@@ -78,5 +79,91 @@ context("OfflineContext", () => {
 		// Double dispose and close are safe idempotent no-ops
 		ctx.dispose();
 		await ctx.close();
+	});
+
+	it("advances immediate() identically to currentTime on each tick during render()", async () => {
+		const ctx = new OfflineContext(1, 0.05, 44100);
+		const samples: Array<{
+			currentTime: number;
+			globalImmediate: number;
+			immediate: number;
+			now: number;
+		}> = [];
+		ctx.on("tick", () => {
+			samples.push({
+				currentTime: ctx.currentTime,
+				globalImmediate: getContext().immediate(),
+				immediate: ctx.immediate(),
+				now: ctx.now(),
+			});
+		});
+		try {
+			await ctx.render();
+			expect(samples.length).to.be.greaterThan(1);
+			expect(samples[0].currentTime).to.equal(0);
+			expect(samples[samples.length - 1].currentTime).to.be.greaterThan(
+				0
+			);
+			for (let i = 0; i < samples.length; i++) {
+				expect(samples[i].immediate).to.equal(samples[i].currentTime);
+				expect(samples[i].globalImmediate).to.equal(
+					samples[i].currentTime
+				);
+				expect(samples[i].now).to.equal(samples[i].currentTime);
+				if (i > 0) {
+					expect(samples[i].immediate).to.be.greaterThan(
+						samples[i - 1].immediate
+					);
+				}
+			}
+			expect(ctx.immediate()).to.equal(ctx.currentTime);
+		} finally {
+			ctx.dispose();
+		}
+	});
+
+	it("keeps immediate() equal to currentTime on each tick when lookAhead and now() are overridden", async () => {
+		const ctx = new OfflineContext(1, 0.05, 44100);
+		ctx.lookAhead = 0.1;
+		ctx.now = () => ctx.currentTime + ctx.lookAhead;
+		const samples: Array<{
+			currentTime: number;
+			globalImmediate: number;
+			immediate: number;
+			now: number;
+		}> = [];
+		ctx.on("tick", () => {
+			samples.push({
+				currentTime: ctx.currentTime,
+				globalImmediate: getContext().immediate(),
+				immediate: ctx.immediate(),
+				now: ctx.now(),
+			});
+		});
+		try {
+			await ctx.render();
+			expect(samples.length).to.be.greaterThan(1);
+			expect(samples[0].currentTime).to.equal(0);
+			expect(samples[samples.length - 1].currentTime).to.be.greaterThan(
+				0
+			);
+			for (let i = 0; i < samples.length; i++) {
+				expect(samples[i].immediate).to.equal(samples[i].currentTime);
+				expect(samples[i].globalImmediate).to.equal(
+					samples[i].currentTime
+				);
+				expect(samples[i].now).to.equal(samples[i].currentTime + 0.1);
+				expect(samples[i].immediate).to.not.equal(samples[i].now);
+				if (i > 0) {
+					expect(samples[i].immediate).to.be.greaterThan(
+						samples[i - 1].immediate
+					);
+				}
+			}
+			expect(ctx.immediate()).to.equal(ctx.currentTime);
+			expect(ctx.now()).to.equal(ctx.currentTime + 0.1);
+		} finally {
+			ctx.dispose();
+		}
 	});
 });
