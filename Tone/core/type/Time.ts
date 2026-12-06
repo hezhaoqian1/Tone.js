@@ -16,6 +16,8 @@ import {
 	Time,
 } from "./Units.js";
 
+let cachedExpressions: TimeExpression<number> | undefined;
+
 /**
  * TimeClass is a primitive type for encoding and decoding Time values.
  * TimeClass can be passed into the parameter of any method which takes time as an argument.
@@ -32,26 +34,39 @@ export class TimeClass<
 	readonly name: string = "TimeClass";
 
 	protected _getExpressions(): TimeExpression<Type> {
-		return Object.assign(super._getExpressions(), {
-			now: {
-				method: (capture: string): Type => {
-					return (this._now() +
-						new (this.constructor as typeof TimeClass)(
-							this.context,
-							capture
-						).valueOf()) as Type;
+		if (!cachedExpressions) {
+			cachedExpressions = Object.assign({}, super._getExpressions(), {
+				now: {
+					method(
+						this: TimeBaseClass<number, string>,
+						capture: string
+					): number {
+						const self = this as TimeClass;
+						return (
+							self._now() +
+							new (self.constructor as typeof TimeClass)(
+								self.context,
+								capture
+							).valueOf()
+						);
+					},
+					regexp: /^\+(.+)/,
 				},
-				regexp: /^\+(.+)/,
-			},
-			quantize: {
-				method: (capture: string): Type => {
-					return this._secondsToUnits(
-						this.context.transport.nextSubdivision(capture)
-					);
+				quantize: {
+					method(
+						this: TimeBaseClass<number, string>,
+						capture: string
+					): number {
+						const self = this as TimeClass;
+						return self._secondsToUnits(
+							self.context.transport.nextSubdivision(capture)
+						);
+					},
+					regexp: /^@(.+)/,
 				},
-				regexp: /^@(.+)/,
-			},
-		});
+			});
+		}
+		return cachedExpressions as TimeExpression<Type>;
 	}
 
 	/**

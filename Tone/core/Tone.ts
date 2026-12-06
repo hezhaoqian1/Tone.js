@@ -64,7 +64,9 @@ export abstract class Tone {
 		// or if there is a string on the Tone.global.with the class name
 		if (
 			this.debug ||
-			(theWindow && this.toString() === theWindow.TONE_DEBUG_CLASS)
+			(theWindow &&
+				theWindow.TONE_DEBUG_CLASS !== undefined &&
+				this.toString() === theWindow.TONE_DEBUG_CLASS)
 		) {
 			log(this, ...args);
 		}

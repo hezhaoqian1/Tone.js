@@ -21,6 +21,8 @@ import {
 
 export type FrequencyUnit = TimeBaseUnit | "midi";
 
+let cachedExpressions: TimeExpression<number> | undefined;
+
 /**
  * Frequency is a primitive type for encoding Frequency values.
  * Eventually all time values are evaluated to hertz using the `valueOf` method.
@@ -54,57 +56,67 @@ export class FrequencyClass<Type extends number = Hertz> extends TimeClass<
 	//-------------------------------------
 
 	protected _getExpressions(): TimeExpression<Type> {
-		return Object.assign({}, super._getExpressions(), {
-			midi: {
-				regexp: /^(\d+(?:\.\d+)?midi)/,
-				method(this: TimeBaseClass<any, any>, value: string): number {
-					const numericValue = parseFloat(value);
-					if (this.defaultUnits === "midi") {
-						return numericValue;
-					} else {
-						return FrequencyClass.mtof(numericValue as MidiNote);
-					}
+		if (!cachedExpressions) {
+			cachedExpressions = Object.assign({}, super._getExpressions(), {
+				midi: {
+					regexp: /^(\d+(?:\.\d+)?midi)/,
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						const numericValue = parseFloat(value);
+						if (this.defaultUnits === "midi") {
+							return numericValue;
+						} else {
+							return FrequencyClass.mtof(
+								numericValue as MidiNote
+							);
+						}
+					},
 				},
-			},
-			note: {
-				regexp: /^([a-g]{1}(?:b|#|##|x|bb|###|#x|x#|bbb)?)(-?[0-9]+)/i,
-				method(
-					this: TimeBaseClass<any, any>,
-					pitch: string,
-					octave: string
-				): number {
-					const index = noteToScaleIndex[pitch.toLowerCase()];
-					const noteNumber = index + (parseInt(octave, 10) + 1) * 12;
-					if (this.defaultUnits === "midi") {
-						return noteNumber;
-					} else {
-						return FrequencyClass.mtof(noteNumber);
-					}
+				note: {
+					regexp: /^([a-g]{1}(?:b|#|##|x|bb|###|#x|x#|bbb)?)(-?[0-9]+)/i,
+					method(
+						this: TimeBaseClass<number, string>,
+						pitch: string,
+						octave: string
+					): number {
+						const index = noteToScaleIndex[pitch.toLowerCase()];
+						const noteNumber =
+							index + (parseInt(octave, 10) + 1) * 12;
+						if (this.defaultUnits === "midi") {
+							return noteNumber;
+						} else {
+							return FrequencyClass.mtof(noteNumber);
+						}
+					},
 				},
-			},
-			tr: {
-				regexp: /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):?(\d+(?:\.\d+)?)?/,
-				method(
-					this: TimeBaseClass<any, any>,
-					m: string,
-					q: string,
-					s: string
-				): number {
-					const self = this as FrequencyClass<any>;
-					let totalBeats = 0;
-					if (m && m !== "0") {
-						totalBeats += self._getTimeSignature() * parseFloat(m);
-					}
-					if (q && q !== "0") {
-						totalBeats += parseFloat(q);
-					}
-					if (s && s !== "0") {
-						totalBeats += parseFloat(s) / 4;
-					}
-					return self._beatsToUnits(totalBeats);
+				tr: {
+					regexp: /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):?(\d+(?:\.\d+)?)?/,
+					method(
+						this: TimeBaseClass<number, string>,
+						m: string,
+						q: string,
+						s: string
+					): number {
+						const self = this as FrequencyClass;
+						let totalBeats = 0;
+						if (m && m !== "0") {
+							totalBeats +=
+								self._getTimeSignature() * parseFloat(m);
+						}
+						if (q && q !== "0") {
+							totalBeats += parseFloat(q);
+						}
+						if (s && s !== "0") {
+							totalBeats += parseFloat(s) / 4;
+						}
+						return self._beatsToUnits(totalBeats);
+					},
 				},
-			},
-		});
+			});
+		}
+		return cachedExpressions as TimeExpression<Type>;
 	}
 
 	//-------------------------------------

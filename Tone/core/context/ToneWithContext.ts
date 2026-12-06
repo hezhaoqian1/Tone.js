@@ -1,9 +1,18 @@
 import { getContext } from "../Global.js";
 import { Tone } from "../Tone.js";
+import { mtof } from "../type/Conversions.js";
 import { FrequencyClass } from "../type/Frequency.js";
 import { TimeClass } from "../type/Time.js";
+import { TimeBaseClass } from "../type/TimeBase.js";
 import { TransportTimeClass } from "../type/TransportTime.js";
-import { Frequency, Hertz, Seconds, Ticks, Time } from "../type/Units.js";
+import {
+	Frequency,
+	Hertz,
+	MidiNote,
+	Seconds,
+	Ticks,
+	Time,
+} from "../type/Units.js";
 import { assertUsedScheduleTime } from "../util/Debug.js";
 import {
 	getDefaultsFromInstance,
@@ -20,6 +29,59 @@ import {
 } from "../util/TypeCheck.js";
 import { BaseContext } from "./BaseContext.js";
 import { onContextRunning } from "./OnRunning.js";
+
+// Semitone index for note letters A..G (ASCII 65..71 or 97..103).
+const NOTE_LETTER_TO_SEMITONE = [9, 11, 0, 2, 4, 5, 7];
+
+/**
+ * Zero-allocation parser for standard Scientific Pitch Notation (e.g. "C4", "F#4", "Ab-1").
+ * Returns the MIDI note number, or `NaN` to defer to {@link FrequencyClass}.
+ */
+function parseSimpleNoteToMidi(str: string): number {
+	const len = str.length;
+	if (len < 2 || len > 8) {
+		return NaN;
+	}
+	const c0 = str.charCodeAt(0);
+	let letterIndex: number;
+	if (c0 >= 65 && c0 <= 71) {
+		letterIndex = c0 - 65;
+	} else if (c0 >= 97 && c0 <= 103) {
+		letterIndex = c0 - 97;
+	} else {
+		return NaN;
+	}
+	let semitone = NOTE_LETTER_TO_SEMITONE[letterIndex];
+	let pos = 1;
+	const c1 = str.charCodeAt(1);
+	if (c1 === 35) {
+		semitone += 1;
+		pos = 2;
+	} else if (c1 === 98 || c1 === 66) {
+		semitone -= 1;
+		pos = 2;
+	}
+	if (pos >= len) {
+		return NaN;
+	}
+	let sign = 1;
+	if (str.charCodeAt(pos) === 45) {
+		sign = -1;
+		pos++;
+		if (pos >= len) {
+			return NaN;
+		}
+	}
+	let octave = 0;
+	for (; pos < len; pos++) {
+		const digit = str.charCodeAt(pos) - 48;
+		if (digit < 0 || digit > 9) {
+			return NaN;
+		}
+		octave = octave * 10 + digit;
+	}
+	return semitone + (sign * octave + 1) * 12;
+}
 
 function isWritableProperty(target: object, key: string): boolean {
 	let current: object | null = target;
@@ -136,6 +198,13 @@ export abstract class ToneWithContext<
 	 */
 	toSeconds(time?: Time): Seconds {
 		assertUsedScheduleTime(time);
+		if (typeof time === "number") {
+			return time;
+		} else if (time === undefined) {
+			return this.context.now();
+		} else if (time instanceof TimeBaseClass) {
+			return time.toSeconds();
+		}
 		return new TimeClass(this.context, time).toSeconds();
 	}
 
@@ -146,6 +215,20 @@ export abstract class ToneWithContext<
 	 * console.log(gain.toFrequency("4n"));
 	 */
 	toFrequency(freq: Frequency): Hertz {
+		if (typeof freq === "number") {
+			return freq;
+		} else if (typeof freq === "string") {
+			const midi = parseSimpleNoteToMidi(freq);
+			if (!Number.isNaN(midi)) {
+				return mtof(midi as MidiNote);
+			}
+		} else if (freq === undefined) {
+			return 0;
+		} else if ((freq as unknown) instanceof TimeBaseClass) {
+			return (
+				freq as unknown as TimeBaseClass<number, string>
+			).toFrequency();
+		}
 		return new FrequencyClass(this.context, freq).toFrequency();
 	}
 
@@ -156,6 +239,33 @@ export abstract class ToneWithContext<
 	 * console.log(gain.toTicks("4n"));
 	 */
 	toTicks(time?: Time | TimeClass): Ticks {
+		if (time === 0) {
+			return 0;
+		} else if (typeof time === "number") {
+			const transport = this.context.transport;
+			const quarterTime = 60 / transport.bpm.value;
+			const ticks = isFinite(quarterTime)
+				? (time / quarterTime) * transport.PPQ
+				: isFinite(time)
+					? 0
+					: time;
+			if (!isFinite(ticks)) {
+				return ticks;
+			}
+			const rounded = Math.round(ticks);
+			return Math.abs(ticks - rounded) <
+				Math.max(1e-12, Math.abs(ticks) * 1e-12)
+				? rounded
+				: ticks;
+		} else if (
+			time instanceof TimeBaseClass &&
+			time.context === this.context &&
+			(time instanceof TransportTimeClass ||
+				time.defaultUnits === "i" ||
+				time.defaultUnits === "s")
+		) {
+			return time.toTicks();
+		}
 		return new TransportTimeClass(this.context, time).toTicks();
 	}
 

@@ -32,10 +32,21 @@ export function isNumber(arg: unknown): arg is number {
  * Test if the given argument is an object literal (i.e. `{}`);
  */
 export function isObject(arg: unknown): arg is object {
-	return (
-		Object.prototype.toString.call(arg) === "[object Object]" &&
-		(arg as object).constructor === Object
-	);
+	if (typeof arg !== "object" || arg === null) {
+		return false;
+	}
+	if (arg.constructor !== Object) {
+		return false;
+	}
+	if (
+		Object.getPrototypeOf(arg) === Object.prototype &&
+		!(Symbol.toStringTag in arg) &&
+		!("callee" in arg) &&
+		!Array.isArray(arg)
+	) {
+		return true;
+	}
+	return Object.prototype.toString.call(arg) === "[object Object]";
 }
 
 /**

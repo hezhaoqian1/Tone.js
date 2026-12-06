@@ -48,6 +48,8 @@ export interface TimeExpression<Type extends number> {
 	};
 }
 
+let cachedExpressions: TimeExpression<number> | undefined;
+
 /**
  * TimeBase is a flexible encoding of time which can be evaluated to and from a string.
  */
@@ -96,92 +98,127 @@ export abstract class TimeBaseClass<
 	 * All of the time encoding expressions
 	 */
 	protected _getExpressions(): TimeExpression<Type> {
-		return {
-			hz: {
-				method: (value) => {
-					return this._frequencyToUnits(parseFloat(value));
+		if (!cachedExpressions) {
+			cachedExpressions = {
+				hz: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						return this._frequencyToUnits(parseFloat(value));
+					},
+					regexp: /^(\d+(?:\.\d+)?)hz$/i,
 				},
-				regexp: /^(\d+(?:\.\d+)?)hz$/i,
-			},
-			i: {
-				method: (value) => {
-					return this._ticksToUnits(parseFloat(value));
+				i: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						return this._ticksToUnits(parseFloat(value));
+					},
+					regexp: /^(\d+(?:\.\d+)?)i$/i,
 				},
-				regexp: /^(\d+(?:\.\d+)?)i$/i,
-			},
-			m: {
-				method: (value) => {
-					return this._beatsToUnits(
-						parseInt(value, 10) * this._getTimeSignature()
-					);
-				},
-				regexp: /^(\d+)m$/i,
-			},
-			n: {
-				method: (value: string, dot: string) => {
-					const numericValue = parseInt(value, 10);
-					const scalar = dot === "." ? 1.5 : 1;
-					if (numericValue === 1) {
+				m: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
 						return this._beatsToUnits(
-							this._getTimeSignature() * scalar
+							parseInt(value, 10) * this._getTimeSignature()
 						);
-					} else {
-						return this._beatsToUnits((4 / numericValue) * scalar);
-					}
+					},
+					regexp: /^(\d+)m$/i,
 				},
-				regexp: /^(\d+)n(\.?)$/i,
-			},
-			number: {
-				method: (value) => {
-					return this._expressions[this.defaultUnits].method.call(
-						this,
-						value
-					);
+				n: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string,
+						dot: string
+					): number {
+						const numericValue = parseInt(value, 10);
+						const scalar = dot === "." ? 1.5 : 1;
+						if (numericValue === 1) {
+							return this._beatsToUnits(
+								this._getTimeSignature() * scalar
+							);
+						} else {
+							return this._beatsToUnits(
+								(4 / numericValue) * scalar
+							);
+						}
+					},
+					regexp: /^(\d+)n(\.?)$/i,
 				},
-				regexp: /^(\d+(?:\.\d+)?)$/,
-			},
-			s: {
-				method: (value): Type => {
-					return this._secondsToUnits(parseFloat(value));
-				},
-				regexp: /^(\d+(?:\.\d+)?)s$/,
-			},
-			samples: {
-				method: (value) => {
-					return this._secondsToUnits(
-						parseInt(value, 10) / this.context.sampleRate
-					);
-				},
-				regexp: /^(\d+)samples$/,
-			},
-			t: {
-				method: (value) => {
-					const numericValue = parseInt(value, 10);
-					return this._beatsToUnits(
-						8 / (Math.floor(numericValue) * 3)
-					);
-				},
-				regexp: /^(\d+)t$/i,
-			},
-			tr: {
-				method: (m: string, q: string, s: string) => {
-					let total = 0;
-					if (m && m !== "0") {
-						total += this._beatsToUnits(
-							this._getTimeSignature() * parseFloat(m)
+				number: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						return this._expressions[this.defaultUnits].method.call(
+							this,
+							value
 						);
-					}
-					if (q && q !== "0") {
-						total += this._beatsToUnits(parseFloat(q));
-					}
-					if (s && s !== "0") {
-						total += this._beatsToUnits(parseFloat(s) / 4);
-					}
-					return total as Type;
+					},
+					regexp: /^(\d+(?:\.\d+)?)$/,
 				},
-				regexp: /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):?(\d+(?:\.\d+)?)?$/,
-			},
-		};
+				s: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						return this._secondsToUnits(parseFloat(value));
+					},
+					regexp: /^(\d+(?:\.\d+)?)s$/,
+				},
+				samples: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						return this._secondsToUnits(
+							parseInt(value, 10) / this.context.sampleRate
+						);
+					},
+					regexp: /^(\d+)samples$/,
+				},
+				t: {
+					method(
+						this: TimeBaseClass<number, string>,
+						value: string
+					): number {
+						const numericValue = parseInt(value, 10);
+						return this._beatsToUnits(
+							8 / (Math.floor(numericValue) * 3)
+						);
+					},
+					regexp: /^(\d+)t$/i,
+				},
+				tr: {
+					method(
+						this: TimeBaseClass<number, string>,
+						m: string,
+						q: string,
+						s: string
+					): number {
+						let total = 0;
+						if (m && m !== "0") {
+							total += this._beatsToUnits(
+								this._getTimeSignature() * parseFloat(m)
+							);
+						}
+						if (q && q !== "0") {
+							total += this._beatsToUnits(parseFloat(q));
+						}
+						if (s && s !== "0") {
+							total += this._beatsToUnits(parseFloat(s) / 4);
+						}
+						return total;
+					},
+					regexp: /^(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):?(\d+(?:\.\d+)?)?$/,
+				},
+			};
+		}
+		return cachedExpressions as TimeExpression<Type>;
 	}
 
 	//-------------------------------------
@@ -197,13 +234,30 @@ export abstract class TimeBaseClass<
 		}
 		if (isUndef(this._val)) {
 			return this._noArg();
+		} else if (typeof this._val === "number" && isUndef(this._units)) {
+			return this._val as Type;
 		} else if (isString(this._val) && isUndef(this._units)) {
+			const trimmed = this._val.trim();
 			for (const units in this._expressions) {
-				if (this._expressions[units].regexp.test(this._val.trim())) {
+				const expr = this._expressions[units];
+				const match = expr.regexp.exec(trimmed);
+				if (match) {
 					this._units = units as Unit;
-					break;
+					if (match.length <= 4) {
+						return expr.method.call(
+							this,
+							match[1],
+							match[2],
+							match[3]
+						);
+					}
+					return expr.method.apply(
+						this,
+						match.slice(1) as [string, ...string[]]
+					);
 				}
 			}
+			return parseFloat(this._val) as Type;
 		} else if (isObject(this._val)) {
 			return this._evaluateObject(
 				this._val as Record<string, number | undefined>
@@ -211,11 +265,17 @@ export abstract class TimeBaseClass<
 		}
 		if (isDefined(this._units)) {
 			const expr = this._expressions[this._units];
-			const matching = this._val.toString().trim().match(expr.regexp);
-			if (matching) {
+			const trimmed = isString(this._val)
+				? this._val.trim()
+				: this._val.toString().trim();
+			const match = expr.regexp.exec(trimmed);
+			if (match) {
+				if (match.length <= 4) {
+					return expr.method.call(this, match[1], match[2], match[3]);
+				}
 				return expr.method.apply(
 					this,
-					matching.slice(1) as [string, ...string[]]
+					match.slice(1) as [string, ...string[]]
 				);
 			} else {
 				return expr.method.call(this, String(this._val));

@@ -1,7 +1,14 @@
 import { getContext } from "../Global.js";
-import { TimeBaseUnit, TimeExpression, TimeValue } from "./TimeBase.js";
+import {
+	TimeBaseClass,
+	TimeBaseUnit,
+	TimeExpression,
+	TimeValue,
+} from "./TimeBase.js";
 import { TransportTimeClass } from "./TransportTime.js";
 import { Seconds, Ticks } from "./Units.js";
+
+let cachedExpressions: TimeExpression<Ticks> | undefined;
 
 /**
  * Ticks is a primitive type for encoding Time values.
@@ -17,14 +24,21 @@ export class TicksClass extends TransportTimeClass<Ticks> {
 	readonly defaultUnits: TimeBaseUnit = "i";
 
 	protected _getExpressions(): TimeExpression<Ticks> {
-		const expressions = super._getExpressions();
-		expressions.quantize = {
-			method: (capture: string): Ticks => {
-				return this._nextSubdivisionTicks(capture);
-			},
-			regexp: /^@(.+)/,
-		};
-		return expressions;
+		if (!cachedExpressions) {
+			cachedExpressions = Object.assign({}, super._getExpressions(), {
+				quantize: {
+					method(
+						this: TimeBaseClass<number, string>,
+						capture: string
+					): Ticks {
+						const self = this as TicksClass;
+						return self._nextSubdivisionTicks(capture);
+					},
+					regexp: /^@(.+)/,
+				},
+			});
+		}
+		return cachedExpressions;
 	}
 
 	/**

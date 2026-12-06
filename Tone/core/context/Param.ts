@@ -187,6 +187,12 @@ export class Param<TypeName extends UnitName = "number">
 	private readonly _maxValue?: number;
 
 	/**
+	 * Cached native AudioParam range bounds, refreshed in {@link setParam}.
+	 */
+	private _nativeMinValue: number;
+	private _nativeMaxValue: number;
+
+	/**
 	 * If the underlying AudioParam can be swapped out
 	 * using the setParam method.
 	 */
@@ -228,6 +234,8 @@ export class Param<TypeName extends UnitName = "number">
 		} else {
 			this._param = this.input = options.param;
 		}
+		this._nativeMinValue = this._param.minValue;
+		this._nativeMaxValue = this._param.maxValue;
 		this._events = new Timeline<AutomationEvent>(1000);
 		this._initialValue = this._param.defaultValue;
 		this.units = options.units;
@@ -284,7 +292,7 @@ export class Param<TypeName extends UnitName = "number">
 		} else if (this.units === "decibels") {
 			return -Infinity;
 		} else {
-			return this._param.minValue;
+			return this._nativeMinValue;
 		}
 	}
 
@@ -297,7 +305,7 @@ export class Param<TypeName extends UnitName = "number">
 		) {
 			return 1;
 		} else {
-			return this._param.maxValue;
+			return this._nativeMaxValue;
 		}
 	}
 
@@ -312,12 +320,10 @@ export class Param<TypeName extends UnitName = "number">
 	 * Make sure the value is always in the defined range
 	 */
 	protected _assertRange(value: number): number {
-		if (isDefined(this.maxValue) && isDefined(this.minValue)) {
-			assertRange(
-				value,
-				this._fromType(this.minValue),
-				this._fromType(this.maxValue)
-			);
+		const max = this.maxValue;
+		const min = this.minValue;
+		if (isDefined(max) && isDefined(min)) {
+			assertRange(value, this._fromType(min), this._fromType(max));
 		}
 		return value;
 	}
@@ -364,10 +370,11 @@ export class Param<TypeName extends UnitName = "number">
 	setValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		const computedTime = this.toSeconds(time);
 		const numericValue = this._fromType(value);
-		assert(
-			isFinite(numericValue) && isFinite(computedTime),
-			`Invalid argument(s) to setValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
-		);
+		if (!(isFinite(numericValue) && isFinite(computedTime))) {
+			throw new Error(
+				`Invalid argument(s) to setValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
+			);
+		}
 		this._assertRange(numericValue);
 		this.log(this.units, "setValueAtTime", value, computedTime);
 		this._events.add({
@@ -388,9 +395,15 @@ export class Param<TypeName extends UnitName = "number">
 	 */
 	private _getRawValueAtTime(time: Time): number {
 		const computedTime = Math.max(this.toSeconds(time), 0);
-		const after = this._events.getAfter(computedTime);
-		const before = this._events.get(computedTime);
-		return this._getValueAtEvents(before, after, computedTime);
+		const beforeIndex = this._events.searchIndex(computedTime);
+		const before = this._events.getAt(beforeIndex);
+		const after = this._events.getAt(beforeIndex + 1);
+		return this._evalValueAtEvents(
+			before,
+			after,
+			computedTime,
+			beforeIndex
+		);
 	}
 
 	/**
@@ -399,11 +412,56 @@ export class Param<TypeName extends UnitName = "number">
 	 * chain of preceding `setTargetAtTime` events.
 	 */
 	private _getValueBeforeEvent(event: AutomationEvent): number {
-		const targetChain: TargetAutomationEvent[] = [];
 		let current: AutomationEvent | null = this._events.previousEvent(event);
+		if (current === null) {
+			return this._initialValue;
+		}
+		if (current.type !== "setTargetAtTime") {
+			return current.value;
+		}
+		const targetChain: TargetAutomationEvent[] = [];
 		while (current !== null && current.type === "setTargetAtTime") {
 			targetChain.push(current);
 			current = this._events.previousEvent(current);
+		}
+		let value = current === null ? this._initialValue : current.value;
+		for (let i = targetChain.length - 1; i >= 0; i--) {
+			const targetEvent = targetChain[i];
+			const nextTime = i > 0 ? targetChain[i - 1].time : event.time;
+			if (nextTime > targetEvent.time) {
+				value = this._exponentialApproach(
+					targetEvent.time,
+					value,
+					targetEvent.value,
+					targetEvent.constant,
+					nextTime
+				);
+			}
+		}
+		return value;
+	}
+
+	/**
+	 * Indexed variant of {@link _getValueBeforeEvent} that walks backwards via
+	 * `Timeline.getAt()` without repeated binary searches.
+	 */
+	private _getValueBeforeEventAt(
+		event: AutomationEvent,
+		eventIndex: number
+	): number {
+		let index = eventIndex - 1;
+		let current: AutomationEvent | null = this._events.getAt(index);
+		if (current === null) {
+			return this._initialValue;
+		}
+		if (current.type !== "setTargetAtTime") {
+			return current.value;
+		}
+		const targetChain: TargetAutomationEvent[] = [];
+		while (current !== null && current.type === "setTargetAtTime") {
+			targetChain.push(current);
+			index--;
+			current = this._events.getAt(index);
 		}
 		let value = current === null ? this._initialValue : current.value;
 		for (let i = targetChain.length - 1; i >= 0; i--) {
@@ -431,6 +489,19 @@ export class Param<TypeName extends UnitName = "number">
 		after: AutomationEvent | null,
 		computedTime: number
 	): number {
+		return this._evalValueAtEvents(before, after, computedTime, -1);
+	}
+
+	/**
+	 * Internal helper shared by indexed and non-indexed curve evaluations.
+	 * Pass `beforeIndex >= 0` when the logical timeline index of `before` is known.
+	 */
+	private _evalValueAtEvents(
+		before: AutomationEvent | null,
+		after: AutomationEvent | null,
+		computedTime: number,
+		beforeIndex: number
+	): number {
 		if (before === null) {
 			return this._initialValue;
 		} else if (
@@ -440,7 +511,9 @@ export class Param<TypeName extends UnitName = "number">
 		) {
 			const beforeValue =
 				before.type === "setTargetAtTime"
-					? this._getValueBeforeEvent(before)
+					? beforeIndex >= 0
+						? this._getValueBeforeEventAt(before, beforeIndex)
+						: this._getValueBeforeEvent(before)
 					: before.value;
 			if (computedTime <= before.time) {
 				return beforeValue;
@@ -462,7 +535,10 @@ export class Param<TypeName extends UnitName = "number">
 				);
 			}
 		} else if (before.type === "setTargetAtTime") {
-			const previousVal = this._getValueBeforeEvent(before);
+			const previousVal =
+				beforeIndex >= 0
+					? this._getValueBeforeEventAt(before, beforeIndex)
+					: this._getValueBeforeEvent(before);
 			return computedTime <= before.time
 				? previousVal
 				: this._exponentialApproach(
@@ -486,10 +562,11 @@ export class Param<TypeName extends UnitName = "number">
 	linearRampToValueAtTime(value: UnitMap[TypeName], endTime: Time): this {
 		const numericValue = this._fromType(value);
 		const computedTime = this.toSeconds(endTime);
-		assert(
-			isFinite(numericValue) && isFinite(computedTime),
-			`Invalid argument(s) to linearRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
-		);
+		if (!(isFinite(numericValue) && isFinite(computedTime))) {
+			throw new Error(
+				`Invalid argument(s) to linearRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
+			);
+		}
 		this._assertRange(numericValue);
 		this._events.add({
 			time: computedTime,
@@ -507,10 +584,11 @@ export class Param<TypeName extends UnitName = "number">
 	): this {
 		const computedTime = this.toSeconds(endTime);
 		if (this.overridden) {
-			assert(
-				isFinite(computedTime),
-				`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
-			);
+			if (!isFinite(computedTime)) {
+				throw new Error(
+					`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
+				);
+			}
 			this._events.add({
 				time: computedTime,
 				type: "linearRampToValueAtTime",
@@ -532,14 +610,16 @@ export class Param<TypeName extends UnitName = "number">
 			const rawMax = this._fromType(this.maxValue);
 			let startVal = this._initialValue;
 			if (isFinite(computedTime)) {
-				let prev = this._events.get(computedTime);
+				let prevIndex = this._events.searchIndex(computedTime);
+				let prev = this._events.getAt(prevIndex);
 				while (prev && prev.time > computedTime) {
-					prev = this._events.previousEvent(prev);
+					prevIndex--;
+					prev = this._events.getAt(prevIndex);
 				}
 				if (prev !== null) {
 					startVal =
 						prev.type === "setTargetAtTime"
-							? this._getValueBeforeEvent(prev)
+							? this._getValueBeforeEventAt(prev, prevIndex)
 							: prev.value;
 				}
 			}
@@ -551,10 +631,11 @@ export class Param<TypeName extends UnitName = "number">
 			numericValue = useNegative ? -this._minOutput : this._minOutput;
 		}
 		this._assertRange(numericValue);
-		assert(
-			isFinite(numericValue) && isFinite(computedTime),
-			`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
-		);
+		if (!(isFinite(numericValue) && isFinite(computedTime))) {
+			throw new Error(
+				`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
+			);
+		}
 		// store the event
 		this._events.add({
 			time: computedTime,
@@ -652,10 +733,11 @@ export class Param<TypeName extends UnitName = "number">
 		);
 		const computedTime = this.toSeconds(startTime);
 		this._assertRange(numericValue);
-		assert(
-			isFinite(numericValue) && isFinite(computedTime),
-			`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(startTime)}`
-		);
+		if (!(isFinite(numericValue) && isFinite(computedTime))) {
+			throw new Error(
+				`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(startTime)}`
+			);
+		}
 		this._events.add({
 			constant: timeConstant,
 			time: computedTime,
@@ -686,29 +768,36 @@ export class Param<TypeName extends UnitName = "number">
 		const computedDuration = this.toSeconds(duration);
 		const computedStartTime = this.toSeconds(startTime);
 		const endTime = computedStartTime + computedDuration;
-		assert(
-			isFinite(computedStartTime) &&
+		if (
+			!(
+				isFinite(computedStartTime) &&
 				computedStartTime >= 0 &&
 				isFinite(computedDuration) &&
 				computedDuration >= 0 &&
 				isFinite(endTime) &&
-				isFinite(scaling),
-			`Invalid argument(s) to setValueCurveAtTime: ${JSON.stringify(startTime)}, ${JSON.stringify(duration)}, ${JSON.stringify(scaling)}`
-		);
+				isFinite(scaling)
+			)
+		) {
+			throw new Error(
+				`Invalid argument(s) to setValueCurveAtTime: ${JSON.stringify(startTime)}, ${JSON.stringify(duration)}, ${JSON.stringify(scaling)}`
+			);
+		}
 		const typedValues: UnitMap[TypeName][] = new Array(values.length);
 		for (let i = 0; i < values.length; i++) {
 			const numericValue = this._fromType(values[i]) * scaling;
-			assert(
-				isFinite(numericValue),
-				`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
-			);
+			if (!isFinite(numericValue)) {
+				throw new Error(
+					`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
+				);
+			}
 			this._assertRange(numericValue);
 			const typedValue = this._toType(numericValue);
 			const roundTripped = this._fromType(typedValue);
-			assert(
-				isFinite(roundTripped),
-				`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
-			);
+			if (!isFinite(roundTripped)) {
+				throw new Error(
+					`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
+				);
+			}
 			this._assertRange(roundTripped);
 			typedValues[i] = typedValue;
 		}
@@ -728,10 +817,11 @@ export class Param<TypeName extends UnitName = "number">
 
 	cancelScheduledValues(time: Time): this {
 		const computedTime = this.toSeconds(time);
-		assert(
-			isFinite(computedTime),
-			`Invalid argument to cancelScheduledValues: ${JSON.stringify(time)}`
-		);
+		if (!isFinite(computedTime)) {
+			throw new Error(
+				`Invalid argument to cancelScheduledValues: ${JSON.stringify(time)}`
+			);
+		}
 		this._events.cancel(computedTime);
 		this._param.cancelScheduledValues(computedTime);
 		this.log(this.units, "cancelScheduledValues", computedTime);
@@ -741,23 +831,31 @@ export class Param<TypeName extends UnitName = "number">
 	cancelAndHoldAtTime(time: Time): this {
 		const computedTime = this.toSeconds(time);
 		// remove the schedule events
-		assert(
-			isFinite(computedTime),
-			`Invalid argument to cancelAndHoldAtTime: ${JSON.stringify(time)}`
-		);
+		if (!isFinite(computedTime)) {
+			throw new Error(
+				`Invalid argument to cancelAndHoldAtTime: ${JSON.stringify(time)}`
+			);
+		}
 
-		let before = this._events.get(computedTime);
-		let after = this._events.getAfter(computedTime);
+		let beforeIndex = this._events.searchIndex(computedTime);
+		let before = this._events.getAt(beforeIndex);
+		let after = this._events.getAt(beforeIndex + 1);
 		// Rewind past any strictly-future events matched only via EPSILON tolerance
 		// (e.g. IEEE-754 0.1 * 0.9 > 0.09) so they are cancelled rather than resurrected.
 		while (before && before.time > computedTime) {
 			after = before;
-			before = this._events.previousEvent(before);
+			beforeIndex--;
+			before = this._events.getAt(beforeIndex);
 		}
 
 		const valueAtTime = this.overridden
 			? 0
-			: this._getValueAtEvents(before, after, Math.max(computedTime, 0));
+			: this._evalValueAtEvents(
+					before,
+					after,
+					Math.max(computedTime, 0),
+					beforeIndex
+				);
 
 		this.log(
 			this.units,
@@ -791,7 +889,10 @@ export class Param<TypeName extends UnitName = "number">
 						before === null
 							? this._initialValue
 							: before.type === "setTargetAtTime"
-								? this._getValueBeforeEvent(before)
+								? this._getValueBeforeEventAt(
+										before,
+										beforeIndex
+									)
 								: before.value,
 						after.value
 					));
@@ -868,8 +969,9 @@ export class Param<TypeName extends UnitName = "number">
 		schedule("setValueAtTime", this._getRawValueAtTime(now), now);
 		// if the previous event was a setTargetAtTime curve (not overridden by a ramp),
 		// preserve it exactly by re-anchoring setTargetAtTime from `now`
-		const previousEvent = this._events.get(now);
-		const nextEvent = this._events.getAfter(now);
+		const nowIndex = this._events.searchIndex(now);
+		const previousEvent = this._events.getAt(nowIndex);
+		const nextEvent = this._events.getAt(nowIndex + 1);
 		if (
 			previousEvent?.type === "setTargetAtTime" &&
 			nextEvent?.type !== "linearRampToValueAtTime" &&
@@ -950,6 +1052,8 @@ export class Param<TypeName extends UnitName = "number">
 		const input = this.input as GainNode;
 		input.disconnect(oldParam);
 		this._param = param;
+		this._nativeMinValue = param.minValue;
+		this._nativeMaxValue = param.maxValue;
 		if (oldParam !== param) {
 			detachParam(oldParam, this);
 			if (!this.disposed) {

@@ -9,13 +9,50 @@ import { isDefined, isObject, isUndef } from "./TypeCheck.js";
 /**
  * Some objects should not be merged
  */
-function noCopy(key: string, arg: any): boolean {
+function noCopy(key: string, arg: unknown): boolean {
 	return (
 		key === "value" ||
 		isAudioParam(arg) ||
 		isAudioNode(arg) ||
 		isAudioBuffer(arg)
 	);
+}
+
+function mergeProperty(
+	target: Record<string, unknown>,
+	key: string,
+	val: unknown
+): void {
+	if (
+		typeof val === "object" &&
+		val !== null &&
+		key !== "value" &&
+		isObject(val) &&
+		!noCopy(key, val)
+	) {
+		const existing = target[key];
+		if (!existing) {
+			const fresh: Record<string, unknown> = {};
+			target[key] = fresh;
+			mergeTwo(fresh, val as Record<string, unknown>);
+		} else if (isObject(existing)) {
+			mergeTwo(
+				existing as Record<string, unknown>,
+				val as Record<string, unknown>
+			);
+		}
+	} else {
+		target[key] = val;
+	}
+}
+
+function mergeTwo(
+	target: Record<string, unknown>,
+	source: Record<string, unknown>
+): void {
+	for (const key in source) {
+		mergeProperty(target, key, source[key]);
+	}
 }
 
 export function deepMerge<T>(target: T): T;
@@ -36,28 +73,17 @@ export function deepMerge<T, U, V, W>(
  * @param target the object to merge into
  * @param sources the source objects to merge
  */
-export function deepMerge(target: any, ...sources: any[]): any {
-	if (!sources.length) {
-		return target;
-	}
-	const source = sources.shift();
-
-	if (isObject(target) && isObject(source)) {
-		for (const key in source) {
-			if (noCopy(key, source[key])) {
-				target[key] = source[key];
-			} else if (isObject(source[key])) {
-				if (!target[key]) {
-					Object.assign(target, { [key]: {} });
-				}
-				deepMerge(target[key], source[key] as any);
-			} else {
-				Object.assign(target, { [key]: source[key] as any });
+export function deepMerge(target: unknown, ...sources: unknown[]): unknown {
+	if (sources.length && isObject(target)) {
+		const targetRecord = target as Record<string, unknown>;
+		for (let i = 0; i < sources.length; i++) {
+			const source = sources[i];
+			if (isObject(source)) {
+				mergeTwo(targetRecord, source as Record<string, unknown>);
 			}
 		}
 	}
-	// @ts-ignore
-	return deepMerge(target, ...sources);
+	return target;
 }
 
 /**
@@ -80,33 +106,77 @@ export function optionsFromArguments<T extends object>(
 	keys: Array<keyof T> = [],
 	objKey?: keyof T
 ): T {
-	const opts: Partial<T> = {};
-	const args = Array.from(argsArray);
+	const argLength = argsArray.length;
+	if (argLength === 0) {
+		return defaults;
+	}
+	const defaultsIsObj = isObject(defaults);
+	const arg0: unknown = argsArray[0];
+	if (argLength === 1 && !objKey) {
+		if (defaultsIsObj) {
+			const target = defaults as Record<string, unknown>;
+			if (isObject(arg0)) {
+				mergeTwo(target, arg0 as Record<string, unknown>);
+			} else if (keys.length > 0 && isDefined(arg0)) {
+				mergeProperty(target, String(keys[0]), arg0);
+			}
+		}
+		return defaults;
+	}
+	let argOffset = 0;
+	let skipKeyIndex = -1;
 	// if the first argument is an object and has an object key
-	if (isObject(args[0]) && objKey && !Reflect.has(args[0], objKey)) {
+	if (objKey && isObject(arg0) && !Reflect.has(arg0, objKey)) {
 		// if it's not part of the defaults
-		const partOfDefaults = Object.keys(args[0]).some((key) =>
-			Reflect.has(defaults, key)
-		);
+		let partOfDefaults = false;
+		for (const key in arg0) {
+			if (
+				Object.prototype.hasOwnProperty.call(arg0, key) &&
+				Reflect.has(defaults, key)
+			) {
+				partOfDefaults = true;
+				break;
+			}
+		}
 		if (!partOfDefaults) {
-			// merge that key
-			deepMerge(opts, { [objKey]: args[0] });
-			// remove the obj key from the keys
-			keys.splice(keys.indexOf(objKey), 1);
-			// shift the first argument off
-			args.shift();
+			if (defaultsIsObj) {
+				mergeProperty(
+					defaults as Record<string, unknown>,
+					String(objKey),
+					arg0
+				);
+			}
+			skipKeyIndex = keys.indexOf(objKey);
+			argOffset = 1;
 		}
 	}
-	if (args.length === 1 && isObject(args[0])) {
-		deepMerge(opts, args[0]);
+	if (!defaultsIsObj) {
+		return defaults;
+	}
+	const target = defaults as Record<string, unknown>;
+	const remaining = argLength - argOffset;
+	if (remaining === 1 && isObject(argsArray[argOffset])) {
+		mergeTwo(target, argsArray[argOffset] as Record<string, unknown>);
 	} else {
-		for (let i = 0; i < keys.length; i++) {
-			if (isDefined(args[i])) {
-				opts[keys[i]] = args[i];
+		const effectiveKeyLength =
+			argOffset === 1 && skipKeyIndex === -1
+				? Math.max(0, keys.length - 1)
+				: keys.length;
+		let argIndex = argOffset;
+		for (let i = 0; i < effectiveKeyLength; i++) {
+			if (i === skipKeyIndex) {
+				continue;
+			}
+			if (argIndex >= argLength) {
+				break;
+			}
+			const val: unknown = argsArray[argIndex++];
+			if (isDefined(val)) {
+				mergeProperty(target, String(keys[i]), val);
 			}
 		}
 	}
-	return deepMerge(defaults, opts);
+	return defaults;
 }
 
 /**

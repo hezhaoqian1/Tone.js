@@ -2,7 +2,14 @@ import { getContext } from "../Global.js";
 import { Seconds, Ticks } from "../type/Units.js";
 import { isDefined, isObject, isString, isUndef } from "../util/TypeCheck.js";
 import { TimeClass } from "./Time.js";
-import { TimeBaseUnit, TimeExpression, TimeValue } from "./TimeBase.js";
+import {
+	TimeBaseClass,
+	TimeBaseUnit,
+	TimeExpression,
+	TimeValue,
+} from "./TimeBase.js";
+
+let cachedExpressions: TimeExpression<number> | undefined;
 
 /**
  * TransportTime is a time along the Transport's
@@ -158,29 +165,39 @@ export class TransportTimeClass<
 	}
 
 	protected _getExpressions(): TimeExpression<Type> {
-		const expressions = super._getExpressions();
-		// Override the quantize ("@") handler so that it returns Transport time
-		// instead of AudioContext time.
-		expressions.quantize = {
-			method: (capture: string): Type => {
-				const transport = this.context.transport;
-				if (transport.state !== "started") {
-					return 0 as Type;
-				}
-				const now = transport.now();
-				const transportPos = transport.getTicksAtTime(now);
-				const { remainingTicks } = this._computeNextSubdivision(
-					capture,
-					transportPos
-				);
-				return this._secondsToUnits(
-					transport.getSecondsAtTime(now) +
-						transport.bpm.getDurationOfTicks(remainingTicks, now)
-				);
-			},
-			regexp: /^@(.+)/,
-		};
-		return expressions;
+		if (!cachedExpressions) {
+			cachedExpressions = Object.assign({}, super._getExpressions(), {
+				// Override the quantize ("@") handler so that it returns Transport time
+				// instead of AudioContext time.
+				quantize: {
+					method(
+						this: TimeBaseClass<number, string>,
+						capture: string
+					): number {
+						const self = this as TransportTimeClass;
+						const transport = self.context.transport;
+						if (transport.state !== "started") {
+							return 0;
+						}
+						const now = transport.now();
+						const transportPos = transport.getTicksAtTime(now);
+						const { remainingTicks } = self._computeNextSubdivision(
+							capture,
+							transportPos
+						);
+						return self._secondsToUnits(
+							transport.getSecondsAtTime(now) +
+								transport.bpm.getDurationOfTicks(
+									remainingTicks,
+									now
+								)
+						);
+					},
+					regexp: /^@(.+)/,
+				},
+			});
+		}
+		return cachedExpressions as TimeExpression<Type>;
 	}
 }
 
