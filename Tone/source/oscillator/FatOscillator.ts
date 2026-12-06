@@ -236,8 +236,16 @@ export class FatOscillator
 				osc.connect(this.output);
 				this._oscillators[i] = osc;
 			}
-			// set the spread
-			this.spread = this._spread;
+			// initialize spread at t = 0 so new voices do not wait for lookAhead
+			// at 0 cents detune (where symmetrically phased voices cancel out)
+			if (this._oscillators.length > 1) {
+				const start = -this._spread / 2;
+				const step = this._spread / (this._oscillators.length - 1);
+				this._forEach((osc, i) => {
+					osc.detune.cancelScheduledValues(0);
+					osc.detune.setValueAtTime(start + step * i, 0);
+				});
+			}
 			if (isStarted) {
 				const nextStop = !this._synced
 					? this._state.getNextState("stopped", now)

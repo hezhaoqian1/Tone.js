@@ -116,6 +116,190 @@ describe("FatOscillator", () => {
 			);
 			expect(onstopSpy.callCount).to.equal(1);
 		});
+
+		it("initializes sine voice detune spread at t=0 under lookAhead without silence or discontinuity", async () => {
+			const referenceBuffer = await Offline(() => {
+				new FatOscillator({
+					count: 3,
+					frequency: 220,
+					spread: 200,
+					type: "sine",
+				})
+					.toDestination()
+					.start(0);
+			}, 0.15);
+
+			let spreadSetCalls = -1;
+			const lookAheadBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				try {
+					const spreadSpy = sinon.spy(
+						FatOscillator.prototype,
+						"spread",
+						["set"]
+					);
+					const fat = new FatOscillator({
+						count: 3,
+						frequency: 220,
+						spread: 200,
+						type: "sine",
+					})
+						.toDestination()
+						.start(0);
+					spreadSetCalls = spreadSpy.set.callCount;
+					expect(fat.spread).to.equal(200);
+					expect(fat.count).to.equal(3);
+				} finally {
+					sinon.restore();
+				}
+			}, 0.15);
+
+			expect(spreadSetCalls).to.equal(0);
+
+			let sumSq = 0;
+			let count = 0;
+			lookAheadBuffer.forEachBetween(
+				(sample) => {
+					sumSq += sample * sample;
+					count++;
+				},
+				0.02,
+				0.08
+			);
+			const rms = Math.sqrt(sumSq / count);
+			expect(rms).to.be.greaterThan(0.1);
+
+			const refSamples = referenceBuffer.toArray()[0];
+			const lookAheadSamples = lookAheadBuffer.toArray()[0];
+			expect(lookAheadSamples.length).to.equal(refSamples.length);
+
+			let maxDiff = 0;
+			for (let i = 0; i < refSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(lookAheadSamples[i] - refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			const startIdx = Math.floor(0.095 * lookAheadBuffer.sampleRate);
+			const endIdx = Math.floor(0.105 * lookAheadBuffer.sampleRate);
+			let maxStep = 0;
+			let maxStepDiff = 0;
+			for (let i = startIdx; i < endIdx; i++) {
+				const step = lookAheadSamples[i] - lookAheadSamples[i - 1];
+				const refStep = refSamples[i] - refSamples[i - 1];
+				maxStep = Math.max(maxStep, Math.abs(step));
+				maxStepDiff = Math.max(maxStepDiff, Math.abs(step - refStep));
+			}
+			expect(maxStep).to.be.lessThan(0.05);
+			expect(maxStepDiff).to.be.lessThan(1e-4);
+		});
+
+		it("initializes default sawtooth voice detune spread at t=0 under lookAhead", async () => {
+			const referenceBuffer = await Offline(() => {
+				new FatOscillator().toDestination().start(0);
+			}, 0.15);
+
+			const lookAheadBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				new FatOscillator().toDestination().start(0);
+			}, 0.15);
+
+			const refSamples = referenceBuffer.toArray()[0];
+			const lookAheadSamples = lookAheadBuffer.toArray()[0];
+			expect(lookAheadSamples.length).to.equal(refSamples.length);
+
+			let maxDiff = 0;
+			for (let i = 0; i < refSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(lookAheadSamples[i] - refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+		});
+
+		it("preserves lookAhead scheduling on post-construction spread updates and handles count=1 and detune offset", async () => {
+			const scheduledSpreadBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const fat = new FatOscillator({
+					count: 3,
+					frequency: 220,
+					spread: 0,
+					type: "sine",
+				})
+					.toDestination()
+					.start(0);
+				fat.spread = 200;
+			}, 0.2);
+
+			let sumSqBefore = 0;
+			let countBefore = 0;
+			scheduledSpreadBuffer.forEachBetween(
+				(sample) => {
+					sumSqBefore += sample * sample;
+					countBefore++;
+				},
+				0.02,
+				0.08
+			);
+			expect(Math.sqrt(sumSqBefore / countBefore)).to.be.lessThan(1e-3);
+
+			let sumSqAfter = 0;
+			let countAfter = 0;
+			scheduledSpreadBuffer.forEachBetween(
+				(sample) => {
+					sumSqAfter += sample * sample;
+					countAfter++;
+				},
+				0.12,
+				0.18
+			);
+			expect(Math.sqrt(sumSqAfter / countAfter)).to.be.greaterThan(0.1);
+
+			for (const count of [1, 3]) {
+				const refBuffer = await Offline(() => {
+					new FatOscillator({
+						count,
+						detune: 50,
+						frequency: 220,
+						spread: 200,
+						type: "sine",
+					})
+						.toDestination()
+						.start(0);
+				}, 0.15);
+
+				const lookAheadBuffer = await Offline((context) => {
+					context.lookAhead = 0.1;
+					context.now = () => context.currentTime + context.lookAhead;
+					new FatOscillator({
+						count,
+						detune: 50,
+						frequency: 220,
+						spread: 200,
+						type: "sine",
+					})
+						.toDestination()
+						.start(0);
+				}, 0.15);
+
+				const refSamples = refBuffer.toArray()[0];
+				const lookAheadSamples = lookAheadBuffer.toArray()[0];
+				let maxDiff = 0;
+				for (let i = 0; i < refSamples.length; i++) {
+					maxDiff = Math.max(
+						maxDiff,
+						Math.abs(lookAheadSamples[i] - refSamples[i])
+					);
+				}
+				expect(maxDiff).to.be.lessThan(1e-4);
+			}
+		});
 	});
 
 	context("Disposal", () => {
