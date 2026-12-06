@@ -1,10 +1,14 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { Time } from "../core/type/Units.js";
+import { Signal } from "../signal/Signal.js";
 import { Player } from "../source/buffer/Player.js";
+import { LFO } from "../source/oscillator/LFO.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { PitchShift } from "./PitchShift.js";
 
@@ -151,6 +155,185 @@ function envelopeSlopeSkewness(
 	m2 /= diffs.length;
 	m3 /= diffs.length;
 	return m2 > 1e-12 ? m3 / Math.pow(m2, 1.5) : 0;
+}
+
+function measurePeakFrequency(
+	samples: Float32Array,
+	sampleRate: number,
+	startSec: number,
+	endSec: number
+): number {
+	const start = Math.max(0, Math.floor(startSec * sampleRate));
+	const end = Math.min(samples.length, Math.floor(endSec * sampleRate));
+	const windowLen = Math.max(0, end - start);
+	const fftSize = 16384;
+	const re = new Float64Array(fftSize);
+	const im = new Float64Array(fftSize);
+	const copyLen = Math.min(fftSize, windowLen);
+	for (let i = 0; i < copyLen; i++) {
+		const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / copyLen));
+		re[i] = samples[start + i] * w;
+	}
+	radix2Fft(re, im);
+
+	const half = fftSize / 2;
+	const mags = new Float64Array(half + 1);
+	let peakBin = 1;
+	let peakMag = 0;
+	for (let k = 1; k < half; k++) {
+		const m = Math.hypot(re[k], im[k]);
+		mags[k] = m;
+		if (m > peakMag) {
+			peakMag = m;
+			peakBin = k;
+		}
+	}
+	let delta = 0;
+	if (peakBin > 1 && peakBin < half - 1) {
+		const alpha = mags[peakBin - 1];
+		const beta = mags[peakBin];
+		const gamma = mags[peakBin + 1];
+		const denom = alpha - 2 * beta + gamma;
+		if (Math.abs(denom) > 1e-12) {
+			delta = (0.5 * (alpha - gamma)) / denom;
+		}
+	}
+	return ((peakBin + delta) * sampleRate) / fftSize;
+}
+
+function computeRms(
+	samples: Float32Array,
+	sampleRate: number,
+	startSec: number,
+	endSec: number
+): number {
+	const start = Math.max(0, Math.floor(startSec * sampleRate));
+	const end = Math.min(samples.length, Math.floor(endSec * sampleRate));
+	if (end <= start) {
+		return 0;
+	}
+	let sumSq = 0;
+	for (let i = start; i < end; i++) {
+		sumSq += samples[i] * samples[i];
+	}
+	return Math.sqrt(sumSq / (end - start));
+}
+
+function maxSampleStep(
+	samples: Float32Array,
+	sampleRate: number,
+	startSec: number,
+	endSec: number
+): number {
+	const start = Math.max(1, Math.floor(startSec * sampleRate));
+	const end = Math.min(samples.length, Math.floor(endSec * sampleRate));
+	let maxStep = 0;
+	for (let i = start; i < end; i++) {
+		maxStep = Math.max(maxStep, Math.abs(samples[i] - samples[i - 1]));
+	}
+	return maxStep;
+}
+
+interface StartedLfoSnapshot {
+	min: number;
+	max: number;
+	phase: number;
+	units: string;
+	startTime?: Time;
+}
+
+async function renderLookAheadComparison(
+	pitch: number,
+	windowSize: number,
+	duration = 0.2,
+	sampleRate = 44100
+): Promise<{
+	refSamples: Float32Array;
+	lookAheadSamples: Float32Array;
+	minSetCalls: number;
+	maxSetCalls: number;
+	signalValueSetCalls: number;
+	startedSnapshots: StartedLfoSnapshot[];
+	observedPitch: number;
+	observedWindowSize: number;
+}> {
+	const referenceBuffer = await Offline(
+		() => {
+			const pitchShift = new PitchShift({
+				pitch,
+				windowSize,
+			}).toDestination();
+			const osc = new Oscillator(440, "sine").connect(pitchShift);
+			osc.start(0).stop(duration);
+		},
+		duration,
+		1,
+		sampleRate
+	);
+
+	let minSetCalls = -1;
+	let maxSetCalls = -1;
+	let signalValueSetCalls = -1;
+	let observedPitch = NaN;
+	let observedWindowSize = NaN;
+	const startedSnapshots: StartedLfoSnapshot[] = [];
+
+	const lookAheadBuffer = await Offline(
+		(ctx) => {
+			ctx.lookAhead = 0.1;
+			ctx.now = () => ctx.currentTime + ctx.lookAhead;
+			const originalStart = LFO.prototype.start;
+			try {
+				const minSpy = sinon.spy(LFO.prototype, "min", ["set"]);
+				const maxSpy = sinon.spy(LFO.prototype, "max", ["set"]);
+				const signalValueSpy = sinon.spy(Signal.prototype, "value", [
+					"set",
+				]);
+				sinon.stub(LFO.prototype, "start").callsFake(function (
+					this: LFO,
+					time
+				) {
+					startedSnapshots.push({
+						min: this.min,
+						max: this.max,
+						phase: this.phase,
+						units: this.units,
+						startTime: time,
+					});
+					return originalStart.call(this, time);
+				});
+
+				const pitchShift = new PitchShift({
+					pitch,
+					windowSize,
+				}).toDestination();
+				minSetCalls = minSpy.set.callCount;
+				maxSetCalls = maxSpy.set.callCount;
+				signalValueSetCalls = signalValueSpy.set.callCount;
+				observedPitch = pitchShift.pitch;
+				observedWindowSize = pitchShift.windowSize;
+
+				const osc = new Oscillator(440, "sine").connect(pitchShift);
+				osc.start(0).stop(duration);
+			} finally {
+				sinon.restore();
+			}
+		},
+		duration,
+		1,
+		sampleRate
+	);
+
+	return {
+		refSamples: referenceBuffer.toArray()[0],
+		lookAheadSamples: lookAheadBuffer.toArray()[0],
+		minSetCalls,
+		maxSetCalls,
+		signalValueSetCalls,
+		startedSnapshots,
+		observedPitch,
+		observedWindowSize,
+	};
 }
 
 describe("PitchShift", () => {
@@ -356,6 +539,219 @@ describe("PitchShift", () => {
 			);
 			expect(spec.peakHz).to.be.closeTo(440, 2);
 			expect(spec.outBandRatio).to.be.lessThan(0.01);
+		});
+
+		it("initializes positive pitch (+12 semitones) immediately under lookAhead without a delay-snap pop", async () => {
+			const sampleRate = 44100;
+			const result = await renderLookAheadComparison(
+				12,
+				0.05,
+				0.2,
+				sampleRate
+			);
+
+			expect(result.minSetCalls).to.equal(0);
+			expect(result.maxSetCalls).to.equal(0);
+			expect(result.signalValueSetCalls).to.equal(0);
+			expect(result.observedPitch).to.equal(12);
+			expect(result.observedWindowSize).to.be.closeTo(0.05, 1e-6);
+
+			expect(result.startedSnapshots).to.have.lengthOf(3);
+			expect(result.startedSnapshots[0].min).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[0].max).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].phase).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].units).to.equal("time");
+			expect(result.startedSnapshots[0].startTime).to.equal(0);
+			expect(result.startedSnapshots[1].min).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[1].max).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[1].phase).to.be.closeTo(180, 1e-6);
+			expect(result.startedSnapshots[1].units).to.equal("time");
+			expect(result.startedSnapshots[1].startTime).to.equal(0);
+			expect(result.startedSnapshots[2].min).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[2].max).to.be.closeTo(1, 1e-6);
+			expect(result.startedSnapshots[2].phase).to.be.closeTo(90, 1e-6);
+			expect(result.startedSnapshots[2].units).to.equal("normalRange");
+			expect(result.startedSnapshots[2].startTime).to.equal(0);
+
+			let maxDiff = 0;
+			for (let i = 0; i < result.lookAheadSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(result.lookAheadSamples[i] - result.refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			expect(
+				computeRms(result.lookAheadSamples, sampleRate, 0.025, 0.048)
+			).to.be.greaterThan(0.3);
+			expect(
+				measurePeakFrequency(
+					result.lookAheadSamples,
+					sampleRate,
+					0.03,
+					0.095
+				)
+			).to.be.closeTo(880, 40);
+
+			const refMaxStep = maxSampleStep(
+				result.refSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			const lookAheadMaxStep = maxSampleStep(
+				result.lookAheadSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			expect(Math.abs(lookAheadMaxStep - refMaxStep)).to.be.lessThan(
+				1e-4
+			);
+			expect(lookAheadMaxStep).to.be.lessThan(0.25);
+		});
+
+		it("initializes negative pitch (-12 semitones) immediately under lookAhead without a delay-snap pop", async () => {
+			const sampleRate = 44100;
+			const result = await renderLookAheadComparison(
+				-12,
+				0.05,
+				0.2,
+				sampleRate
+			);
+
+			expect(result.minSetCalls).to.equal(0);
+			expect(result.maxSetCalls).to.equal(0);
+			expect(result.signalValueSetCalls).to.equal(0);
+			expect(result.observedPitch).to.equal(-12);
+			expect(result.observedWindowSize).to.be.closeTo(0.05, 1e-6);
+
+			expect(result.startedSnapshots).to.have.lengthOf(3);
+			expect(result.startedSnapshots[0].min).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].max).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[0].phase).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].units).to.equal("time");
+			expect(result.startedSnapshots[0].startTime).to.equal(0);
+			expect(result.startedSnapshots[1].min).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[1].max).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[1].phase).to.be.closeTo(180, 1e-6);
+			expect(result.startedSnapshots[1].units).to.equal("time");
+			expect(result.startedSnapshots[1].startTime).to.equal(0);
+			expect(result.startedSnapshots[2].min).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[2].max).to.be.closeTo(1, 1e-6);
+			expect(result.startedSnapshots[2].phase).to.be.closeTo(90, 1e-6);
+			expect(result.startedSnapshots[2].units).to.equal("normalRange");
+			expect(result.startedSnapshots[2].startTime).to.equal(0);
+
+			let maxDiff = 0;
+			for (let i = 0; i < result.lookAheadSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(result.lookAheadSamples[i] - result.refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			expect(
+				computeRms(result.lookAheadSamples, sampleRate, 0.025, 0.048)
+			).to.be.greaterThan(0.3);
+			expect(
+				measurePeakFrequency(
+					result.lookAheadSamples,
+					sampleRate,
+					0.03,
+					0.095
+				)
+			).to.be.closeTo(220, 25);
+
+			const refMaxStep = maxSampleStep(
+				result.refSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			const lookAheadMaxStep = maxSampleStep(
+				result.lookAheadSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			expect(Math.abs(lookAheadMaxStep - refMaxStep)).to.be.lessThan(
+				1e-4
+			);
+			expect(lookAheadMaxStep).to.be.lessThan(0.1);
+		});
+
+		it("initializes zero pitch (0 semitones) with custom windowSize immediately under lookAhead without a delay-snap pop", async () => {
+			const sampleRate = 44100;
+			const result = await renderLookAheadComparison(
+				0,
+				0.05,
+				0.2,
+				sampleRate
+			);
+
+			expect(result.minSetCalls).to.equal(0);
+			expect(result.maxSetCalls).to.equal(0);
+			expect(result.signalValueSetCalls).to.equal(0);
+			expect(result.observedPitch).to.equal(0);
+			expect(result.observedWindowSize).to.be.closeTo(0.05, 1e-6);
+
+			expect(result.startedSnapshots).to.have.lengthOf(3);
+			expect(result.startedSnapshots[0].min).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[0].max).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].phase).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[0].units).to.equal("time");
+			expect(result.startedSnapshots[0].startTime).to.equal(0);
+			expect(result.startedSnapshots[1].min).to.be.closeTo(0.05, 1e-6);
+			expect(result.startedSnapshots[1].max).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[1].phase).to.be.closeTo(180, 1e-6);
+			expect(result.startedSnapshots[1].units).to.equal("time");
+			expect(result.startedSnapshots[1].startTime).to.equal(0);
+			expect(result.startedSnapshots[2].min).to.be.closeTo(0, 1e-6);
+			expect(result.startedSnapshots[2].max).to.be.closeTo(1, 1e-6);
+			expect(result.startedSnapshots[2].phase).to.be.closeTo(90, 1e-6);
+			expect(result.startedSnapshots[2].units).to.equal("normalRange");
+			expect(result.startedSnapshots[2].startTime).to.equal(0);
+
+			let maxDiff = 0;
+			for (let i = 0; i < result.lookAheadSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(result.lookAheadSamples[i] - result.refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			expect(
+				computeRms(result.lookAheadSamples, sampleRate, 0.03, 0.048)
+			).to.be.greaterThan(0.4);
+			expect(
+				measurePeakFrequency(
+					result.lookAheadSamples,
+					sampleRate,
+					0.03,
+					0.095
+				)
+			).to.be.closeTo(440, 15);
+
+			const refMaxStep = maxSampleStep(
+				result.refSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			const lookAheadMaxStep = maxSampleStep(
+				result.lookAheadSamples,
+				sampleRate,
+				0.095,
+				0.105
+			);
+			expect(Math.abs(lookAheadMaxStep - refMaxStep)).to.be.lessThan(
+				1e-4
+			);
+			expect(lookAheadMaxStep).to.be.lessThan(0.1);
 		});
 	});
 });

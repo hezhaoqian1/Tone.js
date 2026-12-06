@@ -80,7 +80,7 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 	/**
 	 * Hold the current windowSize
 	 */
-	private _windowSize;
+	private _windowSize: Seconds;
 
 	/**
 	 * @param pitch The interval to transpose the incoming signal by.
@@ -95,16 +95,27 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		);
 		super(options);
 
-		this._frequency = new Signal({ context: this.context });
+		this._pitch = options.pitch;
+		this._windowSize = this.toSeconds(options.windowSize);
+		const { min, max, frequency } = this._getPitchParameters(
+			this._pitch,
+			this._windowSize
+		);
+
+		this._frequency = new Signal({
+			context: this.context,
+			value: frequency,
+		});
 		this._delayA = new Delay({
 			maxDelay: 1,
 			context: this.context,
 		});
 		this._lfoA = new LFO({
 			context: this.context,
-			min: 0,
-			max: 0.1,
+			min,
+			max,
 			type: "sawtooth",
+			units: "time",
 		}).connect(this._delayA.delayTime);
 		this._delayB = new Delay({
 			maxDelay: 1,
@@ -112,10 +123,11 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		});
 		this._lfoB = new LFO({
 			context: this.context,
-			min: 0,
-			max: 0.1,
+			min,
+			max,
 			type: "sawtooth",
 			phase: 180,
+			units: "time",
 		}).connect(this._delayB.delayTime);
 		this._crossFade = new CrossFade({ context: this.context });
 		this._crossFadeLFO = new LFO({
@@ -124,6 +136,7 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 			max: 1,
 			type: "triangle",
 			phase: 90,
+			units: "normalRange",
 		}).connect(this._crossFade.fade);
 		this._feedbackDelay = new Delay({
 			delayTime: options.delayTime,
@@ -131,9 +144,6 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		});
 		this.delayTime = this._feedbackDelay.delayTime;
 		readOnly(this, "delayTime");
-		this._pitch = options.pitch;
-
-		this._windowSize = options.windowSize;
 
 		// connect the two delay lines up
 		this._delayA.connect(this._crossFade.a);
@@ -147,8 +157,6 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		// route the input
 		this.effectSend.fan(this._delayA, this._delayB);
 		this._crossFade.chain(this._feedbackDelay, this.effectReturn);
-		// set the initial value
-		this.windowSize = this._windowSize;
 
 		// start the LFOs at the same time
 		this._onContextRunning(() => {
@@ -169,6 +177,30 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 	}
 
 	/**
+	 * Compute the delay LFO range and modulation frequency for the given pitch and window size.
+	 */
+	private _getPitchParameters(
+		interval: Interval,
+		windowSize: Seconds
+	): { min: Seconds; max: Seconds; frequency: number } {
+		if (interval < 0) {
+			const factor = 1 - intervalToFrequencyRatio(interval);
+			return {
+				min: 0,
+				max: windowSize,
+				frequency: factor * (1.2 / windowSize),
+			};
+		} else {
+			const factor = intervalToFrequencyRatio(interval) - 1;
+			return {
+				min: windowSize,
+				max: 0,
+				frequency: factor * (1.2 / windowSize),
+			};
+		}
+	}
+
+	/**
 	 * Repitch the incoming signal by some interval (measured in semi-tones).
 	 * @example
 	 * const pitchShift = new Tone.PitchShift().toDestination();
@@ -181,21 +213,15 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 	}
 	set pitch(interval) {
 		this._pitch = interval;
-		let factor = 0;
-		if (interval < 0) {
-			this._lfoA.min = 0;
-			this._lfoA.max = this._windowSize;
-			this._lfoB.min = 0;
-			this._lfoB.max = this._windowSize;
-			factor = 1 - intervalToFrequencyRatio(interval);
-		} else {
-			this._lfoA.min = this._windowSize;
-			this._lfoA.max = 0;
-			this._lfoB.min = this._windowSize;
-			this._lfoB.max = 0;
-			factor = intervalToFrequencyRatio(interval) - 1;
-		}
-		this._frequency.value = factor * (1.2 / this._windowSize);
+		const { min, max, frequency } = this._getPitchParameters(
+			interval,
+			this._windowSize
+		);
+		this._lfoA.min = min;
+		this._lfoA.max = max;
+		this._lfoB.min = min;
+		this._lfoB.max = max;
+		this._frequency.value = frequency;
 	}
 
 	/**
