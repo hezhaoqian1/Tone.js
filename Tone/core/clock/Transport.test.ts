@@ -11,10 +11,12 @@ import {
 	Offline,
 	whenBetween,
 } from "../../../test/helper/Offline.js";
+import { PingPongDelay } from "../../effect/PingPongDelay.js";
 import { Tremolo } from "../../effect/Tremolo.js";
 import { Synth } from "../../instrument/Synth.js";
 import { Signal } from "../../signal/Signal.js";
 import { SyncedSignal } from "../../signal/SyncedSignal.js";
+import { LFO } from "../../source/oscillator/LFO.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { OfflineContext } from "../context/OfflineContext.js";
 import { TicksClass } from "../type/Ticks.js";
@@ -3394,6 +3396,405 @@ describe("Transport", () => {
 				transport.bpm.value = 240;
 			}, 0.01);
 			expect(timeBuffer.value()).to.be.closeTo(0.25, 0.01);
+		});
+	});
+
+	context("syncSignal / unsyncSignal lookAhead", () => {
+		it("keeps LFO(2).sync() frequency flat at 2.0 across [0, 0.2s) under lookAhead=0.1", async () => {
+			const buffer = await Offline(
+				(ctx) => {
+					ctx.lookAhead = 0.1;
+					ctx.now = () => ctx.currentTime + ctx.lookAhead;
+					const lfo = new LFO(2);
+					lfo.sync();
+					lfo.frequency.toDestination();
+					expect(
+						lfo.frequency.getValueAtTime(ctx.immediate())
+					).to.equal(0);
+					expect(lfo.frequency.value).to.equal(0);
+				},
+				0.2,
+				1
+			);
+			const samples = buffer.toArray()[0];
+			let maxStep = 0;
+			for (let i = 0; i < samples.length; i++) {
+				expect(samples[i]).to.be.closeTo(2, 1e-4);
+				if (i > 0) {
+					maxStep = Math.max(
+						maxStep,
+						Math.abs(samples[i] - samples[i - 1])
+					);
+				}
+			}
+			expect(maxStep).to.be.lessThan(1e-4);
+		});
+
+		it("matches lookAhead=0 and avoids a click across [0.095, 0.105] when syncing PingPongDelay.delayTime", async () => {
+			const render = (lookAhead: number) =>
+				Offline(
+					(ctx) => {
+						if (lookAhead > 0) {
+							ctx.lookAhead = lookAhead;
+							ctx.now = () => ctx.currentTime + ctx.lookAhead;
+						}
+						const delay = new PingPongDelay({
+							delayTime: 0.04,
+							feedback: 0,
+							wet: 1,
+						}).toDestination();
+						new Oscillator(440, "sine").connect(delay).start(0);
+						ctx.transport.syncSignal(delay.delayTime);
+					},
+					0.2,
+					2
+				);
+
+			const refBuffer = await render(0);
+			const testBuffer = await render(0.1);
+			const refChannels = refBuffer.toArray();
+			const testChannels = testBuffer.toArray();
+			const maxSineStep =
+				(2 * Math.PI * 440) / testBuffer.sampleRate + 0.01;
+			const startIdx = Math.floor(0.095 * testBuffer.sampleRate);
+			const endIdx = Math.ceil(0.105 * testBuffer.sampleRate);
+
+			for (let ch = 0; ch < 2; ch++) {
+				const ref = refChannels[ch];
+				const actual = testChannels[ch];
+				let maxDiff = 0;
+				for (let i = 0; i < actual.length; i++) {
+					maxDiff = Math.max(maxDiff, Math.abs(actual[i] - ref[i]));
+				}
+				expect(maxDiff).to.be.lessThan(1e-4);
+
+				let maxAbs = 0;
+				let maxWindowStep = 0;
+				for (let i = Math.max(1, startIdx); i <= endIdx; i++) {
+					maxAbs = Math.max(maxAbs, Math.abs(actual[i]));
+					maxWindowStep = Math.max(
+						maxWindowStep,
+						Math.abs(actual[i] - actual[i - 1])
+					);
+				}
+				expect(maxAbs).to.be.greaterThan(0.9);
+				expect(maxWindowStep).to.be.lessThan(maxSineStep);
+			}
+		});
+
+		it("matches lookAhead=0 without dropout or double-click when unsyncing PingPongDelay.delayTime at t=0", async () => {
+			let restoredImmediate = -1;
+			const render = (lookAhead: number) =>
+				Offline(
+					(ctx) => {
+						if (lookAhead > 0) {
+							ctx.lookAhead = lookAhead;
+							ctx.now = () => ctx.currentTime + ctx.lookAhead;
+						}
+						const delay = new PingPongDelay({
+							delayTime: 0.04,
+							feedback: 0,
+							wet: 1,
+						}).toDestination();
+						new Oscillator(440, "sine").connect(delay).start(0);
+						ctx.transport.syncSignal(delay.delayTime);
+						ctx.transport.unsyncSignal(delay.delayTime);
+						if (lookAhead > 0) {
+							restoredImmediate = delay.delayTime.getValueAtTime(
+								ctx.immediate()
+							) as number;
+						}
+					},
+					0.2,
+					2
+				);
+
+			const refBuffer = await render(0);
+			const testBuffer = await render(0.1);
+			expect(restoredImmediate).to.be.closeTo(0.04, 1e-6);
+
+			const refChannels = refBuffer.toArray();
+			const testChannels = testBuffer.toArray();
+			const maxSineStep =
+				(2 * Math.PI * 440) / testBuffer.sampleRate + 0.01;
+			const silenceEndIdx = Math.floor(0.039 * testBuffer.sampleRate);
+			const startIdx = Math.floor(0.095 * testBuffer.sampleRate);
+			const endIdx = Math.ceil(0.105 * testBuffer.sampleRate);
+
+			for (let ch = 0; ch < 2; ch++) {
+				const ref = refChannels[ch];
+				const actual = testChannels[ch];
+				let maxDiff = 0;
+				for (let i = 0; i < actual.length; i++) {
+					maxDiff = Math.max(maxDiff, Math.abs(actual[i] - ref[i]));
+				}
+				expect(maxDiff).to.be.lessThan(1e-4);
+
+				for (let i = 0; i <= silenceEndIdx; i++) {
+					expect(Math.abs(actual[i])).to.be.lessThan(1e-6);
+				}
+
+				let maxAbs = 0;
+				let maxWindowStep = 0;
+				for (let i = Math.max(1, startIdx); i <= endIdx; i++) {
+					maxAbs = Math.max(maxAbs, Math.abs(actual[i]));
+					maxWindowStep = Math.max(
+						maxWindowStep,
+						Math.abs(actual[i] - actual[i - 1])
+					);
+				}
+				expect(maxAbs).to.be.greaterThan(0.9);
+				expect(maxWindowStep).to.be.lessThan(maxSineStep);
+			}
+		});
+
+		it("matches lookAhead=0 without a 100ms 0s dropout when unsyncing PingPongDelay.delayTime mid-playback at t=0.05", async () => {
+			const render = async (lookAhead: number) => {
+				let unsyncTime = -1;
+				let immediateAfterUnsync = -1;
+				let midLookAheadValue = -1;
+				const buffer = await Offline(
+					(ctx) => {
+						if (lookAhead > 0) {
+							ctx.lookAhead = lookAhead;
+							ctx.now = () => ctx.currentTime + ctx.lookAhead;
+						}
+						const delay = new PingPongDelay({
+							delayTime: 0.04,
+							feedback: 0,
+							wet: 1,
+						}).toDestination();
+						new Oscillator(440, "sine").connect(delay).start(0);
+						ctx.transport.syncSignal(delay.delayTime);
+						return atTime(0.05 + ctx.lookAhead, () => {
+							unsyncTime = ctx.immediate();
+							ctx.transport.unsyncSignal(delay.delayTime);
+							immediateAfterUnsync =
+								delay.delayTime.getValueAtTime(
+									unsyncTime
+								) as number;
+							midLookAheadValue = delay.delayTime.getValueAtTime(
+								unsyncTime + 0.05
+							) as number;
+						});
+					},
+					0.25,
+					2
+				);
+				return {
+					buffer,
+					immediateAfterUnsync,
+					midLookAheadValue,
+					unsyncTime,
+				};
+			};
+
+			const ref = await render(0);
+			const actual = await render(0.1);
+			expect(actual.unsyncTime).to.be.greaterThan(0.049);
+			expect(actual.unsyncTime).to.be.closeTo(ref.unsyncTime, 1e-9);
+			expect(actual.immediateAfterUnsync).to.be.closeTo(0.04, 1e-6);
+			expect(actual.midLookAheadValue).to.be.closeTo(0.04, 1e-6);
+
+			const refChannels = ref.buffer.toArray();
+			const testChannels = actual.buffer.toArray();
+			const maxSineStep =
+				(2 * Math.PI * 440) / actual.buffer.sampleRate + 0.01;
+			const startIdx = Math.floor(0.145 * actual.buffer.sampleRate);
+			const endIdx = Math.ceil(0.16 * actual.buffer.sampleRate);
+
+			for (let ch = 0; ch < 2; ch++) {
+				const refSamples = refChannels[ch];
+				const testSamples = testChannels[ch];
+				let maxDiff = 0;
+				for (let i = 0; i < testSamples.length; i++) {
+					maxDiff = Math.max(
+						maxDiff,
+						Math.abs(testSamples[i] - refSamples[i])
+					);
+				}
+				expect(maxDiff).to.be.lessThan(1e-4);
+
+				let maxAbs = 0;
+				let maxWindowStep = 0;
+				for (let i = Math.max(1, startIdx); i <= endIdx; i++) {
+					maxAbs = Math.max(maxAbs, Math.abs(testSamples[i]));
+					maxWindowStep = Math.max(
+						maxWindowStep,
+						Math.abs(testSamples[i] - testSamples[i - 1])
+					);
+				}
+				expect(maxAbs).to.be.greaterThan(0.9);
+				expect(maxWindowStep).to.be.lessThan(maxSineStep);
+			}
+		});
+
+		it("avoids 2x jump and 0 Hz dropout on Oscillator.syncFrequency() and mid-playback unsyncFrequency()", async () => {
+			const syncBuffer = await Offline(
+				(ctx) => {
+					ctx.lookAhead = 0.1;
+					ctx.now = () => ctx.currentTime + ctx.lookAhead;
+					const osc = new Oscillator(440);
+					osc.frequency.toDestination();
+					osc.syncFrequency();
+				},
+				0.2,
+				1
+			);
+			const syncSamples = syncBuffer.toArray()[0];
+			for (let i = 0; i < syncSamples.length; i++) {
+				expect(syncSamples[i]).to.be.closeTo(440, 1e-3);
+			}
+
+			const renderUnsync = async (lookAhead: number) => {
+				let unsyncTime = -1;
+				let restoredImmediate = -1;
+				const buffer = await Offline(
+					(ctx) => {
+						if (lookAhead > 0) {
+							ctx.lookAhead = lookAhead;
+							ctx.now = () => ctx.currentTime + ctx.lookAhead;
+						}
+						const osc = new Oscillator(440);
+						osc.frequency.toDestination();
+						osc.syncFrequency();
+						return atTime(0.05 + ctx.lookAhead, () => {
+							unsyncTime = ctx.immediate();
+							osc.unsyncFrequency();
+							restoredImmediate = osc.frequency.getValueAtTime(
+								unsyncTime
+							) as number;
+						});
+					},
+					0.25,
+					1
+				);
+				return { buffer, restoredImmediate, unsyncTime };
+			};
+
+			const ref = await renderUnsync(0);
+			const actual = await renderUnsync(0.1);
+			expect(actual.unsyncTime).to.be.closeTo(ref.unsyncTime, 1e-9);
+			expect(actual.restoredImmediate).to.be.closeTo(440, 1e-6);
+
+			const refSamples = ref.buffer.toArray()[0];
+			const testSamples = actual.buffer.toArray()[0];
+			let maxDiff = 0;
+			for (let i = 0; i < testSamples.length; i++) {
+				maxDiff = Math.max(
+					maxDiff,
+					Math.abs(testSamples[i] - refSamples[i])
+				);
+			}
+			expect(maxDiff).to.be.lessThan(1e-4);
+
+			const postUnsyncIdx =
+				Math.ceil(actual.unsyncTime * actual.buffer.sampleRate) + 1;
+			for (let i = postUnsyncIdx; i < testSamples.length; i++) {
+				expect(testSamples[i]).to.be.closeTo(440, 1e-3);
+			}
+		});
+
+		it("honors pending signal.value and bpm.value writes before syncSignal, double-syncSignal, and unsyncSignal on disposed signals", async () => {
+			const pendingSignalBuffer = await Offline(
+				(ctx) => {
+					ctx.lookAhead = 0.1;
+					ctx.now = () => ctx.currentTime + ctx.lookAhead;
+					const sig = new Signal(1).toDestination();
+					sig.value = 2;
+					ctx.transport.syncSignal(sig);
+
+					const roundTrip = new Signal(1);
+					roundTrip.value = 2;
+					ctx.transport.syncSignal(roundTrip);
+					ctx.transport.unsyncSignal(roundTrip);
+					expect(
+						roundTrip.getValueAtTime(ctx.immediate())
+					).to.be.closeTo(2, 1e-6);
+					expect(roundTrip.value).to.be.closeTo(2, 1e-6);
+					roundTrip.dispose();
+				},
+				0.2,
+				1
+			);
+			const pendingSamples = pendingSignalBuffer.toArray()[0];
+			for (let i = 0; i < pendingSamples.length; i++) {
+				expect(pendingSamples[i]).to.be.closeTo(2, 1e-4);
+			}
+
+			const pendingBpmBuffer = await Offline(
+				(ctx) => {
+					ctx.lookAhead = 0.1;
+					ctx.now = () => ctx.currentTime + ctx.lookAhead;
+					ctx.transport.bpm.value = 180;
+					const sig = new Signal(2).toDestination();
+					ctx.transport.syncSignal(sig);
+				},
+				0.2,
+				1
+			);
+			const bpmSamples = pendingBpmBuffer.toArray()[0];
+			const beforeBpmIdx = Math.floor(
+				0.095 * pendingBpmBuffer.sampleRate
+			);
+			const afterBpmIdx = Math.ceil(0.105 * pendingBpmBuffer.sampleRate);
+			for (let i = 0; i <= beforeBpmIdx; i++) {
+				expect(bpmSamples[i]).to.be.closeTo(4 / 3, 1e-3);
+			}
+			for (let i = afterBpmIdx; i < bpmSamples.length; i++) {
+				expect(bpmSamples[i]).to.be.closeTo(2, 1e-3);
+			}
+
+			const doubleSyncBuffer = await Offline(
+				(ctx) => {
+					ctx.lookAhead = 0.1;
+					ctx.now = () => ctx.currentTime + ctx.lookAhead;
+					const dup = new Signal(330, "frequency").toDestination();
+					ctx.transport.syncSignal(dup);
+					ctx.transport.syncSignal(dup);
+
+					const dupUnsync = new Signal(330, "frequency");
+					ctx.transport.syncSignal(dupUnsync);
+					ctx.transport.syncSignal(dupUnsync);
+					ctx.transport.unsyncSignal(dupUnsync);
+					expect(
+						dupUnsync.getValueAtTime(ctx.immediate())
+					).to.be.closeTo(330, 1e-4);
+					expect(dupUnsync.value).to.be.closeTo(330, 1e-4);
+					dupUnsync.dispose();
+
+					const internals = ctx.transport as unknown as {
+						_syncedSignals: Array<{
+							signal: unknown;
+							nodes: Array<{ disposed: boolean }>;
+						}>;
+					};
+					const disposedSig = new Signal(440, "frequency");
+					ctx.transport.syncSignal(disposedSig);
+					const entryNodes =
+						internals._syncedSignals[
+							internals._syncedSignals.length - 1
+						].nodes;
+					disposedSig.dispose();
+					expect(() => {
+						ctx.transport.unsyncSignal(disposedSig);
+					}).to.not.throw();
+					for (const node of entryNodes) {
+						expect(node.disposed).to.equal(true);
+					}
+					expect(
+						internals._syncedSignals.some(
+							(entry) => entry.signal === disposedSig
+						)
+					).to.equal(false);
+				},
+				0.2,
+				1
+			);
+			const dupSamples = doubleSyncBuffer.toArray()[0];
+			for (let i = 0; i < dupSamples.length; i++) {
+				expect(dupSamples[i]).to.be.closeTo(330, 1e-3);
+			}
 		});
 	});
 });

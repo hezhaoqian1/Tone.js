@@ -1387,6 +1387,7 @@ export class TransportInstance
 	 */
 	syncSignal(signal: Signal<any>, ratio?: number): this {
 		const now = this.now();
+		const immediate = this.immediate();
 		let source: TickParam<"bpm"> | ToneAudioNode<any> = this.bpm;
 		let sourceValue = 1 / (60 / source.getValueAtTime(now) / this.PPQ);
 		let nodes: ToneAudioNode<any>[] = [];
@@ -1417,10 +1418,11 @@ export class TransportInstance
 			sourceValue = 1 / sourceValue;
 			nodes = [scaleBefore, reciprocal, scaleAfter];
 		}
+		const initial = signal.getValueAtTime(now);
 		if (!ratio) {
 			// get the sync ratio
-			if (signal.getValueAtTime(now) !== 0) {
-				ratio = signal.getValueAtTime(now) / sourceValue;
+			if (initial !== 0) {
+				ratio = initial / sourceValue;
 			} else {
 				ratio = 0;
 			}
@@ -1435,11 +1437,14 @@ export class TransportInstance
 		ratioSignal.connect(signal._param);
 		nodes.push(ratioSignal);
 		this._syncedSignals.push({
-			initial: signal.value,
+			initial,
 			nodes: nodes,
 			signal,
 		});
-		signal.value = 0;
+		// Zero at currentTime to match the immediate audio-graph connection
+		// instead of deferring by lookAhead (which doubles the summed signal).
+		signal.cancelScheduledValues(immediate);
+		signal.setValueAtTime(0, immediate);
 		return this;
 	}
 
@@ -1464,12 +1469,25 @@ export class TransportInstance
 	 * @see {@link syncSignal}.
 	 */
 	unsyncSignal(signal: Signal<any>): this {
+		const immediate = this.immediate();
 		for (let i = this._syncedSignals.length - 1; i >= 0; i--) {
 			const syncedSignal = this._syncedSignals[i];
 			if (syncedSignal.signal === signal) {
 				this._disconnectSyncedSignal(syncedSignal);
-				syncedSignal.nodes.forEach((node) => node.dispose());
-				syncedSignal.signal.value = syncedSignal.initial;
+				syncedSignal.nodes.forEach((node) => {
+					if (!node.disposed) {
+						node.dispose();
+					}
+				});
+				if (!syncedSignal.signal.disposed) {
+					// Restore at currentTime to match immediate node disconnection
+					// instead of leaving a lookAhead-long 0 dropout.
+					syncedSignal.signal.cancelScheduledValues(immediate);
+					syncedSignal.signal.setValueAtTime(
+						syncedSignal.initial,
+						immediate
+					);
+				}
 				this._syncedSignals.splice(i, 1);
 			}
 		}
