@@ -369,13 +369,13 @@ export class Param<TypeName extends UnitName = "number">
 
 	setValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		const computedTime = this.toSeconds(time);
-		const numericValue = this._fromType(value);
+		let numericValue = this._fromType(value);
 		if (!(isFinite(numericValue) && isFinite(computedTime))) {
 			throw new Error(
 				`Invalid argument(s) to setValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
 			);
 		}
-		this._assertRange(numericValue);
+		numericValue = this._assertRange(numericValue);
 		this.log(this.units, "setValueAtTime", value, computedTime);
 		this._events.add({
 			time: computedTime,
@@ -560,14 +560,14 @@ export class Param<TypeName extends UnitName = "number">
 	}
 
 	linearRampToValueAtTime(value: UnitMap[TypeName], endTime: Time): this {
-		const numericValue = this._fromType(value);
+		let numericValue = this._fromType(value);
 		const computedTime = this.toSeconds(endTime);
 		if (!(isFinite(numericValue) && isFinite(computedTime))) {
 			throw new Error(
 				`Invalid argument(s) to linearRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
 			);
 		}
-		this._assertRange(numericValue);
+		numericValue = this._assertRange(numericValue);
 		this._events.add({
 			time: computedTime,
 			type: "linearRampToValueAtTime",
@@ -630,7 +630,7 @@ export class Param<TypeName extends UnitName = "number">
 					(startVal === 0 && numericValue < 0));
 			numericValue = useNegative ? -this._minOutput : this._minOutput;
 		}
-		this._assertRange(numericValue);
+		numericValue = this._assertRange(numericValue);
 		if (!(isFinite(numericValue) && isFinite(computedTime))) {
 			throw new Error(
 				`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
@@ -725,14 +725,14 @@ export class Param<TypeName extends UnitName = "number">
 		startTime: Time,
 		timeConstant: Positive
 	): this {
-		const numericValue = this._fromType(value);
+		let numericValue = this._fromType(value);
 		// The value will never be able to approach without timeConstant > 0.
 		assert(
 			isFinite(timeConstant) && timeConstant > 0,
 			"timeConstant must be a number greater than 0"
 		);
 		const computedTime = this.toSeconds(startTime);
-		this._assertRange(numericValue);
+		numericValue = this._assertRange(numericValue);
 		if (!(isFinite(numericValue) && isFinite(computedTime))) {
 			throw new Error(
 				`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(startTime)}`
@@ -790,8 +790,8 @@ export class Param<TypeName extends UnitName = "number">
 					`Invalid value in setValueCurveAtTime at index ${i}: ${JSON.stringify(values[i])}`
 				);
 			}
-			this._assertRange(numericValue);
-			const typedValue = this._toType(numericValue);
+			const clampedValue = this._assertRange(numericValue);
+			const typedValue = this._toType(clampedValue);
 			const roundTripped = this._fromType(typedValue);
 			if (!isFinite(roundTripped)) {
 				throw new Error(

@@ -3,6 +3,7 @@ import { Seconds, Ticks, Time, UnitMap, UnitName } from "../type/Units.js";
 import { assert, assertRange } from "../util/Debug.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { Timeline } from "../util/Timeline.js";
+import { isDefined } from "../util/TypeCheck.js";
 
 type TickAutomationEvent = AutomationEvent & {
 	ticks: number;
@@ -98,12 +99,12 @@ export class TickParam<
 	): this {
 		// approximate it with multiple linear ramps
 		const computedTime = this.toSeconds(time);
-		const computedValue = this._fromType(value);
+		let computedValue = this._fromType(value);
 		assert(
 			isFinite(constant) && constant > 0,
 			"timeConstant must be a number greater than 0"
 		);
-		this._assertRange(computedValue);
+		computedValue = this._assertRange(computedValue);
 		assert(
 			isFinite(computedValue) && isFinite(computedTime),
 			`Invalid argument(s) to setTargetAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
@@ -170,12 +171,12 @@ export class TickParam<
 	exponentialRampToValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		// approximate it with multiple linear ramps
 		const computedTime = this.toSeconds(time);
-		const computedVal = this._fromType(value);
+		let computedVal = this._fromType(value);
 		assert(
 			isFinite(computedVal) && isFinite(computedTime),
 			`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
 		);
-		this._assertRange(computedVal);
+		computedVal = this._assertRange(computedVal);
 		assertRange(computedTime, 0);
 
 		// start from previously scheduled value
@@ -480,6 +481,45 @@ export class TickParam<
 		const startTicks = this.getTicksAtTime(computedTime);
 		const endTicks = this.getTicksAtTime(computedTime + computedDuration);
 		return endTicks - startTicks;
+	}
+
+	/**
+	 * Make sure the value is always in the defined range, tolerating floating-point
+	 * rounding drift introduced by BPM `_fromType`/`_toType` round-trips and clamping
+	 * boundary values within that tolerance back onto `[rawMin, rawMax]`.
+	 */
+	protected _assertRange(value: number): number {
+		if (!this.overridden && this.units === "bpm" && this.multiplier) {
+			const max = this.maxValue;
+			const min = this.minValue;
+			if (isDefined(max) && isDefined(min)) {
+				const rawMin = this._fromType(min);
+				const rawMax = this._fromType(max);
+				if (rawMin <= value && value <= rawMax) {
+					return value;
+				}
+				if (isFinite(value) && rawMin <= rawMax) {
+					const tol = 4 * Number.EPSILON;
+					if (
+						value < rawMin &&
+						isFinite(rawMin) &&
+						value >= rawMin - tol * Math.abs(rawMin)
+					) {
+						return rawMin;
+					}
+					if (
+						value > rawMax &&
+						isFinite(rawMax) &&
+						value <= rawMax + tol * Math.abs(rawMax)
+					) {
+						return rawMax;
+					}
+				}
+				assertRange(value, rawMin, rawMax);
+			}
+			return value;
+		}
+		return super._assertRange(value);
 	}
 
 	/**

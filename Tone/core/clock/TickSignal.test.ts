@@ -780,6 +780,204 @@ describe("TickSignal", () => {
 			}
 		});
 
+		it("supports setValueCurveAtTime at exact boundary BPM values and rejects out-of-range curves", () => {
+			const bpm = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				expect(() =>
+					bpm.setValueCurveAtTime([120, 220], 0, 1)
+				).to.not.throw();
+				expect(bpm.getValueAtTime(0)).to.be.closeTo(120, 1e-6);
+				expect(bpm.getValueAtTime(1)).to.be.closeTo(220, 1e-6);
+
+				expect(() =>
+					bpm.setValueCurveAtTime([48, 120], 2, 1)
+				).to.not.throw();
+				expect(bpm.getValueAtTime(2)).to.be.closeTo(48, 1e-6);
+				expect(bpm.getValueAtTime(3)).to.be.closeTo(120, 1e-6);
+
+				expect(() =>
+					bpm.setValueCurveAtTime([120, 220.0001], 4, 1)
+				).to.throw(RangeError);
+				expect(() =>
+					bpm.setValueCurveAtTime([47.9999, 120], 4, 1)
+				).to.throw(RangeError);
+			} finally {
+				bpm.dispose();
+			}
+		});
+
+		it("preserves exact boundary BPM values across multiplier changes without throwing or clearing ticks", () => {
+			const multipliers = [384, 24, 48, 96, 480, 960, 192];
+
+			const atMax = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMax.setValueAtTime(220, 0);
+				for (const mult of multipliers) {
+					expect(() => {
+						atMax.multiplier = mult;
+					}).to.not.throw();
+					expect(atMax.multiplier).to.equal(mult);
+					expect(atMax.getValueAtTime(0)).to.be.closeTo(220, 1e-6);
+					expect(atMax.getTicksAtTime(1)).to.be.closeTo(
+						(220 / 60) * mult,
+						1e-6
+					);
+				}
+			} finally {
+				atMax.dispose();
+			}
+
+			const atMin = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMin.setValueAtTime(48, 0);
+				for (const mult of multipliers) {
+					expect(() => {
+						atMin.multiplier = mult;
+					}).to.not.throw();
+					expect(atMin.multiplier).to.equal(mult);
+					expect(atMin.getValueAtTime(0)).to.be.closeTo(48, 1e-6);
+					expect(atMin.getTicksAtTime(1)).to.be.closeTo(
+						(48 / 60) * mult,
+						1e-6
+					);
+				}
+			} finally {
+				atMin.dispose();
+			}
+		});
+
+		it("supports targetRampTo, exponentialApproachValueAtTime, and cancelAndHoldAtTime at exact boundary BPM values", () => {
+			const atMax = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMax.setValueAtTime(220, 0);
+				expect(() => atMax.targetRampTo(220, 1, 0)).to.not.throw();
+				expect(atMax.getValueAtTime(0.9)).to.be.closeTo(220, 1e-6);
+				expect(atMax.getValueAtTime(1)).to.be.closeTo(220, 1e-6);
+
+				expect(() =>
+					atMax.exponentialApproachValueAtTime(220, 1, 1)
+				).to.not.throw();
+				expect(atMax.getValueAtTime(2)).to.be.closeTo(220, 1e-6);
+
+				atMax.linearRampToValueAtTime(220, 3);
+				expect(() => atMax.cancelAndHoldAtTime(2.5)).to.not.throw();
+				expect(atMax.getValueAtTime(2.5)).to.be.closeTo(220, 1e-6);
+
+				expect(() => atMax.targetRampTo(220.0001, 1, 3)).to.throw(
+					RangeError
+				);
+			} finally {
+				atMax.dispose();
+			}
+
+			const atMin = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMin.setValueAtTime(48, 0);
+				expect(() => atMin.targetRampTo(48, 1, 0)).to.not.throw();
+				expect(atMin.getValueAtTime(0.9)).to.be.closeTo(48, 1e-6);
+				expect(atMin.getValueAtTime(1)).to.be.closeTo(48, 1e-6);
+
+				expect(() =>
+					atMin.exponentialApproachValueAtTime(48, 1, 1)
+				).to.not.throw();
+				expect(atMin.getValueAtTime(2)).to.be.closeTo(48, 1e-6);
+
+				atMin.linearRampToValueAtTime(48, 3);
+				expect(() => atMin.cancelAndHoldAtTime(2.5)).to.not.throw();
+				expect(atMin.getValueAtTime(2.5)).to.be.closeTo(48, 1e-6);
+
+				expect(() => atMin.targetRampTo(47.9999, 1, 3)).to.throw(
+					RangeError
+				);
+			} finally {
+				atMin.dispose();
+			}
+		});
+
+		it("supports get/set round-trips at exact boundary BPM values and rejects out-of-range or NaN values", () => {
+			const atMax = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMax.setValueAtTime(220, 0);
+				const savedMax = atMax.get();
+				atMax.value = 120;
+				expect(() => atMax.set(savedMax)).to.not.throw();
+				expect(atMax.value).to.be.closeTo(220, 1e-6);
+				for (let i = 0; i < 10; i++) {
+					atMax.value = atMax.value;
+				}
+				expect(atMax.value).to.be.closeTo(220, 1e-6);
+
+				expect(() => atMax.setValueAtTime(220.0001, 0)).to.throw(
+					RangeError
+				);
+				expect(() => atMax.setValueAtTime(47.9999, 0)).to.throw(
+					RangeError
+				);
+				expect(() => atMax.setTargetAtTime(NaN, 0, 0.1)).to.throw(
+					RangeError
+				);
+			} finally {
+				atMax.dispose();
+			}
+
+			const atMin = new TickSignal({
+				maxValue: 220,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				atMin.setValueAtTime(48, 0);
+				const savedMin = atMin.get();
+				atMin.value = 120;
+				expect(() => atMin.set(savedMin)).to.not.throw();
+				expect(atMin.value).to.be.closeTo(48, 1e-6);
+				for (let i = 0; i < 10; i++) {
+					atMin.value = atMin.value;
+				}
+				expect(atMin.value).to.be.closeTo(48, 1e-6);
+			} finally {
+				atMin.dispose();
+			}
+		});
+
 		it("disposes ToneConstantSource and does not create a ConstantSourceNode on resume when initial value is out of range", async () => {
 			const context = new Context();
 			const createSpy = sinon.spy(context, "createConstantSource");
