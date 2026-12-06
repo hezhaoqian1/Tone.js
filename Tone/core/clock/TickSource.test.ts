@@ -929,6 +929,132 @@ describe("TickSource", () => {
 			expect(fired).to.deep.equal([0, 1, 0, 1, 0, 1]);
 			source.dispose();
 		});
+
+		it("emits an integer tick before a sub-microsecond pause while still suppressing stop-boundary rounding", () => {
+			const source = new TickSource(384);
+			source
+				.start(0)
+				.pause(0.5 + 5e-7)
+				.start(1.0)
+				.stop(1.5);
+			const prePauseAtHalf: Array<{ time: number; ticks: number }> = [];
+			source.forEachTickBetween(0.49, 0.6, (time, ticks) => {
+				if (ticks === 192) {
+					prePauseAtHalf.push({ time, ticks });
+				}
+			});
+			expect(prePauseAtHalf).to.have.lengthOf(1);
+			expect(prePauseAtHalf[0].time).to.be.closeTo(0.5, 1e-12);
+
+			// Split across sub-microsecond micro-windows where nextStopTime is visible via lookahead
+			const splitHits: Array<{ time: number; ticks: number }> = [];
+			const record192 = (time: number, ticks: number) => {
+				if (ticks === 192) {
+					splitHits.push({ time, ticks });
+				}
+			};
+			source.forEachTickBetween(0.49, 0.5 + 2e-7, record192);
+			source.forEachTickBetween(0.5 + 2e-7, 0.6, record192);
+			expect(splitHits).to.have.lengthOf(1);
+			expect(splitHits[0].time).to.be.closeTo(0.5, 1e-12);
+			source.dispose();
+
+			// 44.1 kHz render-quantum boundary k=3256 lands ~0.7086us after tick 3629 at 384 ticks/s
+			const quantumSource = new TickSource(384);
+			const quantumPause = (3256 * 128) / 44100;
+			quantumSource.start(0).pause(quantumPause);
+			const quantumHits: Array<{ time: number; ticks: number }> = [];
+			quantumSource.forEachTickBetween(9.44, 9.46, (time, ticks) => {
+				if (ticks === 3629) {
+					quantumHits.push({ time, ticks });
+				}
+			});
+			expect(quantumHits).to.have.lengthOf(1);
+			expect(quantumHits[0].time).to.be.closeTo(3629 / 384, 1e-12);
+			quantumSource.dispose();
+
+			// Exact stop and stops within relative 1e-12 tolerance remain suppressed
+			const exactStop = new TickSource(384);
+			exactStop.start(0).stop(0.5);
+			const exactStopTicks: number[] = [];
+			exactStop.forEachTickBetween(0.49, 0.6, (_time, ticks) => {
+				exactStopTicks.push(ticks);
+			});
+			expect(exactStopTicks).to.not.include(192);
+			exactStop.dispose();
+
+			const tinyStop = new TickSource(384);
+			tinyStop.start(0).stop(0.5 + 5e-13);
+			const tinyStopTicks: number[] = [];
+			tinyStop.forEachTickBetween(0.49, 0.6, (_time, ticks) => {
+				tinyStopTicks.push(ticks);
+			});
+			expect(tinyStopTicks).to.not.include(192);
+			tinyStop.dispose();
+
+			const scaledStop = new TickSource(384);
+			scaledStop.start(0).stop(10 + 5e-12);
+			const scaledStopTicks: number[] = [];
+			scaledStop.forEachTickBetween(9.99, 10.05, (_time, ticks) => {
+				scaledStopTicks.push(ticks);
+			});
+			expect(scaledStopTicks).to.not.include(3840);
+			scaledStop.dispose();
+		});
+
+		it("does not drop an integer-tick Transport event or its sub-tick event across a sub-microsecond pause", async () => {
+			const beatHits: number[] = [];
+			const prePauseSubTickHits: number[] = [];
+			const postPauseSubTickHits: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.schedule((time) => beatHits.push(time), 0.5);
+				transport.schedule(
+					(time) => prePauseSubTickHits.push(time),
+					"192.0001i"
+				);
+				transport.schedule(
+					(time) => postPauseSubTickHits.push(time),
+					"192.5i"
+				);
+				transport
+					.start(0)
+					.pause(0.5 + 5e-7)
+					.start(1.0)
+					.stop(1.5);
+			}, 1.6);
+			expect(beatHits).to.have.lengthOf(1);
+			expect(beatHits[0]).to.be.closeTo(0.5, 1e-9);
+			expect(prePauseSubTickHits).to.have.lengthOf(1);
+			expect(prePauseSubTickHits[0]).to.be.closeTo(
+				0.5 + 0.0001 / 384,
+				1e-9
+			);
+			expect(postPauseSubTickHits).to.have.lengthOf(1);
+			expect(postPauseSubTickHits[0]).to.be.closeTo(
+				1.0 + 0.5 / 384 - 5e-7,
+				1e-9
+			);
+
+			// Exact integer-tick pause still defers beat 192 to resume once
+			const exactPauseHits: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.schedule((time) => exactPauseHits.push(time), 0.5);
+				transport.start(0).pause(0.5).start(1.0).stop(1.5);
+			}, 1.6);
+			expect(exactPauseHits).to.have.lengthOf(1);
+			expect(exactPauseHits[0]).to.be.closeTo(1.0, 1e-9);
+
+			// Exact integer-tick stop still suppresses beat 192
+			const exactStopHits: number[] = [];
+			await Offline(({ transport }) => {
+				transport.bpm.value = 120;
+				transport.schedule((time) => exactStopHits.push(time), 0.5);
+				transport.start(0).stop(0.5);
+			}, 0.6);
+			expect(exactStopHits).to.deep.equal([]);
+		});
 	});
 
 	context("Seconds", () => {

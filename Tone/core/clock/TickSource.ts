@@ -5,7 +5,7 @@ import {
 import { Seconds, Ticks, Time } from "../type/Units.js";
 import { optionsFromArguments } from "../util/Defaults.js";
 import { readOnly } from "../util/Interface.js";
-import { GT, GTE } from "../util/Math.js";
+import { GT } from "../util/Math.js";
 import {
 	PlaybackState,
 	StateTimeline,
@@ -595,6 +595,10 @@ export class TickSource<
 			if (!isFinite(firstTickTime) || firstTickTime >= segEnd) {
 				continue;
 			}
+			const stopCutoff =
+				stopTime !== undefined
+					? stopTime - Math.max(1e-12, Math.abs(stopTime) * 1e-12)
+					: undefined;
 			let t = Math.max(
 				0,
 				Math.floor(this.frequency.getTicksAtTime(segStart) - origin) - 1
@@ -608,7 +612,7 @@ export class TickSource<
 				if (
 					!isFinite(time) ||
 					time >= segEnd ||
-					(stopTime !== undefined && GTE(time, stopTime))
+					(stopCutoff !== undefined && time >= stopCutoff)
 				) {
 					break;
 				}
