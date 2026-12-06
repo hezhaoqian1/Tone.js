@@ -61,19 +61,24 @@ export class ToneConstantSource<
 
 		this._onContextRunning(() => this._contextStarted());
 
-		this.offset = new Param({
-			context: this.context,
-			convert: options.convert,
-			param: !this._source
-				? // placeholder param until the context is started
-					this.context.createGain().gain
-				: this._source.offset,
-			swappable: !this._source,
-			units: options.units,
-			value: options.offset,
-			minValue: options.minValue,
-			maxValue: options.maxValue,
-		});
+		try {
+			this.offset = new Param({
+				context: this.context,
+				convert: options.convert,
+				param: !this._source
+					? // placeholder param until the context is started
+						this.context.createGain().gain
+					: this._source.offset,
+				swappable: !this._source,
+				units: options.units,
+				value: options.offset,
+				minValue: options.minValue,
+				maxValue: options.maxValue,
+			});
+		} catch (error) {
+			this.dispose();
+			throw error;
+		}
 	}
 
 	static getDefaults(): ToneConstantSourceOptions<any> {
@@ -155,7 +160,7 @@ export class ToneConstantSource<
 		super.dispose();
 		this._stopSource();
 		this._source?.disconnect();
-		if (!this.offset.disposed) {
+		if (this.offset && !this.offset.disposed) {
 			this.offset.dispose();
 		}
 		return this;

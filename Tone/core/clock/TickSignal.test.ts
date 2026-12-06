@@ -728,5 +728,87 @@ describe("TickSignal", () => {
 			}, 0.05);
 			expect(buffer.getValueAtTime(0.02)).to.be.closeTo(5, 0.01);
 		});
+
+		it("ramps to and from exact boundary BPM values without RangeError", () => {
+			const toMaxExp = new TickSignal({
+				maxValue: 220,
+				minValue: 40,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				expect(() =>
+					toMaxExp.exponentialRampToValueAtTime(220, 1)
+				).to.not.throw();
+				expect(toMaxExp.getValueAtTime(1)).to.be.closeTo(220, 1e-6);
+			} finally {
+				toMaxExp.dispose();
+			}
+
+			const toMaxTarget = new TickSignal({
+				maxValue: 220,
+				minValue: 40,
+				multiplier: 192,
+				units: "bpm",
+				value: 120,
+			});
+			try {
+				expect(() =>
+					toMaxTarget.setTargetAtTime(220, 0, 0.02)
+				).to.not.throw();
+				expect(toMaxTarget.getValueAtTime(1)).to.be.closeTo(220, 1e-6);
+			} finally {
+				toMaxTarget.dispose();
+			}
+
+			const fromMinExp = new TickSignal({
+				maxValue: 200,
+				minValue: 48,
+				multiplier: 192,
+				units: "bpm",
+				value: 48,
+			});
+			try {
+				expect(() =>
+					fromMinExp.exponentialRampToValueAtTime(120, 1)
+				).to.not.throw();
+				expect(fromMinExp.getValueAtTime(0)).to.be.closeTo(48, 1e-6);
+				expect(fromMinExp.getValueAtTime(1)).to.be.closeTo(120, 1e-6);
+			} finally {
+				fromMinExp.dispose();
+			}
+		});
+
+		it("disposes ToneConstantSource and does not create a ConstantSourceNode on resume when initial value is out of range", async () => {
+			const context = new Context();
+			const createSpy = sinon.spy(context, "createConstantSource");
+			const disposeSpy = sinon.spy(
+				ToneConstantSource.prototype,
+				"dispose"
+			);
+			try {
+				expect(context.state).to.equal("suspended");
+				expect(
+					() =>
+						new TickSignal({
+							context,
+							maxValue: 200,
+							minValue: 40,
+							multiplier: 192,
+							units: "bpm",
+							value: 300,
+						})
+				).to.throw(RangeError);
+				expect(disposeSpy.callCount).to.equal(1);
+				await context.resume();
+				expect(createSpy.callCount).to.equal(0);
+			} finally {
+				createSpy.restore();
+				disposeSpy.restore();
+				await context.close();
+				context.dispose();
+			}
+		});
 	});
 });

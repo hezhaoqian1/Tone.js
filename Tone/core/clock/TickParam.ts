@@ -132,7 +132,7 @@ export class TickParam<
 				constant,
 				segTime
 			);
-			this.linearRampToValueAtTime(this._toType(rampVal), segTime);
+			this._linearRampRawAtTime(rampVal, segTime);
 		}
 		return this;
 	}
@@ -203,9 +203,38 @@ export class TickParam<
 				computedVal,
 				segTime
 			);
-			this.linearRampToValueAtTime(this._toType(rampVal), segTime);
+			this._linearRampRawAtTime(rampVal, segTime);
 		}
 		return this;
+	}
+
+	/**
+	 * Schedule a pre-validated raw (native AudioParam space) linear ramp segment
+	 * without a lossy `_toType`/`_fromType` round-trip.
+	 */
+	private _linearRampRawAtTime(
+		rawValue: number,
+		computedTime: Seconds
+	): void {
+		const numericValue = this.overridden ? 0 : rawValue;
+		assert(
+			isFinite(numericValue) && isFinite(computedTime),
+			`Invalid argument(s) to linearRampToValueAtTime: ${JSON.stringify(numericValue)}, ${JSON.stringify(computedTime)}`
+		);
+		this._events.add({
+			ticks: 0,
+			time: computedTime,
+			type: "linearRampToValueAtTime",
+			value: numericValue,
+		});
+		this.log(
+			this.units,
+			"linearRampToValueAtTime",
+			this._toType(numericValue),
+			computedTime
+		);
+		this._param.linearRampToValueAtTime(numericValue, computedTime);
+		this._recomputeTicksFrom(computedTime);
 	}
 
 	/**
