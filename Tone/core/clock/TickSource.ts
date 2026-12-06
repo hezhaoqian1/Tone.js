@@ -568,9 +568,9 @@ export class TickSource<
 
 	/**
 	 * Invoke the callback at ticks within [startTime, endTime) until either
-	 * the range finishes or the state timeline is mutated during a callback.
-	 * Returns the timestamp of the tick that mutated state, or null if the
-	 * range completed without state mutation.
+	 * the range finishes or the state or frequency timeline is mutated during
+	 * a callback. Returns the timestamp of the tick that mutated state or
+	 * frequency, or null if the range completed without mutation.
 	 * @internal
 	 */
 	forEachTickUntilStateChange(
@@ -584,6 +584,7 @@ export class TickSource<
 		}
 
 		const stateVersion = this._stateVersion;
+		const frequencyVersion = this.frequency.version;
 		const segments = this._getStartedSegments(startTime, endTime);
 		let error: Error | null = null;
 		let mutatedAt: Seconds | null = null;
@@ -626,7 +627,10 @@ export class TickSource<
 				if (this.disposed) {
 					break;
 				}
-				if (this._stateVersion !== stateVersion) {
+				if (
+					this._stateVersion !== stateVersion ||
+					this.frequency.version !== frequencyVersion
+				) {
 					mutatedAt = time;
 					break;
 				}

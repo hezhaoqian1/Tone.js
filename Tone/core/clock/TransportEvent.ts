@@ -35,6 +35,13 @@ export class TransportEvent {
 	protected callback?: (time: Seconds) => void;
 
 	/**
+	 * Optional internal hook invoked when `_processTick` consumes this
+	 * event's musical tick and defers it into Transport's pending queue.
+	 * @internal
+	 */
+	onDefer?: () => void;
+
+	/**
 	 * If the event should be removed after being invoked.
 	 */
 	private _once: boolean;
@@ -84,6 +91,22 @@ export class TransportEvent {
 	}
 
 	/**
+	 * Whether this event still has an active callback (not disposed or cleared).
+	 * @internal
+	 */
+	get hasCallback(): boolean {
+		return this.callback !== undefined;
+	}
+
+	/**
+	 * Whether this event should be removed after being invoked once.
+	 * @internal
+	 */
+	get isOnce(): boolean {
+		return this._once;
+	}
+
+	/**
 	 * Resolve the AudioContext time at which this event should be invoked,
 	 * or `null` if the event has been cleared or its sub-tick remainder is
 	 * unreachable (e.g. at 0 BPM).
@@ -95,10 +118,6 @@ export class TransportEvent {
 		}
 		if (this._remainderTime === 0) {
 			return time;
-		}
-		const tickDuration = this.transport.bpm.getDurationOfTicks(1, time);
-		if (isFinite(tickDuration)) {
-			return time + this._remainderTime * tickDuration;
 		}
 		let remainderDuration = this.transport.bpm.getDurationOfTicks(
 			this._remainderTime,
@@ -152,6 +171,7 @@ export class TransportEvent {
 	 */
 	dispose(): this {
 		this.callback = undefined;
+		this.onDefer = undefined;
 		return this;
 	}
 }

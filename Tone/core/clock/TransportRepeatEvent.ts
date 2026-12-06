@@ -10,6 +10,12 @@ interface TransportRepeatEventOptions extends TransportEventOptions {
 	duration: Ticks;
 }
 
+interface ScheduledRepeatEntry {
+	id: number;
+	intTick: number;
+	stepIndex: number;
+}
+
 /**
  * TransportRepeatEvent is an internal class used by Tone.Transport
  * to schedule repeat events. This class should not be instantiated directly.
@@ -26,9 +32,15 @@ export class TransportRepeatEvent extends TransportEvent {
 	private _interval: Ticks;
 
 	/**
-	 * Scheduled child one-shot event entries grouped by integer tick.
+	 * Scheduled child one-shot event entries awaiting their musical tick on `_timeline`.
 	 */
-	private _scheduled: Array<{ id: number; intTick: number }> = [];
+	private _scheduled: ScheduledRepeatEntry[] = [];
+
+	/**
+	 * Child one-shot event entries whose musical tick has been consumed and deferred
+	 * into Transport's pending/paused queue, tracked until invoked or cancelled.
+	 */
+	private _deferred: Set<ScheduledRepeatEntry> = new Set();
 
 	/**
 	 * Integer step index from floatTime used to compute _nextTick without cumulative float drift.
@@ -41,9 +53,23 @@ export class TransportRepeatEvent extends TransportEvent {
 	private _nextTick = this.time;
 
 	/**
-	 * a reference to the bound start method
+	 * a reference to the bound start/ticks restart method
 	 */
-	private _boundRestart = this._restart.bind(this);
+	private _boundRestart = (time?: Time): void => {
+		this._restart(time, false);
+	};
+
+	/**
+	 * a reference to the bound loopStart restart method
+	 */
+	private _boundLoopRestart = (time?: Time): void => {
+		this._restart(time, true);
+	};
+
+	/**
+	 * a reference to the bound stop method
+	 */
+	private _boundStop = this._pruneDeferred.bind(this);
 
 	/**
 	 * The audio context belonging to this event
@@ -65,7 +91,8 @@ export class TransportRepeatEvent extends TransportEvent {
 		this._interval = options.interval;
 		this._nextTick = options.time;
 		this.transport.on("start", this._boundRestart);
-		this.transport.on("loopStart", this._boundRestart);
+		this.transport.on("stop", this._boundStop);
+		this.transport.on("loopStart", this._boundLoopRestart);
 		this.transport.on("ticks", this._boundRestart);
 		this.context = this.transport.context;
 		this._restart();
@@ -94,10 +121,25 @@ export class TransportRepeatEvent extends TransportEvent {
 	/**
 	 * Invoke a specific scheduled child occurrence, pruning it before queuing ahead.
 	 */
-	private _invokeEntry(
-		entry: { id: number; intTick: number },
-		time: Seconds
-	): void {
+	private _invokeEntry(entry: ScheduledRepeatEntry, time: Seconds): void {
+		if (!this.callback) {
+			return;
+		}
+		const idx = this._scheduled.indexOf(entry);
+		if (idx !== -1) {
+			this._scheduled.splice(idx, 1);
+		} else if (!this._deferred.delete(entry)) {
+			return;
+		}
+		this._fillScheduled();
+		this.callback?.(time);
+	}
+
+	/**
+	 * Detach a child entry from the 2-tick lookahead queue once `_processTick`
+	 * consumes its musical tick and defers it into Transport's pending queue.
+	 */
+	private _deferEntry(entry: ScheduledRepeatEntry): void {
 		if (!this.callback) {
 			return;
 		}
@@ -106,8 +148,8 @@ export class TransportRepeatEvent extends TransportEvent {
 			return;
 		}
 		this._scheduled.splice(idx, 1);
+		this._deferred.add(entry);
 		this._fillScheduled();
-		this.callback?.(time);
 	}
 
 	/**
@@ -150,13 +192,21 @@ export class TransportRepeatEvent extends TransportEvent {
 				Math.floor(this._nextTick) === groupTick
 			) {
 				const scheduledTick = this._nextTick;
+				const stepIndex = this._stepIndex;
 				this._stepIndex++;
 				const nextTick =
 					this.floatTime + this._stepIndex * this._interval;
-				const entry = { id: -1, intTick: groupTick };
+				const entry: ScheduledRepeatEntry = {
+					id: -1,
+					intTick: groupTick,
+					stepIndex,
+				};
 				entry.id = this.transport.scheduleOnce(
 					(time) => this._invokeEntry(entry, time),
 					new TicksClass(this.context, scheduledTick)
+				);
+				this.transport.setEventDeferCallback(entry.id, () =>
+					this._deferEntry(entry)
 				);
 				this._scheduled.push(entry);
 				if (!(nextTick > scheduledTick)) {
@@ -169,58 +219,115 @@ export class TransportRepeatEvent extends TransportEvent {
 	}
 
 	/**
-	 * Add all currently queued child event IDs to `target`.
+	 * Add all currently queued and in-flight deferred child event IDs to `target`.
 	 */
 	collectScheduledIds(target: Set<number>): void {
 		for (const entry of this._scheduled) {
 			target.add(entry.id);
 		}
+		for (const entry of this._deferred) {
+			target.add(entry.id);
+		}
+	}
+
+	/**
+	 * Dispose any tracked deferred child events that are no longer queued in
+	 * Transport's pending queue.
+	 */
+	private _pruneDeferred(): void {
+		for (const entry of Array.from(this._deferred)) {
+			if (!this.transport.isPendingEvent(entry.id)) {
+				this._deferred.delete(entry);
+				this.transport.clear(entry.id);
+			}
+		}
 	}
 
 	/**
 	 * Clear all currently queued child one-shot events from the transport.
+	 * When `includePendingDeferred` is false, in-flight deferred child events
+	 * still active in Transport's pending queue (e.g. preserved across pause/resume)
+	 * are retained.
 	 */
-	private _clearScheduled(): void {
+	private _clearScheduled(includePendingDeferred = true): void {
 		for (const entry of this._scheduled) {
 			this.transport.clear(entry.id);
 		}
 		this._scheduled = [];
+		if (includePendingDeferred) {
+			for (const entry of this._deferred) {
+				this.transport.clear(entry.id);
+			}
+			this._deferred.clear();
+		} else {
+			this._pruneDeferred();
+		}
+	}
+
+	/**
+	 * Whether an active deferred child entry for `stepIndex` is already pending
+	 * at or after `minInvokeTime`.
+	 */
+	private _hasDeferredStep(
+		stepIndex: number,
+		minInvokeTime?: Seconds
+	): boolean {
+		for (const entry of this._deferred) {
+			if (
+				entry.stepIndex === stepIndex &&
+				this.transport.isPendingEvent(entry.id, minInvokeTime)
+			) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**
 	 * Re-compute the events when the transport time has changed from a start/ticks/loopStart event
 	 */
-	private _restart(time?: Time): void {
-		this._clearScheduled();
-		if (!this.callback || !this._hasValidInterval()) {
+	private _restart(time?: Time, isLoop = false): void {
+		const isActive = Boolean(this.callback) && this._hasValidInterval();
+		this._clearScheduled(!isActive);
+		if (!isActive) {
 			this._stepIndex = 0;
 			this._nextTick = this.floatTime;
 			return;
 		}
 		const rawTicks = this.transport.getTicksAtTime(time);
-		const snapTol = Math.max(1e-9, Math.abs(rawTicks) * 1e-12);
+		const rawSnapTol = Math.max(1e-9, Math.abs(rawTicks) * 1e-12);
 		const roundedTicks = Math.round(rawTicks);
 		const ticks =
-			Math.abs(rawTicks - roundedTicks) < snapTol
+			Math.abs(rawTicks - roundedTicks) < rawSnapTol
 				? roundedTicks
 				: rawTicks;
-		if (GT(ticks, this.floatTime)) {
+		const snapTol = Math.max(1e-9, Math.abs(ticks) * 1e-12);
+		if (this.floatTime < ticks - snapTol) {
 			// the event is not being scheduled from the beginning and should be offset
 			const steps = (ticks - this.floatTime) / this._interval;
 			const nearestStep = Math.round(steps);
 			const candidateTick = this.floatTime + nearestStep * this._interval;
 			const useNearest =
 				nearestStep > 0 &&
-				Math.abs(steps - nearestStep) <=
-					Math.max(1e-11, Math.abs(steps) * 1e-12) &&
-				candidateTick >= ticks - snapTol;
-			this._stepIndex = useNearest ? nearestStep : Math.ceil(steps);
+				candidateTick >= ticks - snapTol &&
+				candidateTick <= ticks + snapTol;
+			this._stepIndex = useNearest
+				? nearestStep
+				: Math.max(1, Math.ceil(steps));
 			this._nextTick = useNearest
 				? Math.max(ticks, candidateTick)
 				: this.floatTime + this._stepIndex * this._interval;
 		} else {
 			this._stepIndex = 0;
-			this._nextTick = this.floatTime;
+			this._nextTick = Math.max(ticks, this.floatTime);
+		}
+		if (!isLoop && this._deferred.size > 0) {
+			const restartTime = typeof time === "number" ? time : undefined;
+			while (this._hasDeferredStep(this._stepIndex, restartTime)) {
+				this._stepIndex++;
+				this._nextTick =
+					this.floatTime + this._stepIndex * this._interval;
+			}
 		}
 		this._fillScheduled();
 	}
@@ -230,9 +337,10 @@ export class TransportRepeatEvent extends TransportEvent {
 	 */
 	dispose(): this {
 		super.dispose();
-		this._clearScheduled();
+		this._clearScheduled(true);
 		this.transport.off("start", this._boundRestart);
-		this.transport.off("loopStart", this._boundRestart);
+		this.transport.off("stop", this._boundStop);
+		this.transport.off("loopStart", this._boundLoopRestart);
 		this.transport.off("ticks", this._boundRestart);
 		return this;
 	}

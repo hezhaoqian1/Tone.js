@@ -55,6 +55,18 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	callback: ClockCallback = noOp;
 
 	/**
+	 * Optional internal hook invoked by `_processRange` to flush deferred
+	 * sub-tick/swung events before ticks and segment boundaries.
+	 * Returns the timestamp of any callback that mutated clock state or
+	 * frequency, or `null`.
+	 * @internal
+	 */
+	onFlushPending?: (
+		boundaryTime: Seconds,
+		inclusive: boolean
+	) => Seconds | null;
+
+	/**
 	 * The tick counter
 	 */
 	private _tickSource: TickSource<TypeName>;
@@ -81,6 +93,12 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	private _activeRangeEnd: Seconds | null = null;
 	private _activeRangeCursor: Seconds = 0;
 	private _activeRangeEmitted: Set<StateTimelineEvent> | null = null;
+
+	/**
+	 * Pending stop boundary during `stop()`'s pre-flush `_processRange` call
+	 * before `{ state: "stopped", time }` is committed to `_state`.
+	 */
+	private _pendingStopBoundary: Seconds | null = null;
 
 	/**
 	 * Context bound reference to the _loop method
@@ -212,7 +230,13 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 			// Deliver the ticks still pending before the stop against the
 			// events scheduled so far, so they aren't replayed against events
 			// scheduled for the next run between stop() and start().
-			this._processRange(this._lastUpdate, computedTime);
+			const prevPendingStopBoundary = this._pendingStopBoundary;
+			this._pendingStopBoundary = computedTime;
+			try {
+				this._processRange(this._lastUpdate, computedTime);
+			} finally {
+				this._pendingStopBoundary = prevPendingStopBoundary;
+			}
 			if (this.disposed) {
 				return this;
 			}
@@ -405,6 +429,56 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 	}
 
 	/**
+	 * Revision counter incremented whenever `_state` is mutated.
+	 * @internal
+	 */
+	get stateVersion(): number {
+		return this._stateVersion;
+	}
+
+	/**
+	 * Return the earliest "stopped" or "paused" state event strictly after
+	 * `time`, or `null` if none is scheduled (preferring "stopped" on ties).
+	 * @internal
+	 */
+	getNextNonStartedEvent(time: Seconds): StateTimelineEvent | null {
+		let nextStop = this._state.getNextState("stopped", time);
+		if (
+			this._pendingStopBoundary !== null &&
+			this._pendingStopBoundary > time &&
+			(!nextStop || this._pendingStopBoundary <= nextStop.time)
+		) {
+			nextStop = {
+				state: "stopped",
+				time: this._pendingStopBoundary,
+			};
+		}
+		const nextPause = this._state.getNextState("paused", time);
+		if (!nextStop) {
+			return nextPause ?? null;
+		}
+		if (!nextPause) {
+			return nextStop;
+		}
+		return nextStop.time <= nextPause.time ? nextStop : nextPause;
+	}
+
+	/**
+	 * Advance the active `_processRange` cursor when dispatching a deferred
+	 * sub-tick event so re-entrant `start`/`stop`/`pause` calls at that time
+	 * emit synchronously just like integer-tick callbacks.
+	 * @internal
+	 */
+	advanceActiveRangeCursor(time: Seconds): void {
+		if (this._activeRangeEnd !== null) {
+			this._activeRangeCursor = Math.max(
+				this._activeRangeCursor,
+				Math.min(time, this._activeRangeEnd)
+			);
+		}
+	}
+
+	/**
 	 * Invoke the state-transition events (start/stop/pause) and tick
 	 * callbacks scheduled between startTime and endTime in time order,
 	 * and advance _lastUpdate to endTime.
@@ -498,11 +572,43 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 						: endTime;
 
 				if (nextBoundary > tickStart) {
+					let pendingMutatedAt: Seconds | null = null;
+					let lastDispatchedTickTime: Seconds | null =
+						minExclusiveTime;
 					const mutatedAt =
 						this._tickSource.forEachTickUntilStateChange(
 							tickStart,
 							nextBoundary,
 							(time, ticks) => {
+								if (pendingMutatedAt !== null) {
+									return;
+								}
+								if (this.onFlushPending) {
+									const flushedAt = this.onFlushPending(
+										time,
+										true
+									);
+									if (flushedAt !== null) {
+										pendingMutatedAt = Math.max(
+											tickStart,
+											flushedAt
+										);
+										return;
+									}
+								}
+								if (
+									this._pendingStopBoundary !== null &&
+									time >=
+										this._pendingStopBoundary -
+											Math.max(
+												1e-12,
+												Math.abs(
+													this._pendingStopBoundary
+												) * 1e-12
+											)
+								) {
+									return;
+								}
 								this._activeRangeCursor = Math.max(
 									this._activeRangeCursor,
 									time
@@ -513,14 +619,47 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 								) {
 									return;
 								}
+								lastDispatchedTickTime = time;
 								this.callback(time, ticks);
 							},
 							minExclusiveTime
 						);
+					if (pendingMutatedAt !== null) {
+						tickStart = pendingMutatedAt;
+						minExclusiveTime =
+							lastDispatchedTickTime !== null &&
+							lastDispatchedTickTime >= tickStart
+								? lastDispatchedTickTime
+								: null;
+						continue;
+					}
 					if (mutatedAt !== null) {
 						tickStart = mutatedAt;
-						minExclusiveTime = mutatedAt;
+						minExclusiveTime =
+							lastDispatchedTickTime !== null &&
+							lastDispatchedTickTime >= tickStart
+								? lastDispatchedTickTime
+								: null;
 						continue;
+					}
+					if (
+						!this.disposed &&
+						this.onFlushPending &&
+						this.getExactStateAtTime(tickStart) === "started"
+					) {
+						const flushedAt = this.onFlushPending(
+							nextBoundary,
+							false
+						);
+						if (flushedAt !== null) {
+							tickStart = Math.max(tickStart, flushedAt);
+							minExclusiveTime =
+								lastDispatchedTickTime !== null &&
+								lastDispatchedTickTime >= tickStart
+									? lastDispatchedTickTime
+									: null;
+							continue;
+						}
 					}
 				}
 
@@ -576,6 +715,8 @@ export class Clock<TypeName extends "bpm" | "hertz" = "hertz">
 		Emitter.prototype.dispose.call(this);
 		this.context.off("tick", this._boundLoop);
 		this.callback = noOp;
+		this.onFlushPending = undefined;
+		this._pendingStopBoundary = null;
 		this._tickSource.dispose();
 		this._state.dispose();
 		return this;

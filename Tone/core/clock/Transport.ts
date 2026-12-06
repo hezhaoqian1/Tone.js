@@ -65,6 +65,24 @@ interface SyncedSignalEvent {
 	nodes: ToneAudioNode<any>[];
 }
 
+interface PendingTransportEvent {
+	event: TransportEvent;
+	baseTime: Seconds;
+	baseTick: Ticks;
+	eventTick: Ticks;
+	swingOffset: Seconds;
+	invokeTime: Seconds;
+	bpmVersion: number;
+	order: number;
+}
+
+interface PausedTransportEvent {
+	event: TransportEvent;
+	remainingTime: Seconds;
+	swingOffset: Seconds;
+	order: number;
+}
+
 type TransportCallback = (time: Seconds) => void;
 
 /**
@@ -120,6 +138,38 @@ export class TransportInstance
 	 * The AudioContext timestamp of the tick currently being processed, or null outside `_processTick`.
 	 */
 	private _activeTickTime: Seconds | null = null;
+
+	/**
+	 * Earliest seek timestamp triggered by `set ticks` during `_processTick`, or null outside `_processTick`.
+	 */
+	private _activeSeekCutoff: Seconds | null = null;
+
+	/**
+	 * Deferred sub-tick and swung events awaiting chronological dispatch
+	 * within active started segments.
+	 */
+	private _pendingEvents: PendingTransportEvent[] = [];
+
+	/**
+	 * Pending swung or sub-tolerance boundary events preserved across pause
+	 * when their musical tick is already behind the paused position.
+	 */
+	private _pausedEvents: PausedTransportEvent[] = [];
+
+	/**
+	 * Exact tick position recorded at the most recent pause event, or null when not paused.
+	 */
+	private _pausedAtTicks: Ticks | null = null;
+
+	/**
+	 * Monotonic insertion sequence for tie-breaking pending events with equal `invokeTime`.
+	 */
+	private _pendingOrder = 0;
+
+	/**
+	 * Monotonically incremented whenever a stop or pause event emits from `_clock`.
+	 */
+	private _stopOrPauseCount = 0;
 
 	//-------------------------------------
 	// 	CLOCK/TEMPO
@@ -211,6 +261,7 @@ export class TransportInstance
 			frequency: 0,
 			units: "bpm",
 		});
+		this._clock.onFlushPending = this._flushPending.bind(this);
 		this._bindClockEvents();
 		this.bpm = this._clock.frequency as unknown as TickParam<"bpm">;
 		this._clock.frequency.multiplier = options.ppq;
@@ -279,12 +330,207 @@ export class TransportInstance
 	}
 
 	/**
+	 * Resolve the duration in seconds for `tickDelta` ticks starting at `fromTime`,
+	 * returning `null` if the target tick is unreachable (e.g. at 0 BPM).
+	 */
+	private _resolveDeltaDuration(
+		tickDelta: Ticks,
+		fromTime: Seconds,
+		snapTol: number
+	): Seconds | null {
+		if (tickDelta === 0) {
+			return 0;
+		}
+		let deltaDuration = this.bpm.getDurationOfTicks(tickDelta, fromTime);
+		if (!isFinite(deltaDuration)) {
+			deltaDuration = this.bpm.getDurationOfTicks(
+				Math.max(0, tickDelta - Math.min(0.25, snapTol)),
+				fromTime
+			);
+			if (!isFinite(deltaDuration)) {
+				return null;
+			}
+		}
+		return Math.max(0, deltaDuration);
+	}
+
+	/**
+	 * Compute the fractional-tick resume lower bound for `_processTick` at `ticks`.
+	 */
+	private _resumeLowerBound(ticks: Ticks): Ticks {
+		const snapped = this._snapIntegerTick(ticks);
+		return snapped === Math.floor(snapped)
+			? snapped
+			: snapped - this._tickSnapTolerance(snapped);
+	}
+
+	/**
+	 * Insert a deferred event into `_pendingEvents` sorted by `(invokeTime, order)`.
+	 */
+	private _enqueuePending(entry: PendingTransportEvent): void {
+		let idx = this._pendingEvents.length;
+		while (idx > 0) {
+			const prev = this._pendingEvents[idx - 1];
+			if (
+				prev.invokeTime < entry.invokeTime ||
+				(prev.invokeTime === entry.invokeTime &&
+					prev.order <= entry.order)
+			) {
+				break;
+			}
+			idx--;
+		}
+		this._pendingEvents.splice(idx, 0, entry);
+	}
+
+	/**
+	 * Recompute deferred event invocation times whenever the BPM schedule changes.
+	 */
+	private _refreshPendingTimes(): void {
+		const currentBpmVersion = this.bpm.version;
+		let changed = false;
+		for (const entry of this._pendingEvents) {
+			if (
+				entry.bpmVersion !== currentBpmVersion &&
+				isFinite(entry.baseTick)
+			) {
+				entry.bpmVersion = currentBpmVersion;
+				const tickDelta = Math.max(0, entry.eventTick - entry.baseTick);
+				const snapTol = this._tickSnapTolerance(entry.baseTick);
+				const deltaDuration = this._resolveDeltaDuration(
+					tickDelta,
+					entry.baseTime,
+					snapTol
+				);
+				entry.invokeTime =
+					deltaDuration === null
+						? Infinity
+						: entry.baseTime + deltaDuration + entry.swingOffset;
+				changed = true;
+			}
+		}
+		if (changed) {
+			this._pendingEvents.sort((a, b) => {
+				if (a.invokeTime !== b.invokeTime) {
+					return a.invokeTime < b.invokeTime ? -1 : 1;
+				}
+				return a.order - b.order;
+			});
+		}
+	}
+
+	/**
+	 * Whether a pending event is at or after the earliest stop/pause scheduled
+	 * strictly after `entry.baseTime` (including floating-point rounding below
+	 * the stop/pause boundary).
+	 */
+	private _isBlockedByStopOrPause(entry: PendingTransportEvent): boolean {
+		const nextEvent = this._clock.getNextNonStartedEvent(entry.baseTime);
+		if (!nextEvent) {
+			return false;
+		}
+		const nextStop = nextEvent.time;
+		const timeTol = Math.max(1e-12, Math.abs(nextStop) * 1e-12);
+		if (entry.invokeTime >= nextStop - timeTol) {
+			return true;
+		}
+		// Align same-tick non-swung cutoff with `_processTick` and
+		// `TransportRepeatEvent._restart` snap tolerance so pausing just after
+		// a sub-tick event never double-fires on resume (including integer-tick
+		// pauses and resumed non-swung paused events across a second pause).
+		if (
+			nextEvent.state === "paused" &&
+			entry.swingOffset === 0 &&
+			nextStop - entry.invokeTime <= 1e-5
+		) {
+			const pauseTicks = this._clock.getTicksAtTime(nextStop);
+			const snappedPauseTicks = this._snapIntegerTick(pauseTicks);
+			if (
+				entry.eventTick >=
+				snappedPauseTicks - this._tickSnapTolerance(snappedPauseTicks)
+			) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Flush deferred sub-tick and swung events due before (or at, when `inclusive`)
+	 * `boundaryTime`. Returns the timestamp of any callback that mutated clock
+	 * state or BPM schedule, or `null` if no mutation occurred.
+	 */
+	private _flushPending(
+		boundaryTime: Seconds,
+		inclusive: boolean
+	): Seconds | null {
+		if (this._pendingEvents.length === 0 || this.disposed) {
+			return null;
+		}
+		this._refreshPendingTimes();
+
+		const startStateVersion = this._clock.stateVersion;
+		const startBpmVersion = this.bpm.version;
+		let mutatedAt: Seconds | null = null;
+
+		while (this._pendingEvents.length > 0 && !this.disposed) {
+			const entry = this._pendingEvents[0];
+			if (!entry.event.hasCallback) {
+				this._pendingEvents.shift();
+				continue;
+			}
+			if (!isFinite(entry.invokeTime)) {
+				break;
+			}
+			const isDue = inclusive
+				? entry.invokeTime <= boundaryTime
+				: entry.invokeTime < boundaryTime;
+			if (!isDue) {
+				break;
+			}
+			if (this._isBlockedByStopOrPause(entry)) {
+				break;
+			}
+			this._pendingEvents.shift();
+			const invokeTime = entry.invokeTime;
+			if (this._clock.getExactStateAtTime(invokeTime) !== "started") {
+				continue;
+			}
+			this._clock.advanceActiveRangeCursor(invokeTime);
+			const prevActiveTickTime = this._activeTickTime;
+			this._activeTickTime = invokeTime;
+			enterScheduledCallback(true);
+			try {
+				entry.event.invokeAtTime(invokeTime);
+			} finally {
+				enterScheduledCallback(false);
+				this._activeTickTime = prevActiveTickTime;
+			}
+			if (this.disposed) {
+				break;
+			}
+			if (
+				this._clock.stateVersion !== startStateVersion ||
+				this.bpm.version !== startBpmVersion
+			) {
+				mutatedAt = invokeTime;
+				break;
+			}
+			this._refreshPendingTimes();
+		}
+
+		return mutatedAt;
+	}
+
+	/**
 	 * called on every tick
 	 * @param  tickTime clock relative tick time
 	 */
 	private _processTick(tickTime: Seconds, ticks: Ticks = 0): void {
 		const prevActiveTickTime = this._activeTickTime;
+		const prevActiveSeekCutoff = this._activeSeekCutoff;
 		this._activeTickTime = tickTime;
+		this._activeSeekCutoff = Infinity;
 		try {
 			let exactTicks = this._snapIntegerTick(
 				this._clock.getTicksAtTime(tickTime)
@@ -327,17 +573,26 @@ export class TransportInstance
 			) {
 				return;
 			}
+			const startStopOrPauseCount = this._stopOrPauseCount;
 			const floorTick = Math.floor(exactTicks);
 			const frac = exactTicks - floorTick;
+			const snapTol = this._tickSnapTolerance(exactTicks);
+			const deferred: Array<{
+				event: TransportEvent;
+				swingOffset: Seconds;
+			}> = [];
 			if (frac === 0) {
 				ticks = floorTick;
-				const swungTime = tickTime + this._getSwingOffset(ticks);
+				const swingOffset = this._getSwingOffset(ticks);
 				// invoke the timeline events scheduled on this tick
 				enterScheduledCallback(true);
 				try {
 					this._timeline.forEachAtTime(ticks, (event) => {
 						if (
 							this.disposed ||
+							this._stopOrPauseCount !== startStopOrPauseCount ||
+							(this._activeSeekCutoff !== null &&
+								this._activeSeekCutoff <= tickTime) ||
 							this._clock.getExactStateAtTime(tickTime) !==
 								"started" ||
 							(this._loop.get(tickTime) &&
@@ -346,22 +601,36 @@ export class TransportInstance
 						) {
 							return;
 						}
-						const invokeTime = event.resolveInvokeTime(swungTime);
 						if (
-							invokeTime === null ||
-							(invokeTime !== tickTime &&
-								this._clock.getExactStateAtTime(invokeTime) !==
-									"started")
+							!event.hasCallback ||
+							(event.isOnce && this.isPendingEvent(event.id))
 						) {
 							return;
 						}
-						event.invokeAtTime(invokeTime);
+						const tickDelta = Math.max(
+							0,
+							event.floatTime - exactTicks
+						);
+						const deltaDuration = this._resolveDeltaDuration(
+							tickDelta,
+							tickTime,
+							snapTol
+						);
+						if (deltaDuration === null) {
+							return;
+						}
+						const invokeTime =
+							tickTime + deltaDuration + swingOffset;
+						if (invokeTime <= tickTime) {
+							event.invokeAtTime(tickTime);
+						} else {
+							deferred.push({ event, swingOffset });
+						}
 					});
 				} finally {
 					enterScheduledCallback(false);
 				}
 			} else {
-				const snapTol = this._tickSnapTolerance(exactTicks);
 				const lowerBound = exactTicks - snapTol;
 				const nextExactTicks = this._snapIntegerTick(exactTicks + 1);
 				const upperBound =
@@ -372,7 +641,6 @@ export class TransportInstance
 								nextExactTicks -
 									this._tickSnapTolerance(nextExactTicks)
 							);
-				const tickDuration = this.bpm.getDurationOfTicks(1, tickTime);
 				const invokeInWindow = (
 					bucketTick: Ticks,
 					checkLower: boolean
@@ -381,6 +649,9 @@ export class TransportInstance
 					this._timeline.forEachAtTime(bucketTick, (event) => {
 						if (
 							this.disposed ||
+							this._stopOrPauseCount !== startStopOrPauseCount ||
+							(this._activeSeekCutoff !== null &&
+								this._activeSeekCutoff <= tickTime) ||
 							this._clock.getExactStateAtTime(tickTime) !==
 								"started" ||
 							(checkLower && event.floatTime < lowerBound) ||
@@ -391,46 +662,31 @@ export class TransportInstance
 						) {
 							return;
 						}
+						if (
+							!event.hasCallback ||
+							(event.isOnce && this.isPendingEvent(event.id))
+						) {
+							return;
+						}
 						const tickDelta = Math.max(
 							0,
 							event.floatTime - exactTicks
 						);
-						let deltaDuration: Seconds;
-						if (tickDelta === 0) {
-							deltaDuration = 0;
-						} else if (isFinite(tickDuration)) {
-							deltaDuration = tickDelta * tickDuration;
-						} else {
-							deltaDuration = this.bpm.getDurationOfTicks(
-								tickDelta,
-								tickTime
-							);
-							if (!isFinite(deltaDuration)) {
-								deltaDuration = this.bpm.getDurationOfTicks(
-									Math.max(0, tickDelta - snapTol),
-									tickTime
-								);
-								if (!isFinite(deltaDuration)) {
-									return;
-								}
-							}
-							deltaDuration = Math.max(0, deltaDuration);
-						}
-						const eventTime = tickTime + deltaDuration;
-						const invokeTime = eventTime + swingOffset;
-						if (
-							(eventTime !== tickTime &&
-								this._clock.getStateAtTime(eventTime) !==
-									"started") ||
-							this._clock.getExactStateAtTime(eventTime) !==
-								"started" ||
-							(invokeTime !== eventTime &&
-								this._clock.getExactStateAtTime(invokeTime) !==
-									"started")
-						) {
+						const deltaDuration = this._resolveDeltaDuration(
+							tickDelta,
+							tickTime,
+							snapTol
+						);
+						if (deltaDuration === null) {
 							return;
 						}
-						event.invokeAtTime(invokeTime);
+						const invokeTime =
+							tickTime + deltaDuration + swingOffset;
+						if (invokeTime <= tickTime) {
+							event.invokeAtTime(tickTime);
+						} else {
+							deferred.push({ event, swingOffset });
+						}
 					});
 				};
 				enterScheduledCallback(true);
@@ -438,6 +694,9 @@ export class TransportInstance
 					invokeInWindow(floorTick, true);
 					if (
 						!this.disposed &&
+						this._stopOrPauseCount === startStopOrPauseCount &&
+						(this._activeSeekCutoff === null ||
+							this._activeSeekCutoff > tickTime) &&
 						floorTick + 1 < upperBound &&
 						(!this._loop.get(tickTime) ||
 							!GT(this._loopEnd, exactTicks) ||
@@ -450,8 +709,59 @@ export class TransportInstance
 					enterScheduledCallback(false);
 				}
 			}
+			if (
+				deferred.length > 0 &&
+				!this.disposed &&
+				this._stopOrPauseCount === startStopOrPauseCount &&
+				this._clock.getExactStateAtTime(tickTime) === "started"
+			) {
+				const bpmVersion = this.bpm.version;
+				for (const { event, swingOffset } of deferred) {
+					if (
+						!event.hasCallback ||
+						(event.isOnce && this.isPendingEvent(event.id))
+					) {
+						continue;
+					}
+					if (
+						this._loop.get(tickTime) &&
+						GT(this._loopEnd, exactTicks) &&
+						GTE(event.floatTime, this._loopEnd)
+					) {
+						continue;
+					}
+					const tickDelta = Math.max(0, event.floatTime - exactTicks);
+					const deltaDuration = this._resolveDeltaDuration(
+						tickDelta,
+						tickTime,
+						snapTol
+					);
+					if (deltaDuration === null) {
+						continue;
+					}
+					const invokeTime = tickTime + deltaDuration + swingOffset;
+					if (
+						this._activeSeekCutoff !== null &&
+						invokeTime >= this._activeSeekCutoff
+					) {
+						continue;
+					}
+					this._enqueuePending({
+						baseTick: exactTicks,
+						baseTime: tickTime,
+						bpmVersion,
+						event,
+						eventTick: event.floatTime,
+						invokeTime,
+						order: this._pendingOrder++,
+						swingOffset,
+					});
+					event.onDefer?.();
+				}
+			}
 		} finally {
 			this._activeTickTime = prevActiveTickTime;
+			this._activeSeekCutoff = prevActiveSeekCutoff;
 		}
 	}
 
@@ -554,6 +864,38 @@ export class TransportInstance
 	}
 
 	/**
+	 * Register an internal callback invoked when a scheduled event is deferred
+	 * from `_processTick` into `_pendingEvents`.
+	 * @internal
+	 */
+	setEventDeferCallback(eventId: number, callback: () => void): void {
+		const key = String(eventId);
+		if (Object.prototype.hasOwnProperty.call(this._scheduledEvents, key)) {
+			const item = (
+				this._scheduledEvents as Record<
+					string,
+					{ event: TransportEvent }
+				>
+			)[key];
+			item.event.onDefer = callback;
+		}
+	}
+
+	/**
+	 * Whether the scheduled event with `eventId` is currently queued in `_pendingEvents`
+	 * (optionally constrained to entries scheduled at or after `minInvokeTime`).
+	 * @internal
+	 */
+	isPendingEvent(eventId: number, minInvokeTime?: Seconds): boolean {
+		return this._pendingEvents.some(
+			(entry) =>
+				entry.event.id === eventId &&
+				(minInvokeTime === undefined ||
+					entry.invokeTime >= minInvokeTime)
+		);
+	}
+
+	/**
 	 * Add an event to the correct timeline. Keep track of the
 	 * timeline it was added to.
 	 * @returns the event id which was just added
@@ -611,15 +953,69 @@ export class TransportInstance
 	 */
 	private _bindClockEvents(): void {
 		this._clock.on("start", (time, offset) => {
+			this._pendingEvents = [];
+			const pausedEvents = this._pausedEvents;
+			const pausedAtTicks = this._pausedAtTicks;
+			this._pausedEvents = [];
+			this._pausedAtTicks = null;
+			if (
+				pausedEvents.length > 0 &&
+				pausedAtTicks !== null &&
+				Math.abs(offset - pausedAtTicks) <=
+					this._tickSnapTolerance(pausedAtTicks)
+			) {
+				const bpmVersion = this.bpm.version;
+				for (const paused of pausedEvents) {
+					if (!paused.event.hasCallback) {
+						continue;
+					}
+					this._enqueuePending({
+						baseTick: NaN,
+						baseTime: time,
+						bpmVersion,
+						event: paused.event,
+						eventTick: paused.event.floatTime,
+						invokeTime: time + paused.remainingTime,
+						order: this._pendingOrder++,
+						swingOffset: paused.swingOffset,
+					});
+				}
+			}
 			offset = new TicksClass(this.context, offset).toSeconds();
 			this.emit("start", time, offset);
 		});
 
 		this._clock.on("stop", (time) => {
+			this._pendingEvents = [];
+			this._pausedEvents = [];
+			this._pausedAtTicks = null;
+			this._stopOrPauseCount++;
 			this.emit("stop", time);
 		});
 
 		this._clock.on("pause", (time) => {
+			this._refreshPendingTimes();
+			const pausedTicks = this._clock.getTicksAtTime(time);
+			const resumeLowerBound = this._resumeLowerBound(pausedTicks);
+			const preserved: PausedTransportEvent[] = [];
+			for (const entry of this._pendingEvents) {
+				if (
+					entry.event.hasCallback &&
+					isFinite(entry.invokeTime) &&
+					entry.eventTick < resumeLowerBound
+				) {
+					preserved.push({
+						event: entry.event,
+						order: entry.order,
+						remainingTime: Math.max(0, entry.invokeTime - time),
+						swingOffset: entry.swingOffset,
+					});
+				}
+			}
+			this._pendingEvents = [];
+			this._pausedEvents = preserved;
+			this._pausedAtTicks = pausedTicks;
+			this._stopOrPauseCount++;
 			this.emit("pause", time);
 		});
 	}
@@ -853,11 +1249,27 @@ export class TransportInstance
 				now
 			);
 			const time = isFinite(remainingTick) ? now + remainingTick : now;
+			this._refreshPendingTimes();
+			this._pendingEvents = this._pendingEvents.filter(
+				(entry) => entry.invokeTime < time
+			);
+			if (
+				this._activeSeekCutoff !== null &&
+				time < this._activeSeekCutoff
+			) {
+				this._activeSeekCutoff = time;
+			}
 			this.emit("stop", time);
 			this._clock.setTicksAtTime(t, time);
 			// restart it with the new time
 			this.emit("start", time, this._clock.getSecondsAtTime(time));
 		} else {
+			this._pendingEvents = [];
+			this._pausedEvents = [];
+			this._pausedAtTicks = null;
+			if (this._activeSeekCutoff !== null) {
+				this._activeSeekCutoff = -Infinity;
+			}
 			this._clock.setTicksAtTime(t, now);
 			this.emit("ticks", now);
 		}
@@ -1072,6 +1484,9 @@ export class TransportInstance
 			return this;
 		}
 		super.dispose();
+		this._pendingEvents = [];
+		this._pausedEvents = [];
+		this._pausedAtTicks = null;
 		const scheduledEvents = Object.values(this._scheduledEvents) as Array<{
 			event: TransportEvent;
 		}>;

@@ -1432,6 +1432,589 @@ describe("Transport", () => {
 			}, 0.6);
 			expect(swungLog).to.deep.equal(["A"]);
 		});
+
+		it("does not fire sub-tick or swung events at or after stop(tStop)", async () => {
+			// Exact-boundary 1-ULP undershoot: 0.15s and 0.35s at 120 BPM / 192 PPQ
+			const stop015: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => stop015.push(time), 0.15);
+				transport.start(0).stop(0.15);
+			}, 0.3);
+			expect(stop015).to.have.length(0);
+
+			const stop035: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => stop035.push(time), 0.35);
+				transport.start(0).stop(0.35);
+			}, 0.5);
+			expect(stop035).to.have.length(0);
+
+			// Dynamic mid-tick stop() after integer tick 1 (0.002604s) and before "1.5i" (0.003906s)
+			const dynamicSubTick: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => dynamicSubTick.push(time), "1.5i");
+				transport.start(0);
+				return atTime(0.0029, () => {
+					transport.stop();
+				});
+			}, 0.05);
+			expect(dynamicSubTick).to.have.length(0);
+
+			// Dynamic swung stop() after tick 96 (0.25s) and before swung "8n" (0.4167s)
+			const dynamicSwung: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => dynamicSwung.push(time), "8n");
+				transport.start(0);
+				return atTime(0.3, () => {
+					transport.stop();
+				});
+			}, 0.6);
+			expect(dynamicSwung).to.have.length(0);
+
+			// Dynamic mid-tick stop() on triplet "16t" at PPQ = 100 (16.6667 ticks = 0.08333s)
+			const tripletStopped: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.PPQ = 100;
+				transport.bpm.value = 120;
+				transport.schedule((time) => tripletStopped.push(time), "16t");
+				transport.start(0);
+				return atTime(0.081, () => {
+					transport.stop();
+				});
+			}, 0.15);
+			expect(tripletStopped).to.have.length(0);
+
+			// Fractional-start swung event stopped at exact swung invokeTime
+			const swungFracStopped: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				const swungTime = 0.3 / 384 + 1 / 6;
+				transport.schedule(
+					(time) => swungFracStopped.push(time),
+					"96.4i"
+				);
+				transport.start(0, "96.1i").stop(swungTime);
+			}, 0.3);
+			expect(swungFracStopped).to.have.length(0);
+		});
+
+		it("defers sub-tick and swung events across pause and fires them once on resume", async () => {
+			// Exact-boundary 1-ULP pause/resume: 0.15s and 0.35s must fire once on resume
+			const pause015: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => pause015.push(time), 0.15);
+				transport.start(0).pause(0.15).start(0.3);
+			}, 0.5);
+			expect(pause015).to.have.length(1);
+			expect(pause015[0]).to.be.closeTo(0.3, 1e-6);
+
+			const pause035: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => pause035.push(time), 0.35);
+				transport.start(0).pause(0.35).start(0.5);
+			}, 0.7);
+			expect(pause035).to.have.length(1);
+			expect(pause035[0]).to.be.closeTo(0.5, 1e-6);
+
+			// Pre-scheduled mid-tick pause/resume (t_k < tPause < invokeTime < tResume)
+			const midTickPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => midTickPause.push(time), "0.5i");
+				transport.start(0).pause(0.001).start(0.01);
+			}, 0.05);
+			expect(midTickPause).to.have.length(1);
+			expect(midTickPause[0]).to.be.closeTo(
+				0.01 + 0.5 / 384 - 0.001,
+				1e-6
+			);
+
+			// Short pause where tResume < original invokeTime (t_k < tPause < tResume < invokeTime)
+			const shortPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => shortPause.push(time), "0.8i");
+				transport.start(0).pause(0.001).start(0.0015);
+			}, 0.05);
+			expect(shortPause).to.have.length(1);
+			expect(shortPause[0]).to.be.closeTo(
+				0.0015 + 0.8 / 384 - 0.001,
+				1e-6
+			);
+
+			// Dynamic mid-tick pause() + start(0.02) on "1.5i" (0.003906s)
+			const dynamicPause: number[] = [];
+			let actualPauseTime = 0;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => dynamicPause.push(time), "1.5i");
+				transport.start(0);
+				return atTime(0.0029, (t) => {
+					actualPauseTime = t;
+					transport.pause(t);
+					transport.start(0.02);
+				});
+			}, 0.05);
+			expect(dynamicPause).to.have.length(1);
+			expect(dynamicPause[0]).to.be.closeTo(
+				0.02 + 1.5 / 384 - actualPauseTime,
+				1e-6
+			);
+
+			// Swung "8n" paused mid-swing (0.3s) and resumed at 0.5s
+			const swungPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => swungPause.push(time), "8n");
+				transport.start(0).pause(0.3).start(0.5);
+			}, 0.8);
+			expect(swungPause).to.have.length(1);
+			expect(swungPause[0]).to.be.closeTo(0.5 + 0.25 + 1 / 6 - 0.3, 1e-4);
+
+			// Swung "8n" paused mid-swing then resumed with explicit offset 0 drops stale swing
+			const swungSeekResume: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => swungSeekResume.push(time), "8n");
+				transport.start(0).pause(0.3).start(0.5, 0);
+			}, 1.1);
+			expect(swungSeekResume).to.have.length(1);
+			expect(swungSeekResume[0]).to.be.closeTo(0.5 + 0.25 + 1 / 6, 1e-4);
+		});
+
+		it("does not double-fire already-fired sub-tick events when resuming from pause", async () => {
+			// Split same-tick bucket across pause(0.001): "0.2i" before, "0.8i" after
+			const beforePause: number[] = [];
+			const afterPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => beforePause.push(time), "0.2i");
+				transport.schedule((time) => afterPause.push(time), "0.8i");
+				transport.start(0).pause(0.001).start(0.01);
+			}, 0.05);
+			expect(beforePause).to.have.length(1);
+			expect(beforePause[0]).to.be.closeTo(0.2 / 384, 1e-6);
+			expect(afterPause).to.have.length(1);
+			expect(afterPause[0]).to.be.closeTo(0.01 + 0.8 / 384 - 0.001, 1e-6);
+
+			// Genuine event 0.5us before pause(0.15) fires once before pause, not dropped or doubled
+			const justBeforePause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule(
+					(time) => justBeforePause.push(time),
+					0.1499995
+				);
+				transport.start(0).pause(0.15).start(0.3);
+			}, 0.5);
+			expect(justBeforePause).to.have.length(1);
+			expect(justBeforePause[0]).to.be.closeTo(0.1499995, 1e-6);
+
+			// Pause within tick-snap tolerance after "0.5i" must fire exactly once (no double-fire)
+			const tightPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => tightPause.push(time), "0.5i");
+				transport
+					.start(0)
+					.pause(0.5 / 384 + 1e-13)
+					.start(0.01);
+			}, 0.05);
+			expect(tightPause).to.have.length(1);
+			expect(tightPause[0]).to.be.closeTo(0.01, 1e-6);
+
+			// Fractional-tick scheduleRepeat at 0.15s across stop(0.15) and pause(0.15).start(0.3).stop(0.45)
+			const repeatStop: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => repeatStop.push(time),
+					0.15,
+					0
+				);
+				transport.start(0).stop(0.15);
+			}, 0.3);
+			expect(repeatStop).to.have.length(1);
+			expect(repeatStop[0]).to.be.closeTo(0, 1e-6);
+
+			const repeatPause: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => repeatPause.push(time),
+					0.15,
+					0
+				);
+				transport.start(0).pause(0.15).start(0.3).stop(0.45);
+			}, 0.6);
+			expect(repeatPause).to.have.length(2);
+			expect(repeatPause[0]).to.be.closeTo(0, 1e-6);
+			expect(repeatPause[1]).to.be.closeTo(0.3, 1e-6);
+		});
+
+		it("does not leak stale sub-tick events when stop and restart occur before invokeTime or inside callbacks", async () => {
+			// Pre-scheduled stop + fast restart before "0.8i" (0.002083s)
+			const fastRestart: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => fastRestart.push(time), "0.8i");
+				transport.start(0).stop(0.001).start(0.0015);
+			}, 0.05);
+			expect(fastRestart).to.have.length(1);
+			expect(fastRestart[0]).to.be.closeTo(0.0015 + 0.8 / 384, 1e-6);
+
+			// Pre-scheduled stop + restart before swung "8n" (0.4167s)
+			const swungRestart: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => swungRestart.push(time), "8n");
+				transport.start(0).stop(0.3).start(0.35);
+			}, 0.9);
+			expect(swungRestart).to.have.length(1);
+			expect(swungRestart[0]).to.be.closeTo(0.35 + 0.25 + 1 / 6, 1e-4);
+
+			// Tick-0 callback mutating state via future stop + restart before "0.8i"
+			const callbackMutated: number[] = [];
+			let runCount = 0;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					runCount++;
+					if (runCount === 1) {
+						transport.stop(time + 0.0005);
+						transport.start(time + 0.001);
+					}
+				}, 0);
+				transport.schedule(
+					(time) => callbackMutated.push(time),
+					"0.8i"
+				);
+				transport.start(0);
+			}, 0.05);
+			expect(runCount).to.equal(2);
+			expect(callbackMutated).to.have.length(1);
+			expect(callbackMutated[0]).to.be.closeTo(0.001 + 0.8 / 384, 1e-6);
+
+			// Out-of-order same-bucket registration: "0.8i" registered before "0.2i" which stops & restarts once
+			const earlyTimes: number[] = [];
+			const lateTimes: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => lateTimes.push(time), "0.8i");
+				transport.schedule((time) => {
+					earlyTimes.push(time);
+					if (earlyTimes.length === 1) {
+						transport.stop(time);
+						transport.start(time + 0.01);
+					}
+				}, "0.2i");
+				transport.start(0);
+			}, 0.05);
+			expect(earlyTimes).to.have.length(2);
+			expect(earlyTimes[0]).to.be.closeTo(0.2 / 384, 1e-6);
+			expect(earlyTimes[1]).to.be.closeTo(0.01 + 0.4 / 384, 1e-6);
+			expect(lateTimes).to.have.length(1);
+			expect(lateTimes[0]).to.be.closeTo(0.01 + 1.0 / 384, 1e-6);
+		});
+
+		it("fires non-swung sub-tick events shortly before stop(tStop) without dropping them", async () => {
+			// Event 5us before stop(0.15) must fire once and not be dropped
+			const beforeStop015: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule(
+					(time) => beforeStop015.push(time),
+					0.149995
+				);
+				transport.start(0).stop(0.15);
+			}, 0.3);
+			expect(beforeStop015).to.have.length(1);
+			expect(beforeStop015[0]).to.be.closeTo(0.149995, 1e-6);
+
+			// Event 1us before stop(0.35) fires while exact-boundary 0.35s event does not
+			const beforeStop035: number[] = [];
+			const atStop035: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule(
+					(time) => beforeStop035.push(time),
+					0.349999
+				);
+				transport.schedule((time) => atStop035.push(time), 0.35);
+				transport.start(0).stop(0.35);
+			}, 0.5);
+			expect(beforeStop035).to.have.length(1);
+			expect(beforeStop035[0]).to.be.closeTo(0.349999, 1e-6);
+			expect(atStop035).to.have.length(0);
+		});
+
+		it("does not drop an integer tick when a deferred callback mutates clock state within 1us of that tick", async () => {
+			// Swung "8n" (0.25 + 1/6 = 0.41666666666666663s) colliding with "160i" (0.4166666666666667s)
+			const swungFired: number[] = [];
+			const tick160Fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => {
+					swungFired.push(time);
+					transport.stop(time + 0.5);
+				}, "8n");
+				transport.schedule((time) => tick160Fired.push(time), "160i");
+				transport.start(0);
+			}, 0.6);
+			expect(swungFired).to.have.length(1);
+			expect(swungFired[0]).to.be.closeTo(0.25 + 1 / 6, 1e-6);
+			expect(tick160Fired).to.have.length(1);
+			// Tick 160 is itself swung by sin(160/192 * pi) * 1/6 = 1/12s -> 5/12 + 1/12 = 0.5s
+			expect(tick160Fired[0]).to.be.closeTo(160 / 384 + 1 / 12, 1e-6);
+
+			// Sub-tick "0.9999i" (~0.26us before "1i") scheduling a future stop(time + 0.5)
+			const subTickFired: number[] = [];
+			const tick1Fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					subTickFired.push(time);
+					transport.stop(time + 0.5);
+				}, "0.9999i");
+				transport.schedule((time) => tick1Fired.push(time), "1i");
+				transport.start(0);
+			}, 0.05);
+			expect(subTickFired).to.have.length(1);
+			expect(subTickFired[0]).to.be.closeTo(0.9999 / 384, 1e-6);
+			expect(tick1Fired).to.have.length(1);
+			expect(tick1Fired[0]).to.be.closeTo(1 / 384, 1e-6);
+
+			// Resumed paused swung event with remainingTime === 0 mutating state at tResume must not drop tick at tResume
+			const resumedSwungFired: number[] = [];
+			const resumedTick160Fired: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => {
+					resumedSwungFired.push(time);
+					transport.stop(time + 0.5);
+				}, "8n");
+				transport.schedule(
+					(time) => resumedTick160Fired.push(time),
+					"160i"
+				);
+				transport
+					.start(0)
+					.pause(0.25 + 1 / 6)
+					.start(0.6);
+			}, 0.8);
+			expect(resumedSwungFired).to.have.length(1);
+			expect(resumedSwungFired[0]).to.be.closeTo(0.6, 1e-6);
+			expect(resumedTick160Fired).to.have.length(1);
+			expect(resumedTick160Fired[0]).to.be.closeTo(0.6 + 1 / 12, 1e-6);
+		});
+
+		it("recomputes upcoming tick and sub-tick timestamps accurately when a sub-tick callback mutates BPM", async () => {
+			// Speedup: 120 -> 240 BPM at "0.2i"
+			const fast02: number[] = [];
+			const fast08: number[] = [];
+			const fast1: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					fast02.push(time);
+					transport.bpm.setValueAtTime(240, time);
+				}, "0.2i");
+				transport.schedule((time) => fast08.push(time), "0.8i");
+				transport.schedule((time) => fast1.push(time), "1i");
+				transport.start(0);
+			}, 0.05);
+			expect(fast02).to.have.length(1);
+			expect(fast02[0]).to.be.closeTo(0.2 / 384, 1e-6);
+			expect(fast08).to.have.length(1);
+			expect(fast08[0]).to.be.closeTo(0.2 / 384 + 0.6 / 768, 1e-6);
+			expect(fast1).to.have.length(1);
+			expect(fast1[0]).to.be.closeTo(0.2 / 384 + 0.8 / 768, 1e-6);
+
+			// Slowdown: 120 -> 60 BPM at "0.2i"
+			const slow02: number[] = [];
+			const slow08: number[] = [];
+			const slow1: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					slow02.push(time);
+					transport.bpm.setValueAtTime(60, time);
+				}, "0.2i");
+				transport.schedule((time) => slow08.push(time), "0.8i");
+				transport.schedule((time) => slow1.push(time), "1i");
+				transport.start(0);
+			}, 0.05);
+			expect(slow02).to.have.length(1);
+			expect(slow02[0]).to.be.closeTo(0.2 / 384, 1e-6);
+			expect(slow08).to.have.length(1);
+			expect(slow08[0]).to.be.closeTo(0.2 / 384 + 0.6 / 192, 1e-6);
+			expect(slow1).to.have.length(1);
+			expect(slow1[0]).to.be.closeTo(0.2 / 384 + 0.8 / 192, 1e-6);
+
+			// Freeze: 120 -> 0 BPM at "0.2i"
+			const zero02: number[] = [];
+			const zero08: number[] = [];
+			const zero1: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => {
+					zero02.push(time);
+					transport.bpm.setValueAtTime(0, time);
+				}, "0.2i");
+				transport.schedule((time) => zero08.push(time), "0.8i");
+				transport.schedule((time) => zero1.push(time), "1i");
+				transport.start(0);
+			}, 0.05);
+			expect(zero02).to.have.length(1);
+			expect(zero02[0]).to.be.closeTo(0.2 / 384, 1e-6);
+			expect(zero08).to.have.length(0);
+			expect(zero1).to.have.length(0);
+		});
+
+		it("does not leak 1-ULP boundary events during dynamic stop(tStop) pre-flush when _lastUpdate lags behind tStop", async () => {
+			// Dynamic stop(0.15) with _lastUpdate < 0.15 <= now()
+			const before015: number[] = [];
+			const at015: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => before015.push(time), 0.149995);
+				transport.schedule((time) => at015.push(time), 0.15);
+				transport.start(0);
+				return atTime(
+					0.2,
+					holdClock(transport, () => {
+						transport.stop(0.15);
+					})
+				);
+			}, 0.3);
+			expect(before015).to.have.length(1);
+			expect(before015[0]).to.be.closeTo(0.149995, 1e-6);
+			expect(at015).to.have.length(0);
+
+			// Dynamic stop(0.35) with _lastUpdate < 0.35 <= now()
+			const before035: number[] = [];
+			const at035: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule((time) => before035.push(time), 0.349999);
+				transport.schedule((time) => at035.push(time), 0.35);
+				transport.start(0);
+				return atTime(
+					0.4,
+					holdClock(transport, () => {
+						transport.stop(0.35);
+					})
+				);
+			}, 0.5);
+			expect(before035).to.have.length(1);
+			expect(before035[0]).to.be.closeTo(0.349999, 1e-6);
+			expect(at035).to.have.length(0);
+		});
+
+		it("filters deferred sub-tick events using post-BPM timestamps when setting ticks while started", async () => {
+			// Speedup 120 -> 240 BPM pulls "0.8i" ahead of the seek tick so it must not be dropped
+			const speedupSubTick: number[] = [];
+			const speedupSeekTarget: number[] = [];
+			let speedupTime = 0;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.PPQ = 10;
+				transport.bpm.value = 120;
+				transport.schedule((time) => speedupSubTick.push(time), "0.8i");
+				transport.schedule(
+					(time) => speedupSeekTarget.push(time),
+					"10i"
+				);
+				transport.start(0);
+				return atTime(0.02, (t) => {
+					speedupTime = t;
+					transport.bpm.setValueAtTime(240, t);
+					transport.ticks = 10;
+				});
+			}, 0.1);
+			const expectedSubTickTime =
+				speedupTime + (0.8 - 20 * speedupTime) / 40;
+			const expectedSeekTime = speedupTime + (1 - 20 * speedupTime) / 40;
+			expect(speedupSubTick).to.have.length(1);
+			expect(speedupSubTick[0]).to.be.closeTo(expectedSubTickTime, 1e-6);
+			expect(speedupSeekTarget).to.have.length(1);
+			expect(speedupSeekTarget[0]).to.be.closeTo(expectedSeekTime, 1e-6);
+
+			// Slowdown 120 -> 60 BPM pushes swung "1.95i" past the seek tick so it must be discarded
+			const slowdownSwung: number[] = [];
+			const slowdownSeekTarget: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.PPQ = 10;
+				transport.bpm.value = 120;
+				transport.swing = 0.25;
+				transport.swingSubdivision = "8n";
+				transport.schedule((time) => slowdownSwung.push(time), "1.95i");
+				transport.schedule(
+					(time) => slowdownSeekTarget.push(time),
+					"10i"
+				);
+				transport.start(0);
+				return atTime(0.07, (t) => {
+					transport.bpm.setValueAtTime(60, t);
+					transport.ticks = 10;
+				});
+			}, 0.25);
+			expect(slowdownSwung).to.have.length(0);
+			expect(slowdownSeekTarget).to.have.length(1);
+		});
 	});
 
 	context("scheduleRepeat", () => {
@@ -1751,6 +2334,454 @@ describe("Transport", () => {
 				expect(fired[0]).to.be.closeTo(0, 1e-4);
 				expect(fired[1]).to.be.closeTo(interval, 1e-4);
 			}
+		});
+
+		it("fires all swung scheduleRepeat hits without deadlocking and cancels in-flight deferred hits on clear()", async () => {
+			const swungHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.scheduleRepeat(
+					(time) => swungHits.push(time),
+					"32n",
+					0,
+					1.0
+				);
+				transport.start(0);
+			}, 1.05);
+			const expectedHits: number[] = [];
+			for (let k = 0; k < 16; k++) {
+				const tick = k * 24;
+				const baseTime = k * 0.0625;
+				const swingOffset =
+					tick % 192 === 0
+						? 0
+						: (Math.sin(((tick % 192) / 192) * Math.PI) * 1) / 6;
+				expectedHits.push(baseTime + swingOffset);
+			}
+			expectedHits.sort((a, b) => a - b);
+			expect(swungHits).to.have.length(16);
+			for (let i = 0; i < expectedHits.length; i++) {
+				expect(swungHits[i]).to.be.closeTo(expectedHits[i], 1e-4);
+			}
+
+			// Unbounded scheduleRepeat(cb, "32n", 0) also continues firing past 1.0s without deadlocking
+			const unboundedHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.scheduleRepeat(
+					(time) => unboundedHits.push(time),
+					"32n",
+					0
+				);
+				transport.start(0);
+			}, 1.05);
+			const expectedUnbounded = [...expectedHits, 1.0].sort(
+				(a, b) => a - b
+			);
+			expect(unboundedHits).to.have.length(17);
+			for (let i = 0; i < expectedUnbounded.length; i++) {
+				expect(unboundedHits[i]).to.be.closeTo(
+					expectedUnbounded[i],
+					1e-4
+				);
+			}
+
+			// Clearing a swung repeat event while hits at ticks 72 (0.3415s) and 96 (0.4167s)
+			// are already deferred in-flight cancels all remaining hits cleanly
+			const clearedHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				const id = transport.scheduleRepeat(
+					(time) => clearedHits.push(time),
+					"32n",
+					0
+				);
+				transport.start(0);
+				return atTime(0.3, () => {
+					transport.clear(id);
+				});
+			}, 0.8);
+			expect(clearedHits).to.have.length(3);
+			expect(clearedHits[0]).to.be.closeTo(expectedHits[0], 1e-4);
+			expect(clearedHits[1]).to.be.closeTo(expectedHits[1], 1e-4);
+			expect(clearedHits[2]).to.be.closeTo(expectedHits[2], 1e-4);
+		});
+
+		it("preserves swung scheduleRepeat hits across pause/resume and discards them on seek-resume", async () => {
+			// pause(0.3).start(0.5) preserves the in-flight swung "8n" (tick 96) and fires it once at 0.61667s
+			const resumedHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.scheduleRepeat(
+					(time) => resumedHits.push(time),
+					"8n",
+					0
+				);
+				transport.start(0).pause(0.3).start(0.5);
+			}, 0.8);
+			expect(resumedHits).to.have.length(3);
+			expect(resumedHits[0]).to.be.closeTo(0, 1e-4);
+			expect(resumedHits[1]).to.be.closeTo(
+				0.5 + 0.25 + 1 / 6 - 0.3,
+				1e-4
+			);
+			expect(resumedHits[2]).to.be.closeTo(0.7, 1e-4);
+
+			// pause(0.3).start(0.5, 0) discards the pre-pause swung hit cleanly
+			const seekResumeHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.scheduleRepeat(
+					(time) => seekResumeHits.push(time),
+					"8n",
+					0
+				);
+				transport.start(0).pause(0.3).start(0.5, 0);
+			}, 0.96);
+			expect(seekResumeHits).to.have.length(3);
+			expect(seekResumeHits[0]).to.be.closeTo(0, 1e-4);
+			expect(seekResumeHits[1]).to.be.closeTo(0.5, 1e-4);
+			expect(seekResumeHits[2]).to.be.closeTo(0.5 + 0.25 + 1 / 6, 1e-4);
+		});
+
+		it("does not double-fire scheduleRepeat across an exact integer-tick pause when a step undershoots by 1 ULP", async () => {
+			const hits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat((time) => hits.push(time), 0.35, 0);
+				transport.start(0).pause(1.75).start(2.0).stop(2.1);
+			}, 2.2);
+			const expected = [0, 0.35, 0.7, 1.05, 1.4, 2.0];
+			expect(hits).to.have.length(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(hits[i]).to.be.closeTo(expected[i], 1e-6);
+			}
+		});
+
+		it("does not double-fire scheduleRepeat across a post-integer-tick pause within snap tolerance", async () => {
+			const hits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat((time) => hits.push(time), 0.35, 0);
+				transport
+					.start(0)
+					.pause(1.75 + 2e-12)
+					.start(2.0)
+					.stop(2.1);
+			}, 2.2);
+			const expected = [0, 0.35, 0.7, 1.05, 1.4, 2.0];
+			expect(hits).to.have.length(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(hits[i]).to.be.closeTo(expected[i], 1e-6);
+			}
+		});
+
+		it("does not double-fire scheduleRepeat across a double-pause near an integer tick", async () => {
+			const hits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat((time) => hits.push(time), 0.35, 0);
+				transport
+					.start(0)
+					.pause(1.75)
+					.start(2.0)
+					.pause(2.0 + 2.5e-12)
+					.start(3.0)
+					.stop(3.1);
+			}, 3.2);
+			const expected = [0, 0.35, 0.7, 1.05, 1.4, 3.0];
+			expect(hits).to.have.length(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(hits[i]).to.be.closeTo(expected[i], 1e-6);
+			}
+
+			// First pause slightly before invokeTime leaves positive remainingTime on a non-swung event
+			const preBoundaryHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => preBoundaryHits.push(time),
+					0.35,
+					0
+				);
+				transport
+					.start(0)
+					.pause(1.75 - 1e-12)
+					.start(2.0)
+					.pause(2.0 + 3.2e-12)
+					.start(3.0)
+					.stop(3.1);
+			}, 3.2);
+			expect(preBoundaryHits).to.have.length(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(preBoundaryHits[i]).to.be.closeTo(expected[i], 1e-6);
+			}
+
+			// Second pause outside snap tolerance fires step 5 once at 2.0s without re-firing at 3.0s
+			const outsideTolHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => outsideTolHits.push(time),
+					0.35,
+					0
+				);
+				transport
+					.start(0)
+					.pause(1.75)
+					.start(2.0)
+					.pause(2.0 + 5e-12)
+					.start(3.0)
+					.stop(3.1);
+			}, 3.2);
+			const expectedOutside = [0, 0.35, 0.7, 1.05, 1.4, 2.0];
+			expect(outsideTolHits).to.have.length(expectedOutside.length);
+			for (let i = 0; i < expectedOutside.length; i++) {
+				expect(outsideTolHits[i]).to.be.closeTo(
+					expectedOutside[i],
+					1e-6
+				);
+			}
+		});
+
+		it("handles sub-tick repeat and plain schedule events within snap tolerance below an exact integer pause", async () => {
+			const repeatHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => repeatHits.push(time),
+					"0.9999999991i",
+					0
+				);
+				transport
+					.start(0)
+					.pause(1 / 384)
+					.start(0.01)
+					.stop(0.014);
+			}, 0.02);
+			const expectedRepeat = [0, 0.01, 0.01 + 0.9999999982 / 384];
+			expect(repeatHits).to.have.length(expectedRepeat.length);
+			for (let i = 0; i < expectedRepeat.length; i++) {
+				expect(repeatHits[i]).to.be.closeTo(expectedRepeat[i], 1e-6);
+			}
+
+			const outsideHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => outsideHits.push(time),
+					"0.9999999989i",
+					0
+				);
+				transport
+					.start(0)
+					.pause(1 / 384)
+					.start(0.01)
+					.stop(0.014);
+			}, 0.02);
+			const expectedOutside = [
+				0,
+				0.9999999989 / 384,
+				0.01 + 0.9999999978 / 384,
+			];
+			expect(outsideHits).to.have.length(expectedOutside.length);
+			for (let i = 0; i < expectedOutside.length; i++) {
+				expect(outsideHits[i]).to.be.closeTo(expectedOutside[i], 1e-6);
+			}
+
+			const plainHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.schedule(
+					(time) => plainHits.push(time),
+					"0.9999999991i"
+				);
+				transport
+					.start(0)
+					.pause(1 / 384)
+					.start(0.01);
+			}, 0.02);
+			expect(plainHits).to.have.length(1);
+			expect(plainHits[0]).to.be.closeTo(0.01, 1e-6);
+		});
+
+		it("does not deadlock sub-tick scheduleRepeat when paused between snap tolerance and epsilon past start time", async () => {
+			const hits: number[] = [];
+			const pauseTime = 0.6 / 384 + 1e-9;
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => hits.push(time),
+					"0.6i",
+					"0.6i"
+				);
+				transport.start(0).pause(pauseTime).start(0.01).stop(0.02);
+			}, 0.025);
+			const pausedTicks = pauseTime * 384;
+			const expected = [
+				0.6 / 384,
+				0.01 + (1.2 - pausedTicks) / 384,
+				0.01 + (1.8 - pausedTicks) / 384,
+				0.01 + (2.4 - pausedTicks) / 384,
+				0.01 + (3.0 - pausedTicks) / 384,
+				0.01 + (3.6 - pausedTicks) / 384,
+				0.01 + (4.2 - pausedTicks) / 384,
+			];
+			expect(hits).to.have.length(expected.length);
+			for (let i = 0; i < expected.length; i++) {
+				expect(hits[i]).to.be.closeTo(expected[i], 1e-6);
+			}
+
+			// Fresh integer-tick start with step 0 inside [N - snapTol, N) promotes cleanly without dropping
+			const freshHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => freshHits.push(time),
+					"0.6i",
+					"0.9999999995i"
+				);
+				transport.start(0, "1i").stop(0.0055);
+			}, 0.01);
+			const expectedFresh = [
+				0,
+				(0.9999999995 + 0.6 - 1) / 384,
+				(0.9999999995 + 1.2 - 1) / 384,
+				(0.9999999995 + 1.8 - 1) / 384,
+			];
+			expect(freshHits).to.have.length(expectedFresh.length);
+			for (let i = 0; i < expectedFresh.length; i++) {
+				expect(freshHits[i]).to.be.closeTo(expectedFresh[i], 1e-6);
+			}
+
+			// Preserved step 0 across an integer-tick pause deduplicates cleanly on resume
+			const resumeStep0Hits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => resumeStep0Hits.push(time),
+					"0.6i",
+					"0.9999999995i"
+				);
+				transport
+					.start(0)
+					.pause(1 / 384)
+					.start(0.01)
+					.stop(0.0155);
+			}, 0.02);
+			const expectedResume = expectedFresh.map((t) => 0.01 + t);
+			expect(resumeStep0Hits).to.have.length(expectedResume.length);
+			for (let i = 0; i < expectedResume.length; i++) {
+				expect(resumeStep0Hits[i]).to.be.closeTo(
+					expectedResume[i],
+					1e-6
+				);
+			}
+		});
+
+		it("does not drop a scheduleRepeat occurrence across a tight post-event pause within tick snap tolerance", async () => {
+			const subTickHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => subTickHits.push(time),
+					"0.5i",
+					0
+				);
+				transport
+					.start(0)
+					.pause(0.5 / 384 + 1e-13)
+					.start(0.01)
+					.stop(0.011);
+			}, 0.02);
+			expect(subTickHits).to.have.length(2);
+			expect(subTickHits[0]).to.be.closeTo(0, 1e-6);
+			expect(subTickHits[1]).to.be.closeTo(0.01, 1e-6);
+
+			const fracSecHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.scheduleRepeat(
+					(time) => fracSecHits.push(time),
+					0.15,
+					0
+				);
+				transport
+					.start(0)
+					.pause(0.15 + 2e-12)
+					.start(0.3)
+					.stop(0.4);
+			}, 0.5);
+			expect(fracSecHits).to.have.length(2);
+			expect(fracSecHits[0]).to.be.closeTo(0, 1e-6);
+			expect(fracSecHits[1]).to.be.closeTo(0.3, 1e-6);
+		});
+
+		it("does not prematurely re-invoke in-flight deferred once or scheduleRepeat children on a tight swung loop wrap", async () => {
+			const repeatHits: number[] = [];
+			const onceHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.scheduleRepeat(
+					(time) => repeatHits.push(time),
+					"32n",
+					0
+				);
+				transport.scheduleOnce((time) => onceHits.push(time), "72i");
+				transport.start(0, "16n").stop(0.28);
+				return atTime(0.13, () => {
+					transport.swing = 0;
+				});
+			}, 0.3);
+
+			const swing48 = (Math.sin((48 / 192) * Math.PI) * 1) / 6;
+			const swing72 = (Math.sin((72 / 192) * Math.PI) * 1) / 6;
+			const expectedRepeat = [
+				swing48,
+				0.1875,
+				0.0625 + swing72,
+				0.125 + swing48,
+				0.25,
+			];
+			expect(repeatHits).to.have.length(expectedRepeat.length);
+			for (let i = 0; i < expectedRepeat.length; i++) {
+				expect(repeatHits[i]).to.be.closeTo(expectedRepeat[i], 1e-4);
+			}
+			expect(onceHits).to.have.length(1);
+			expect(onceHits[0]).to.be.closeTo(0.0625 + swing72, 1e-4);
 		});
 	});
 
