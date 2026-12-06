@@ -219,7 +219,7 @@ export class LFO extends ToneAudioNode<LFOOptions> {
 		// connect it up
 		this._oscillator.chain(this._amplitudeGain, this._a2g, this._scaler);
 		this._zeros.connect(this._a2g);
-		this._stoppedSignal.connect(this._a2g);
+		this._stoppedSignal.connect(this._amplitudeGain);
 		readOnly(this, ["amplitude", "frequency"]);
 	}
 

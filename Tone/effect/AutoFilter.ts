@@ -1,6 +1,7 @@
 import { Filter, FilterOptions } from "../component/filter/Filter.js";
 import { Frequency, Positive } from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
+import { LFOOptions } from "../source/oscillator/LFO.js";
 import { SourceOptions } from "../source/Source.js";
 import { LFOEffect, LFOEffectOptions } from "./LFOEffect.js";
 
@@ -36,7 +37,7 @@ export class AutoFilter extends LFOEffect<AutoFilterOptions> {
 	/**
 	 * The octaves placeholder
 	 */
-	private _octaves!: Positive;
+	private _octaves: Positive;
 
 	/**
 	 * @param frequency The rate of the LFO.
@@ -57,6 +58,7 @@ export class AutoFilter extends LFOEffect<AutoFilterOptions> {
 		);
 		super(options);
 
+		this._octaves = options.octaves;
 		this.filter = new Filter(
 			Object.assign(options.filter, {
 				context: this.context,
@@ -66,8 +68,15 @@ export class AutoFilter extends LFOEffect<AutoFilterOptions> {
 		// connections
 		this.connectEffect(this.filter);
 		this._lfo.connect(this.filter.frequency);
-		this.octaves = options.octaves;
-		this.baseFrequency = options.baseFrequency;
+	}
+
+	protected _getLFOOptions(options: AutoFilterOptions): Partial<LFOOptions> {
+		const baseFrequency = this.toFrequency(options.baseFrequency);
+		return {
+			min: baseFrequency,
+			max: baseFrequency * Math.pow(2, options.octaves),
+			units: "frequency",
+		};
 	}
 
 	static getDefaults(): AutoFilterOptions {

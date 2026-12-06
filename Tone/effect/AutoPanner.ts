@@ -1,6 +1,7 @@
 import { Panner } from "../component/channel/Panner.js";
 import { Frequency } from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
+import { LFOOptions } from "../source/oscillator/LFO.js";
 import { LFOEffect, LFOEffectOptions } from "./LFOEffect.js";
 
 export interface AutoPannerOptions extends LFOEffectOptions {
@@ -46,8 +47,13 @@ export class AutoPanner extends LFOEffect<AutoPannerOptions> {
 		// connections
 		this.connectEffect(this._panner);
 		this._lfo.connect(this._panner.pan);
-		this._lfo.min = -1;
-		this._lfo.max = 1;
+	}
+
+	protected _getLFOOptions(): Partial<LFOOptions> {
+		return {
+			min: -1,
+			max: 1,
+		};
 	}
 
 	static getDefaults(): AutoPannerOptions {

@@ -3,7 +3,7 @@ import { Frequency, NormalRange, Time } from "../core/type/Units.js";
 import { readOnly } from "../core/util/Interface.js";
 import { Effect, EffectOptions } from "../effect/Effect.js";
 import { Signal } from "../signal/Signal.js";
-import { LFO } from "../source/oscillator/LFO.js";
+import { LFO, LFOOptions } from "../source/oscillator/LFO.js";
 import { ToneOscillatorType } from "../source/oscillator/OscillatorInterface.js";
 
 export interface LFOEffectOptions extends EffectOptions {
@@ -36,19 +36,27 @@ export abstract class LFOEffect<
 	 */
 	readonly frequency: Signal<"frequency">;
 
-	constructor(options: LFOEffectOptions) {
+	constructor(options: Options) {
 		super(options);
 
 		this._lfo = new LFO({
 			context: this.context,
 			frequency: options.frequency,
 			amplitude: options.depth,
+			type: options.type,
+			...this._getLFOOptions(options),
 		});
 		this.depth = this._lfo.amplitude;
 		this.frequency = this._lfo.frequency;
 
-		this.type = options.type;
 		readOnly(this, ["frequency", "depth"]);
+	}
+
+	/**
+	 * Return subclass-specific initial LFO options.
+	 */
+	protected _getLFOOptions(_options: Options): Partial<LFOOptions> {
+		return {};
 	}
 
 	static getDefaults(): LFOEffectOptions {

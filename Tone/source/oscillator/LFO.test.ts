@@ -988,5 +988,72 @@ describe("LFO", () => {
 				0.68
 			);
 		});
+
+		it("scales stopped DC offset by amplitude so starting has no step click", async () => {
+			const buffer = await Offline(() => {
+				new LFO({
+					amplitude: 0.2,
+					frequency: 2,
+					max: 1,
+					min: 0,
+					phase: 90,
+				})
+					.toDestination()
+					.start(0.1);
+			}, 0.4);
+
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0.4, 0.01);
+				},
+				0.01,
+				0.09
+			);
+
+			const samples = buffer.toArray()[0];
+			const startIdx = Math.floor(0.09 * buffer.sampleRate);
+			const endIdx = Math.floor(0.11 * buffer.sampleRate);
+			let maxStep = 0;
+			for (let i = startIdx; i < endIdx; i++) {
+				maxStep = Math.max(
+					maxStep,
+					Math.abs(samples[i] - samples[i - 1])
+				);
+			}
+			expect(maxStep).to.be.lessThan(0.01);
+
+			let min = Infinity;
+			let max = -Infinity;
+			buffer.forEachBetween(
+				(sample) => {
+					min = Math.min(min, sample);
+					max = Math.max(max, sample);
+				},
+				0.1,
+				0.4
+			);
+			expect(min).to.be.gte(0.39);
+			expect(max).to.be.lte(0.61);
+			expect(max).to.be.gt(0.58);
+
+			const zeroAmpBuffer = await Offline(() => {
+				new LFO({
+					amplitude: 0,
+					frequency: 10,
+					max: 1,
+					min: 0,
+					phase: 90,
+				})
+					.toDestination()
+					.start(0.05);
+			}, 0.1);
+			zeroAmpBuffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.be.closeTo(0.5, 0.01);
+				},
+				0.01,
+				0.09
+			);
+		});
 	});
 });
