@@ -8,6 +8,7 @@ import { Offline } from "../../test/helper/Offline.js";
 import { createAudioContext } from "../core/context/AudioContext.js";
 import { Context } from "../core/context/Context.js";
 import { Param } from "../core/context/Param.js";
+import { Time } from "../core/type/Units.js";
 import { ToneAudioWorklet } from "../core/worklet/ToneAudioWorklet.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { ReverseDelay } from "./ReverseDelay.js";
@@ -226,6 +227,216 @@ describe("ReverseDelay", () => {
 				expect(offlineSpy.firstCall.args[1]).to.be.closeTo(0.05, 1e-6);
 			} finally {
 				sinon.restore();
+			}
+		});
+
+		it("rejects invalid delayTime in constructor without leaking statechange listeners or worklets", async () => {
+			expect(() => new ReverseDelay(-0.5)).to.throw(RangeError);
+			expect(() => new ReverseDelay(NaN)).to.throw(RangeError);
+
+			await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				expect(() => new ReverseDelay("4n")).to.throw(RangeError);
+			}, 0.01);
+
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			try {
+				await ac.suspend();
+				const getStateChangeCount = () =>
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+				const addWorkletSpy = sinon.spy(ctx, "addAudioWorkletModule");
+				const createWorkletSpy = sinon.spy(
+					ctx,
+					"createAudioWorkletNode"
+				);
+
+				expect(getStateChangeCount()).to.equal(0);
+				for (const bad of [-0.5, NaN, Infinity, -Infinity, 1e308]) {
+					expect(
+						() => new ReverseDelay({ context: ctx, delayTime: bad })
+					).to.throw(RangeError);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+
+				ctx.transport.bpm.value = 0;
+				const baseline = getStateChangeCount();
+				expect(
+					() => new ReverseDelay({ context: ctx, delayTime: "4n" })
+				).to.throw(RangeError);
+				expect(getStateChangeCount()).to.equal(baseline);
+				expect(addWorkletSpy.callCount).to.equal(0);
+				expect(createWorkletSpy.callCount).to.equal(0);
+			} finally {
+				sinon.restore();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("rejects invalid delayTime writes atomically without orphaning the previous worklet", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			let reverse: ReverseDelay | undefined;
+			try {
+				await ac.suspend();
+				const instance = new ReverseDelay({
+					context: ctx,
+					delayTime: 0.5,
+					feedback: 0.5,
+				});
+				reverse = instance;
+				type InternalWorklet = {
+					disposed: boolean;
+					output: {
+						gain: {
+							linearRampTo: (
+								value: number,
+								rampTime: Time
+							) => unknown;
+						};
+					};
+				};
+				const getActiveWorklet = () =>
+					(
+						instance as unknown as {
+							_reverseDelayWorklet: InternalWorklet;
+						}
+					)._reverseDelayWorklet;
+				const getInternalChannels = () =>
+					(instance as unknown as { _internalChannels: unknown[] })
+						._internalChannels;
+				const getFadingWorklets = () =>
+					(
+						instance as unknown as {
+							_fadingWorklets: Map<unknown, number>;
+						}
+					)._fadingWorklets;
+
+				const initialWorklet = getActiveWorklet();
+				const initialChannelCount = getInternalChannels().length;
+				ctx.transport.bpm.value = 0;
+
+				const setTimeoutSpy = sinon.spy(ctx, "setTimeout");
+				const createGainSpy = sinon.spy(ctx, "createGain");
+				const workletDisposeSpy = sinon.spy(
+					ToneAudioWorklet.prototype,
+					"dispose"
+				);
+				const linearRampSpy = sinon.spy(
+					initialWorklet.output.gain,
+					"linearRampTo"
+				);
+
+				const invalidDelays: Time[] = [
+					-0.5,
+					NaN,
+					Infinity,
+					-Infinity,
+					1e308,
+					"4n",
+				];
+				for (const bad of invalidDelays) {
+					expect(() => {
+						instance.delayTime = bad;
+					}).to.throw(RangeError);
+					expect(instance.delayTime).to.equal(0.5);
+					expect(getActiveWorklet()).to.equal(initialWorklet);
+					expect(getInternalChannels().length).to.equal(
+						initialChannelCount
+					);
+					expect(getFadingWorklets().size).to.equal(0);
+				}
+				expect(setTimeoutSpy.callCount).to.equal(0);
+				expect(createGainSpy.callCount).to.equal(0);
+				expect(linearRampSpy.callCount).to.equal(0);
+				expect(workletDisposeSpy.callCount).to.equal(0);
+
+				linearRampSpy.restore();
+				sinon
+					.stub(initialWorklet.output.gain, "linearRampTo")
+					.throws(new Error("ramp failure"));
+				expect(() => {
+					instance.delayTime = 0.25;
+				}).to.throw("ramp failure");
+				expect(instance.delayTime).to.equal(0.5);
+				expect(getActiveWorklet()).to.equal(initialWorklet);
+				expect(initialWorklet.disposed).to.equal(false);
+				expect(getInternalChannels().length).to.equal(
+					initialChannelCount
+				);
+				expect(getFadingWorklets().size).to.equal(0);
+				expect(workletDisposeSpy.callCount).to.equal(1);
+
+				instance.dispose();
+				expect(initialWorklet.disposed).to.equal(true);
+				expect(workletDisposeSpy.callCount).to.equal(2);
+			} finally {
+				sinon.restore();
+				reverse?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("renders finite output without NaN for zero and sub-sample delayTime", async () => {
+			for (const delayTime of [0, 1e-6]) {
+				const errors: string[] = [];
+				const buffer = await Offline(
+					() => {
+						const reverse = new ReverseDelay({
+							delayTime,
+							feedback: 0.5,
+							wet: 1,
+						}).toDestination();
+						const worklet = (
+							reverse as unknown as {
+								_reverseDelayWorklet: {
+									onprocessorerror: (e: string) => void;
+								};
+							}
+						)._reverseDelayWorklet;
+						worklet.onprocessorerror = (err) => {
+							errors.push(err);
+						};
+						expect(reverse.delayTime).to.equal(delayTime);
+						new Oscillator(440).connect(reverse).start(0);
+					},
+					0.05,
+					2
+				);
+				expect(errors).to.have.lengthOf(0);
+				const channels = buffer.toArray();
+				for (const channel of channels) {
+					for (let i = 0; i < channel.length; i++) {
+						expect(Number.isFinite(channel[i])).to.equal(true);
+					}
+				}
+			}
+
+			const transitionBuffer = await Offline(
+				() => {
+					const reverse = new ReverseDelay({
+						delayTime: 0.02,
+						feedback: 0.5,
+						wet: 0.5,
+					}).toDestination();
+					new Oscillator(440).connect(reverse).start(0);
+					reverse.delayTime = 0;
+					expect(reverse.delayTime).to.equal(0);
+				},
+				0.05,
+				2
+			);
+			const transitionChannels = transitionBuffer.toArray();
+			for (const channel of transitionChannels) {
+				for (let i = 0; i < channel.length; i++) {
+					expect(Number.isFinite(channel[i])).to.equal(true);
+				}
 			}
 		});
 	});

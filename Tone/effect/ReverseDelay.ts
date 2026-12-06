@@ -53,22 +53,46 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		);
 		super(options);
 
-		this._reverseDelayWorklet = this._connectWorklet(
-			options.delayTime,
-			options.feedback
-		);
+		try {
+			this._reverseDelayWorklet = this._connectWorklet(
+				this._toValidDelayTime(options.delayTime),
+				options.feedback
+			);
+		} catch (err) {
+			super.dispose();
+			throw err;
+		}
+	}
+
+	private _toValidDelayTime(delayTime: Time): Seconds {
+		const delaySec = this.toSeconds(delayTime);
+		if (
+			!Number.isFinite(delaySec) ||
+			delaySec < 0 ||
+			!Number.isFinite(delaySec * this.context.sampleRate * 2)
+		) {
+			throw new RangeError(
+				`delayTime must be a finite non-negative number of seconds, got: ${delaySec}`
+			);
+		}
+		return delaySec === 0 ? 0 : delaySec;
 	}
 
 	private _connectWorklet(
-		delayTime: Time,
+		delayTime: Seconds,
 		feedback: NormalRange
 	): ReverseDelayWorklet {
 		const worklet = new ReverseDelayWorklet({
 			context: this.context,
-			delayTime: this.toSeconds(delayTime),
+			delayTime,
 			feedback,
 		});
-		this.connectEffect(worklet);
+		try {
+			this.connectEffect(worklet);
+		} catch (err) {
+			this._cleanupWorklet(worklet);
+			throw err;
+		}
 
 		return worklet;
 	}
@@ -101,25 +125,29 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		if (this.disposed) {
 			return;
 		}
+		const delaySec = this._toValidDelayTime(delayTime);
 		const prev = this._reverseDelayWorklet;
-		this._reverseDelayWorklet = this._connectWorklet(
-			delayTime,
-			this.feedback
-		);
+		const next = this._connectWorklet(delaySec, this.feedback);
 
 		// Prevent sudden stop when disposing previous worklet
-		const fadeTime = this.toSeconds(this.delayTime);
-		prev.output.gain.linearRampTo(0, fadeTime);
-		const cleanupDelay =
-			fadeTime +
-			(this.context.lookAhead > 0
-				? this.context.lookAhead + this.blockTime
-				: 0);
-		const timeoutId = this.context.setTimeout(() => {
-			this._fadingWorklets.delete(prev);
-			this._cleanupWorklet(prev);
-		}, cleanupDelay);
-		this._fadingWorklets.set(prev, timeoutId);
+		const fadeTime = delaySec;
+		try {
+			prev.output.gain.linearRampTo(0, fadeTime);
+			const cleanupDelay =
+				fadeTime +
+				(this.context.lookAhead > 0
+					? this.context.lookAhead + this.blockTime
+					: 0);
+			const timeoutId = this.context.setTimeout(() => {
+				this._fadingWorklets.delete(prev);
+				this._cleanupWorklet(prev);
+			}, cleanupDelay);
+			this._fadingWorklets.set(prev, timeoutId);
+		} catch (err) {
+			this._cleanupWorklet(next);
+			throw err;
+		}
+		this._reverseDelayWorklet = next;
 	}
 
 	/**

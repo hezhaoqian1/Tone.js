@@ -50,6 +50,9 @@ const delayLine = /* javascript */ `
 		 */
 		get(channel, delay) {
 			this._ensureChannel(channel);
+			if (!this.size) {
+				return 0;
+			}
 			let readHead = this.writeHead[channel] - Math.floor(delay);
 			if (readHead < 0) {
 				readHead += this.size;
