@@ -2017,6 +2017,154 @@ describe("Transport", () => {
 			expect(slowdownSwung).to.have.length(0);
 			expect(slowdownSeekTarget).to.have.length(1);
 		});
+
+		it("preserves in-flight swung schedule and scheduleOnce events across loop wrap pause and double-pause", async () => {
+			const swing72 = (Math.sin((72 / 192) * Math.PI) * 0.5) / 6;
+			const loop1Invoke = 0.0625 + swing72;
+
+			// Single pause at 0.13s (after loop wrap at 0.125s, before swung invoke ~0.13949s)
+			const scheduleHits: number[] = [];
+			const onceHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 0.5;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.schedule((time) => scheduleHits.push(time), "72i");
+				transport.scheduleOnce((time) => onceHits.push(time), "72i");
+				transport.start(0, "16n").pause(0.13).start(0.2).stop(0.35);
+			}, 0.4);
+			const expectedSingleLoop1 = 0.2 + (loop1Invoke - 0.13);
+			const expectedSingleLoop2 = 0.2575 + swing72;
+			expect(scheduleHits).to.have.length(2);
+			expect(scheduleHits[0]).to.be.closeTo(expectedSingleLoop1, 1e-4);
+			expect(scheduleHits[1]).to.be.closeTo(expectedSingleLoop2, 1e-4);
+			expect(onceHits).to.have.length(1);
+			expect(onceHits[0]).to.be.closeTo(expectedSingleLoop1, 1e-4);
+
+			// Double-pause after loop wrap before the preserved hit fires
+			const doubleScheduleHits: number[] = [];
+			const doubleOnceHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 0.5;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.schedule(
+					(time) => doubleScheduleHits.push(time),
+					"72i"
+				);
+				transport.scheduleOnce(
+					(time) => doubleOnceHits.push(time),
+					"72i"
+				);
+				transport
+					.start(0, "16n")
+					.pause(0.13)
+					.start(0.2)
+					.pause(0.205)
+					.start(0.3)
+					.stop(0.45);
+			}, 0.5);
+			const expectedDoubleLoop1 = 0.3 + (expectedSingleLoop1 - 0.205);
+			const expectedDoubleLoop2 = 0.3525 + swing72;
+			expect(doubleScheduleHits).to.have.length(2);
+			expect(doubleScheduleHits[0]).to.be.closeTo(
+				expectedDoubleLoop1,
+				1e-4
+			);
+			expect(doubleScheduleHits[1]).to.be.closeTo(
+				expectedDoubleLoop2,
+				1e-4
+			);
+			expect(doubleOnceHits).to.have.length(1);
+			expect(doubleOnceHits[0]).to.be.closeTo(expectedDoubleLoop1, 1e-4);
+
+			// First pause before wrap (0.1s = 38.4 ticks -> 86.4i), resume at 0.15s,
+			// discrete clock-tick wrap fires on step 10 (96.4i >= 96i) at 0.15 + 10/384s
+			// (~0.17604s, +0.4 ticks past exact 0.175s), second pause at 0.18s (49.52i)
+			const wrapBetweenScheduleHits: number[] = [];
+			const wrapBetweenOnceHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 0.5;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.schedule(
+					(time) => wrapBetweenScheduleHits.push(time),
+					"72i"
+				);
+				transport.scheduleOnce(
+					(time) => wrapBetweenOnceHits.push(time),
+					"72i"
+				);
+				transport
+					.start(0, "16n")
+					.pause(0.1)
+					.start(0.15)
+					.pause(0.18)
+					.start(0.25)
+					.stop(0.4);
+			}, 0.45);
+			const expectedWrapBetweenLoop1 =
+				0.25 + (0.15 + (loop1Invoke - 0.1) - 0.18);
+			const wrapTickTime = 0.15 + 10 / 384;
+			const expectedWrapBetweenLoop2 =
+				wrapTickTime + 24 / 384 + (0.25 - 0.18) + swing72;
+			expect(wrapBetweenScheduleHits).to.have.length(2);
+			expect(wrapBetweenScheduleHits[0]).to.be.closeTo(
+				expectedWrapBetweenLoop1,
+				1e-4
+			);
+			expect(wrapBetweenScheduleHits[1]).to.be.closeTo(
+				expectedWrapBetweenLoop2,
+				1e-4
+			);
+			expect(wrapBetweenOnceHits).to.have.length(1);
+			expect(wrapBetweenOnceHits[0]).to.be.closeTo(
+				expectedWrapBetweenLoop1,
+				1e-4
+			);
+		});
+
+		it("preserves a swung pickup hit crossing a 1-bar 4/4 loop boundary when paused right after wrap", async () => {
+			const scheduleHits: number[] = [];
+			const onceHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.timeSignature = 4;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints(0, "1m");
+				transport.loop = true;
+				transport.schedule(
+					(time) => scheduleHits.push(time),
+					"0:3:3.5"
+				);
+				transport.scheduleOnce(
+					(time) => onceHits.push(time),
+					"0:3:3.5"
+				);
+				transport.start(0).pause(2.0005).start(2.1).stop(2.2);
+			}, 2.25);
+			const swing744 = Math.sin((168 / 192) * Math.PI) / 6;
+			const expectedTime = 2.1 + (744 / 384 + swing744 - 2.0005);
+			expect(scheduleHits).to.have.length(1);
+			expect(scheduleHits[0]).to.be.closeTo(expectedTime, 1e-4);
+			expect(onceHits).to.have.length(1);
+			expect(onceHits[0]).to.be.closeTo(expectedTime, 1e-4);
+		});
 	});
 
 	context("scheduleRepeat", () => {
@@ -2784,6 +2932,91 @@ describe("Transport", () => {
 			}
 			expect(onceHits).to.have.length(1);
 			expect(onceHits[0]).to.be.closeTo(0.0625 + swing72, 1e-4);
+		});
+
+		it("preserves prior-loop swung scheduleRepeat hits across post-wrap pause/resume without suppressing the new loop step", async () => {
+			const swing48 = Math.sin((48 / 192) * Math.PI) / 6;
+			const swing72 = Math.sin((72 / 192) * Math.PI) / 6;
+
+			// Resume without seeking: Loop 1 step 3 (72i) fires and Loop 2 step 3 (72i) is not suppressed
+			const resumedHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.scheduleRepeat(
+					(time) => resumedHits.push(time),
+					"32n",
+					0
+				);
+				transport.start(0, "16n").pause(0.13).start(0.3).stop(0.53);
+			}, 0.58);
+			const expectedResumed = [
+				swing48,
+				0.3 + (0.0625 + swing72 - 0.13),
+				0.3 + (0.125 + swing48 - 0.13),
+				0.3575 + swing72,
+			];
+			expect(resumedHits).to.have.length(expectedResumed.length);
+			for (let i = 0; i < expectedResumed.length; i++) {
+				expect(resumedHits[i]).to.be.closeTo(expectedResumed[i], 1e-4);
+			}
+
+			// Seek-resume with explicit offset discards the paused prior-loop hit cleanly
+			const seekResumeHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.scheduleRepeat(
+					(time) => seekResumeHits.push(time),
+					"32n",
+					0
+				);
+				transport.start(0, "16n").pause(0.13);
+				return atTime(0.2, () => {
+					transport.start(0.3, "16n").stop(0.53);
+				});
+			}, 0.58);
+			const expectedSeek = [swing48, 0.3 + swing48, 0.3625 + swing72];
+			expect(seekResumeHits).to.have.length(expectedSeek.length);
+			for (let i = 0; i < expectedSeek.length; i++) {
+				expect(seekResumeHits[i]).to.be.closeTo(expectedSeek[i], 1e-4);
+			}
+
+			// Seeking via transport.ticks while paused also discards the paused prior-loop hit
+			const tickSeekHits: number[] = [];
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.PPQ = 192;
+				transport.swing = 1;
+				transport.swingSubdivision = "8n";
+				transport.setLoopPoints("16n", "8n");
+				transport.loop = true;
+				transport.scheduleRepeat(
+					(time) => tickSeekHits.push(time),
+					"32n",
+					0
+				);
+				transport.start(0, "16n").pause(0.13);
+				return atTime(0.2, () => {
+					transport.ticks = 48;
+					transport.start(0.3).stop(0.53);
+				});
+			}, 0.58);
+			expect(tickSeekHits).to.have.length(expectedSeek.length);
+			for (let i = 0; i < expectedSeek.length; i++) {
+				expect(tickSeekHits[i]).to.be.closeTo(expectedSeek[i], 1e-4);
+			}
 		});
 	});
 

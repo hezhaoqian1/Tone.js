@@ -265,8 +265,8 @@ export class TransportRepeatEvent extends TransportEvent {
 	}
 
 	/**
-	 * Whether an active deferred child entry for `stepIndex` is already pending
-	 * at or after `minInvokeTime`.
+	 * Whether an active deferred child entry for `stepIndex` from the current
+	 * loop epoch is already pending at or after `minInvokeTime`.
 	 */
 	private _hasDeferredStep(
 		stepIndex: number,
@@ -275,7 +275,7 @@ export class TransportRepeatEvent extends TransportEvent {
 		for (const entry of this._deferred) {
 			if (
 				entry.stepIndex === stepIndex &&
-				this.transport.isPendingEvent(entry.id, minInvokeTime)
+				this.transport.isPendingEvent(entry.id, minInvokeTime, true)
 			) {
 				return true;
 			}

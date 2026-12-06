@@ -73,6 +73,7 @@ interface PendingTransportEvent {
 	swingOffset: Seconds;
 	invokeTime: Seconds;
 	bpmVersion: number;
+	loopEpoch: number;
 	order: number;
 }
 
@@ -80,6 +81,7 @@ interface PausedTransportEvent {
 	event: TransportEvent;
 	remainingTime: Seconds;
 	swingOffset: Seconds;
+	loopEpoch: number;
 	order: number;
 }
 
@@ -152,7 +154,7 @@ export class TransportInstance
 
 	/**
 	 * Pending swung or sub-tolerance boundary events preserved across pause
-	 * when their musical tick is already behind the paused position.
+	 * when their musical tick is already behind the paused position or from a prior loop.
 	 */
 	private _pausedEvents: PausedTransportEvent[] = [];
 
@@ -165,6 +167,11 @@ export class TransportInstance
 	 * Monotonic insertion sequence for tie-breaking pending events with equal `invokeTime`.
 	 */
 	private _pendingOrder = 0;
+
+	/**
+	 * Monotonically incremented whenever playback wraps across a loop boundary.
+	 */
+	private _loopEpoch = 0;
 
 	/**
 	 * Monotonically incremented whenever a stop or pause event emits from `_clock`.
@@ -441,6 +448,7 @@ export class TransportInstance
 		if (
 			nextEvent.state === "paused" &&
 			entry.swingOffset === 0 &&
+			entry.loopEpoch === this._loopEpoch &&
 			nextStop - entry.invokeTime <= 1e-5
 		) {
 			const pauseTicks = this._clock.getTicksAtTime(nextStop);
@@ -552,6 +560,7 @@ export class TransportInstance
 					GTE(exactTicks, this._loopEnd)
 				) {
 					this._clock.setTicksAtTime(this._loopStart, tickTime);
+					this._loopEpoch++;
 					exactTicks = this._snapIntegerTick(this._loopStart);
 					this.emit(
 						"loopStart",
@@ -753,6 +762,7 @@ export class TransportInstance
 						event,
 						eventTick: event.floatTime,
 						invokeTime,
+						loopEpoch: this._loopEpoch,
 						order: this._pendingOrder++,
 						swingOffset,
 					});
@@ -883,15 +893,21 @@ export class TransportInstance
 
 	/**
 	 * Whether the scheduled event with `eventId` is currently queued in `_pendingEvents`
-	 * (optionally constrained to entries scheduled at or after `minInvokeTime`).
+	 * (optionally constrained to entries scheduled at or after `minInvokeTime`, and/or
+	 * entries originating from the current loop epoch).
 	 * @internal
 	 */
-	isPendingEvent(eventId: number, minInvokeTime?: Seconds): boolean {
+	isPendingEvent(
+		eventId: number,
+		minInvokeTime?: Seconds,
+		currentLoopOnly = false
+	): boolean {
 		return this._pendingEvents.some(
 			(entry) =>
 				entry.event.id === eventId &&
 				(minInvokeTime === undefined ||
-					entry.invokeTime >= minInvokeTime)
+					entry.invokeTime >= minInvokeTime) &&
+				(!currentLoopOnly || entry.loopEpoch === this._loopEpoch)
 		);
 	}
 
@@ -976,6 +992,7 @@ export class TransportInstance
 						event: paused.event,
 						eventTick: paused.event.floatTime,
 						invokeTime: time + paused.remainingTime,
+						loopEpoch: paused.loopEpoch,
 						order: this._pendingOrder++,
 						swingOffset: paused.swingOffset,
 					});
@@ -1002,10 +1019,12 @@ export class TransportInstance
 				if (
 					entry.event.hasCallback &&
 					isFinite(entry.invokeTime) &&
-					entry.eventTick < resumeLowerBound
+					(entry.loopEpoch < this._loopEpoch ||
+						entry.eventTick < resumeLowerBound)
 				) {
 					preserved.push({
 						event: entry.event,
+						loopEpoch: entry.loopEpoch,
 						order: entry.order,
 						remainingTime: Math.max(0, entry.invokeTime - time),
 						swingOffset: entry.swingOffset,
