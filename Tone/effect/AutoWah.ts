@@ -108,19 +108,22 @@ export class AutoWah extends Effect<AutoWahOptions> {
 		]);
 		super(options);
 
+		this._baseFrequency = this.toFrequency(options.baseFrequency);
+		this._octaves = options.octaves;
 		this._follower = new Follower({
 			context: this.context,
 			smoothing: options.follower,
 		});
 		this._sweepRange = new ScaleExp({
 			context: this.context,
-			min: 0,
-			max: 1,
+			min: this._baseFrequency,
+			max: this._getMaxFrequency(),
 			exponent: 0.5,
 		});
-		this._baseFrequency = this.toFrequency(options.baseFrequency);
-		this._octaves = options.octaves;
-		this._inputBoost = new Gain({ context: this.context });
+		this._inputBoost = new Gain({
+			context: this.context,
+			gain: 1 / dbToGain(options.sensitivity),
+		});
 		this._bandpass = new Filter({
 			context: this.context,
 			rolloff: -48,
@@ -130,8 +133,8 @@ export class AutoWah extends Effect<AutoWahOptions> {
 		this._peaking = new Filter({
 			context: this.context,
 			type: "peaking",
+			gain: options.gain,
 		});
-		this._peaking.gain.value = options.gain;
 		this.gain = this._peaking.gain;
 		this.Q = this._bandpass.Q;
 
@@ -145,9 +148,6 @@ export class AutoWah extends Effect<AutoWahOptions> {
 		this._sweepRange.connect(this._peaking.frequency);
 		// the filtered path
 		this.effectSend.chain(this._bandpass, this._peaking, this.effectReturn);
-		// set the initial value
-		this._setSweepRange();
-		this.sensitivity = options.sensitivity;
 
 		readOnly(this, ["gain", "Q"]);
 	}
@@ -206,14 +206,21 @@ export class AutoWah extends Effect<AutoWahOptions> {
 	}
 
 	/**
+	 * compute the upper frequency bound of the sweep range, clamped to half the sample rate
+	 */
+	private _getMaxFrequency(): Hertz {
+		return Math.min(
+			this._baseFrequency * Math.pow(2, this._octaves),
+			this.context.sampleRate / 2
+		);
+	}
+
+	/**
 	 * sets the sweep range of the scaler
 	 */
 	private _setSweepRange() {
 		this._sweepRange.min = this._baseFrequency;
-		this._sweepRange.max = Math.min(
-			this._baseFrequency * Math.pow(2, this._octaves),
-			this.context.sampleRate / 2
-		);
+		this._sweepRange.max = this._getMaxFrequency();
 	}
 
 	dispose(): this {
