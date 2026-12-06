@@ -7,6 +7,19 @@ export interface DistortionOptions extends EffectOptions {
 	oversample: OverSampleType;
 }
 
+function assertValidDistortion(amount: number): void {
+	if (!Number.isFinite(amount) || amount < 0) {
+		throw new RangeError(
+			`Distortion must be a finite non-negative number, got: ${amount}`
+		);
+	}
+	if (!Number.isFinite((3 + amount * 100) * 20)) {
+		throw new RangeError(
+			`Distortion must produce a finite waveshaper curve, got: ${amount}`
+		);
+	}
+}
+
 /**
  * A simple distortion effect using Tone.WaveShaper.
  * Algorithm from [this stackoverflow answer](http://stackoverflow.com/a/22313408).
@@ -41,6 +54,7 @@ export class Distortion extends Effect<DistortionOptions> {
 			arguments,
 			["distortion"]
 		);
+		assertValidDistortion(options.distortion);
 		super(options);
 
 		this._shaper = new WaveShaper({
@@ -69,7 +83,7 @@ export class Distortion extends Effect<DistortionOptions> {
 		return this._distortion;
 	}
 	set distortion(amount) {
-		this._distortion = amount;
+		assertValidDistortion(amount);
 		const k = amount * 100;
 		const deg = Math.PI / 180;
 		this._shaper.setMap((x) => {
@@ -80,6 +94,7 @@ export class Distortion extends Effect<DistortionOptions> {
 				return ((3 + k) * x * 20 * deg) / (Math.PI + k * Math.abs(x));
 			}
 		});
+		this._distortion = amount;
 	}
 
 	/**
