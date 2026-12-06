@@ -118,6 +118,22 @@ export class Player extends Source<PlayerOptions> {
 	>();
 
 	/**
+	 * Tracks physical buffer end-of-file and unclamped fadeOut for active non-looping
+	 * sources so stop(), restart(), and playbackRate changes never extend fadeOut past
+	 * the end of the underlying buffer.
+	 */
+	private _sourceBounds = new WeakMap<
+		ToneBufferSource,
+		{
+			anchorTime: Seconds;
+			anchorOffset: Seconds;
+			rate: Positive;
+			bufferEndTime: Seconds;
+			fadeOut: Seconds;
+		}
+	>();
+
+	/**
 	 * The fadeIn time of the amplitude envelope.
 	 */
 	@timeRange(0)
@@ -279,6 +295,7 @@ export class Player extends Source<PlayerOptions> {
 
 		// delete the source from the active sources
 		this._activeSources.delete(source as ToneBufferSource);
+		this._sourceBounds.delete(source as ToneBufferSource);
 		if (
 			this._activeSources.size === 0 &&
 			!this._synced &&
@@ -332,6 +349,88 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	/**
+	 * Clamp or proportionally scale fadeIn and fadeOut so their sum never exceeds
+	 * a bounded playback duration, returning the effective fades and stop delay.
+	 */
+	private _clampFades(
+		fadeIn: Seconds,
+		fadeOut: Seconds,
+		duration: Seconds
+	): { fadeIn: Seconds; fadeOut: Seconds; stopDelay: Seconds } {
+		const clampedDuration = Math.max(duration, 0);
+		const totalFade = fadeIn + fadeOut;
+		if (totalFade <= clampedDuration) {
+			return {
+				fadeIn,
+				fadeOut,
+				stopDelay: clampedDuration - fadeOut,
+			};
+		}
+		if (clampedDuration === 0) {
+			return { fadeIn: 0, fadeOut: 0, stopDelay: 0 };
+		}
+		if (fadeIn === 0) {
+			return { fadeIn: 0, fadeOut: clampedDuration, stopDelay: 0 };
+		}
+		if (fadeOut === 0) {
+			return {
+				fadeIn: clampedDuration,
+				fadeOut: 0,
+				stopDelay: clampedDuration,
+			};
+		}
+		const scale = clampedDuration / totalFade;
+		const effectiveFadeIn = fadeIn * scale;
+		const effectiveFadeOut = Math.max(clampedDuration - effectiveFadeIn, 0);
+		return {
+			fadeIn: effectiveFadeIn,
+			fadeOut: effectiveFadeOut,
+			stopDelay: effectiveFadeIn,
+		};
+	}
+
+	/**
+	 * Stop a single active source at `time`, clamping its fadeOut to the remaining
+	 * physical buffer duration for non-looping sources to avoid end-of-buffer clicks.
+	 */
+	private _stopSource(source: ToneBufferSource, time: Seconds): void {
+		const bounds = this._sourceBounds.get(source);
+		if (bounds && !source.loop) {
+			const remainingTime = bounds.bufferEndTime - time;
+			if (remainingTime <= 0) {
+				// Source is already bounded to finish at or before buffer end;
+				// calling stop() past buffer end would cancel its scheduled fadeOut.
+				return;
+			}
+			source.fadeOut = Math.min(bounds.fadeOut, remainingTime);
+		}
+		source.stop(time);
+	}
+
+	/**
+	 * Recompute a non-looping source's physical buffer end time after a playbackRate change.
+	 */
+	private _updateSourceBoundsForRate(
+		source: ToneBufferSource,
+		rate: Positive,
+		now: Seconds
+	): void {
+		const bounds = this._sourceBounds.get(source);
+		if (bounds && !source.loop) {
+			if (now > bounds.anchorTime) {
+				bounds.anchorOffset += (now - bounds.anchorTime) * bounds.rate;
+				bounds.anchorTime = now;
+			}
+			bounds.rate = rate;
+			const remainingBuffer = Math.max(
+				source.buffer.duration - bounds.anchorOffset,
+				0
+			);
+			bounds.bufferEndTime = bounds.anchorTime + remainingBuffer / rate;
+		}
+	}
+
+	/**
 	 * Internal start method
 	 */
 	protected _start(startTime?: Time, offset?: Time, duration?: Time): void {
@@ -356,6 +455,11 @@ export class Player extends Source<PlayerOptions> {
 
 			// compute the duration which is either the passed in duration of the buffer.duration - offset
 			const origDuration = duration;
+			const clampedOffset = Math.max(computedOffset, 0);
+			const remainingBuffer = Math.max(
+				this._buffer.duration - clampedOffset,
+				0
+			);
 			duration = defaultArg(
 				duration,
 				Math.max(this._buffer.duration - computedOffset, 0)
@@ -369,12 +473,25 @@ export class Player extends Source<PlayerOptions> {
 				assertRange(stopTime, 0);
 			}
 
+			const baseFadeIn = this.toSeconds(this.fadeIn);
+			const baseFadeOut = this.toSeconds(this.fadeOut);
+			const isUnboundedLoop = this._loop && isUndef(origDuration);
+			const audibleDuration = this._loop
+				? computedDuration
+				: Math.min(
+						computedDuration,
+						remainingBuffer / this._playbackRate
+					);
+			const clampedFades = isUnboundedLoop
+				? { fadeIn: baseFadeIn, fadeOut: baseFadeOut, stopDelay: 0 }
+				: this._clampFades(baseFadeIn, baseFadeOut, audibleDuration);
+
 			// make the source
 			source = new ToneBufferSource({
 				url: this._buffer,
 				context: this.context,
-				fadeIn: this.fadeIn,
-				fadeOut: this.fadeOut,
+				fadeIn: isUnboundedLoop ? this.fadeIn : clampedFades.fadeIn,
+				fadeOut: isUnboundedLoop ? this.fadeOut : clampedFades.fadeOut,
 				loop: this._loop,
 				loopEnd: this._loopEnd,
 				loopStart: this._loopStart,
@@ -384,14 +501,14 @@ export class Player extends Source<PlayerOptions> {
 
 			// start it before mutating player state/activeSources so a failed start
 			// leaves no leaked source or stale state behind
-			if (this._loop && isUndef(origDuration)) {
+			if (isUnboundedLoop) {
 				source.start(computedStartTime, computedOffset);
 			} else {
-				// subtract the fade out time
+				// subtract the effective fade out time
 				source.start(
 					computedStartTime,
 					computedOffset,
-					computedDuration - this.toSeconds(this.fadeOut)
+					clampedFades.stopDelay
 				);
 			}
 
@@ -406,13 +523,29 @@ export class Player extends Source<PlayerOptions> {
 				const stopEvent = this._state.get(stopTime);
 				if (stopEvent) {
 					this._implicitEnds.set(stopEvent, {
-						endOffset: computedOffset + bufferDuration,
-						fadeOut: this.toSeconds(this.fadeOut),
+						endOffset: Math.min(
+							computedOffset + bufferDuration,
+							this._buffer.duration
+						),
+						fadeOut: baseFadeOut,
 						source,
 						startOffset: computedOffset,
 						startTime: computedStartTime,
 					});
 				}
+			}
+
+			// track physical buffer end for non-looping sources
+			if (!this._loop) {
+				this._sourceBounds.set(source, {
+					anchorOffset: clampedOffset,
+					anchorTime: computedStartTime,
+					bufferEndTime:
+						computedStartTime +
+						remainingBuffer / this._playbackRate,
+					fadeOut: baseFadeOut,
+					rate: this._playbackRate,
+				});
 			}
 
 			// add it to the array of active sources
@@ -431,6 +564,7 @@ export class Player extends Source<PlayerOptions> {
 		} catch (error) {
 			if (source) {
 				this._activeSources.delete(source);
+				this._sourceBounds.delete(source);
 				source.dispose();
 			}
 			this._rollbackFailedStartState(computedStartTime);
@@ -443,7 +577,9 @@ export class Player extends Source<PlayerOptions> {
 	 */
 	protected _stop(time?: Time): void {
 		const computedTime = this.toSeconds(time);
-		this._activeSources.forEach((source) => source.stop(computedTime));
+		this._activeSources.forEach((source) =>
+			this._stopSource(source, computedTime)
+		);
 		this._progressOffset.cancel(computedTime);
 		this._progressTracker.setValueAtTime(0, computedTime);
 	}
@@ -461,7 +597,11 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	protected _restart(time?: Seconds, offset?: Time, duration?: Time): void {
-		[...this._activeSources].pop()?.stop(time); // explicitly stop only the most recently created source, to avoid edge case when > 1 source exists and _stop() erroneously sets all stop times past original end offset
+		const lastSource = [...this._activeSources].pop();
+		if (lastSource) {
+			// explicitly stop only the most recently created source, to avoid edge case when > 1 source exists and _stop() erroneously sets all stop times past original end offset
+			this._stopSource(lastSource, this.toSeconds(time));
+		}
 		this._start(time, offset, duration);
 	}
 
@@ -570,6 +710,13 @@ export class Player extends Source<PlayerOptions> {
 		this._loop = loop;
 		// set the loop of all of the sources
 		this._activeSources.forEach((source) => {
+			if (loop) {
+				const bounds = this._sourceBounds.get(source);
+				if (bounds) {
+					source.fadeOut = bounds.fadeOut;
+					this._sourceBounds.delete(source);
+				}
+			}
 			source.loop = loop;
 		});
 		if (loop) {
@@ -600,6 +747,7 @@ export class Player extends Source<PlayerOptions> {
 		if (this._synced) {
 			this._progressTracker.setValueAtTime(rate, now);
 			this._activeSources.forEach((source) => {
+				this._updateSourceBoundsForRate(source, rate, now);
 				source.playbackRate.setValueAtTime(rate, now);
 			});
 			return;
@@ -688,21 +836,19 @@ export class Player extends Source<PlayerOptions> {
 						const source = implicitInfo.source;
 						if (this._activeSources.has(source)) {
 							const baseFadeOut = implicitInfo.fadeOut;
-							if (implicitInfo.startTime > now) {
-								const clampedFadeOut = Math.min(
-									baseFadeOut,
-									Math.max(
-										newStopTime - implicitInfo.startTime,
-										0
-									)
+							if (implicitInfo.startTime >= now) {
+								const totalDuration = Math.max(
+									newStopTime - implicitInfo.startTime,
+									0
 								);
+								const { fadeOut: clampedFadeOut, stopDelay } =
+									this._clampFades(
+										this.toSeconds(source.fadeIn),
+										baseFadeOut,
+										totalDuration
+									);
 								source.fadeOut = clampedFadeOut;
-								source.stop(
-									Math.max(
-										newStopTime - clampedFadeOut,
-										implicitInfo.startTime
-									)
-								);
+								source.stop(implicitInfo.startTime + stopDelay);
 							} else if (newStopTime - baseFadeOut < now) {
 								source.fadeOut = Math.max(newStopTime - now, 0);
 								source.stop(now);
@@ -731,6 +877,7 @@ export class Player extends Source<PlayerOptions> {
 
 		// set all the sources
 		this._activeSources.forEach((source) => {
+			this._updateSourceBoundsForRate(source, rate, now);
 			source.playbackRate.setValueAtTime(rate, now);
 		});
 	}

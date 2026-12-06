@@ -1078,6 +1078,235 @@ describe("Player", () => {
 			expect(buff.getRmsAtTime(duration + 0.1)).to.be.closeTo(0, 0.1);
 		});
 
+		const computeMaxStep = (
+			samples: Float32Array,
+			startIndex = 1,
+			endIndex = samples.length
+		): number => {
+			let maxStep = 0;
+			for (let i = startIndex; i < endIndex; i++) {
+				maxStep = Math.max(
+					maxStep,
+					Math.abs(samples[i] - samples[i - 1])
+				);
+			}
+			return maxStep;
+		};
+
+		it("clamps fadeOut to remaining buffer duration on start near EOF to avoid a cutoff click", async () => {
+			const buff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0, 0.4);
+				},
+				0.25,
+				1,
+				44100
+			);
+			expect(buff.getValueAtTime(0) as number).to.be.above(0.9);
+			expect(buff.getValueAtTime(0.05) as number).to.be.closeTo(
+				0.5,
+				0.02
+			);
+			expect(computeMaxStep(buff.toArray()[0])).to.be.below(0.01);
+			buff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.105,
+				0.24
+			);
+		});
+
+		it("scales fadeIn and fadeOut proportionally on short slices without silencing the note", async () => {
+			const buff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeIn: 0.05,
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0, 0, 0.1);
+				},
+				0.25,
+				1,
+				44100
+			);
+			const samples = buff.toArray()[0];
+			expect(samples[0]).to.equal(0);
+			expect(buff.max()).to.be.above(0.3);
+			expect(buff.getValueAtTime(0.02) as number).to.be.above(0.9);
+			expect(buff.getValueAtTime(0.06) as number).to.be.closeTo(
+				0.5,
+				0.03
+			);
+			expect(computeMaxStep(samples)).to.be.below(0.01);
+			buff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.105,
+				0.24
+			);
+		});
+
+		it("clamps fadeOut to remaining buffer duration when stop() is called near EOF", async () => {
+			// Upfront scheduled stop near EOF
+			const scheduledBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0).stop(0.4);
+				},
+				0.65,
+				1,
+				44100
+			);
+			expect(scheduledBuff.getValueAtTime(0.35) as number).to.be.above(
+				0.95
+			);
+			expect(scheduledBuff.getValueAtTime(0.45) as number).to.be.closeTo(
+				0.5,
+				0.02
+			);
+			expect(computeMaxStep(scheduledBuff.toArray()[0])).to.be.below(
+				0.01
+			);
+			scheduledBuff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.505,
+				0.64
+			);
+
+			// Live stop called mid-implicit-fadeOut near EOF
+			const liveBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0);
+					return atTime(0.4, () => {
+						player.stop();
+					});
+				},
+				0.65,
+				1,
+				44100
+			);
+			expect(liveBuff.getValueAtTime(0.45) as number).to.be.closeTo(
+				0.25,
+				0.03
+			);
+			expect(computeMaxStep(liveBuff.toArray()[0])).to.be.below(0.01);
+			liveBuff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.505,
+				0.64
+			);
+		});
+
+		it("clamps fadeOut on restart() near EOF and preserves full fadeOut when looping", async () => {
+			const restartBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0);
+					player.restart(0.4);
+				},
+				0.6,
+				1,
+				44100
+			);
+			const restartSamples = restartBuff.toArray()[0];
+			expect(
+				computeMaxStep(
+					restartSamples,
+					Math.floor(0.45 * 44100),
+					Math.floor(0.55 * 44100)
+				)
+			).to.be.below(0.01);
+			expect(restartBuff.getValueAtTime(0.52) as number).to.be.closeTo(
+				1,
+				0.02
+			);
+
+			const loopBuff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+						loop: true,
+					}).toDestination();
+					player.start(0).stop(0.4);
+				},
+				0.7,
+				1,
+				44100
+			);
+			expect(loopBuff.getValueAtTime(0.5) as number).to.be.closeTo(
+				0.5,
+				0.02
+			);
+			expect(computeMaxStep(loopBuff.toArray()[0])).to.be.below(0.01);
+			loopBuff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.605,
+				0.69
+			);
+		});
+
+		it("updates buffer EOF tracking after playbackRate changes before explicit stop()", async () => {
+			const buff = await Offline(
+				(ctx) => {
+					const ones = new Float32Array(ctx.sampleRate * 0.5).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.2,
+					}).toDestination();
+					player.start(0);
+					return [
+						atTime(0.1, () => {
+							player.playbackRate = 2;
+						}),
+						atTime(0.25, () => {
+							player.stop();
+						}),
+					];
+				},
+				0.45,
+				1,
+				44100
+			);
+			expect(computeMaxStep(buff.toArray()[0])).to.be.below(0.01);
+			buff.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.31,
+				0.44
+			);
+		});
+
 		it("stops only last activeSource when restarting at intervals < latencyHint", (done) => {
 			const originalLookAhead = getContext().lookAhead;
 			getContext().lookAhead = 0.3;
