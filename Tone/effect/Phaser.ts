@@ -2,7 +2,7 @@ import { Frequency, Hertz, Positive } from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { readOnly } from "../core/util/Interface.js";
 import { Signal } from "../signal/Signal.js";
-import { LFO } from "../source/oscillator/LFO.js";
+import { LFO, LFOOptions } from "../source/oscillator/LFO.js";
 import { LFOStereoEffect, LFOStereoEffectOptions } from "./LFOStereoEffect.js";
 
 export interface PhaserOptions extends LFOStereoEffectOptions {
@@ -74,8 +74,6 @@ export class Phaser extends LFOStereoEffect<PhaserOptions> {
 		]);
 		super(options);
 
-		this._lfoR.phase = 180;
-
 		this._baseFrequency = this.toFrequency(options.baseFrequency);
 		this._octaves = options.octaves;
 		this.Q = new Signal({
@@ -90,10 +88,25 @@ export class Phaser extends LFOStereoEffect<PhaserOptions> {
 		this.connectEffectLeft(...this._filtersL);
 		this.connectEffectRight(...this._filtersR);
 
-		// set the options
-		this.baseFrequency = options.baseFrequency;
-		this.octaves = options.octaves;
 		readOnly(this, ["Q"]);
+	}
+
+	protected _getLFOOptions(options: PhaserOptions): {
+		left?: Partial<LFOOptions>;
+		right?: Partial<LFOOptions>;
+		shared?: Partial<LFOOptions>;
+	} {
+		const baseFrequency = this.toFrequency(options.baseFrequency);
+		return {
+			shared: {
+				min: baseFrequency,
+				max: baseFrequency * Math.pow(2, options.octaves),
+				units: "frequency",
+			},
+			right: {
+				phase: 180,
+			},
+		};
 	}
 
 	static getDefaults(): PhaserOptions {

@@ -3,6 +3,7 @@ import { Degrees, Frequency, NormalRange } from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { readOnly } from "../core/util/Interface.js";
 import { Signal } from "../signal/Signal.js";
+import { LFOOptions } from "../source/oscillator/LFO.js";
 import { ToneOscillatorType } from "../source/oscillator/OscillatorInterface.js";
 import { LFOStereoEffect, LFOStereoEffectOptions } from "./LFOStereoEffect.js";
 
@@ -58,13 +59,6 @@ export class Tremolo extends LFOStereoEffect<TremoloOptions> {
 		]);
 		super(options);
 
-		// invert the lfo min/max so it moves from full gain to 0 gain
-		this._lfoL.min = 1;
-		this._lfoL.max = 0;
-		this._lfoR.min = 1;
-		this._lfoR.max = 0;
-		this.type = options.type;
-
 		this._amplitudeL = new Gain({ context: this.context });
 		this._amplitudeR = new Gain({ context: this.context });
 
@@ -80,7 +74,29 @@ export class Tremolo extends LFOStereoEffect<TremoloOptions> {
 		this._lfoL.connect(this._amplitudeL.gain);
 		this._lfoR.connect(this._amplitudeR.gain);
 		this.depth.fan(this._lfoR.amplitude, this._lfoL.amplitude);
-		this.spread = options.spread;
+	}
+
+	protected _getLFOOptions(options: TremoloOptions): {
+		left?: Partial<LFOOptions>;
+		right?: Partial<LFOOptions>;
+		shared?: Partial<LFOOptions>;
+	} {
+		// invert the lfo min/max so it moves from full gain to 0 gain
+		return {
+			shared: {
+				amplitude: options.depth,
+				max: 0,
+				min: 1,
+				type: options.type,
+				units: "gain",
+			},
+			left: {
+				phase: 90 - options.spread / 2,
+			},
+			right: {
+				phase: options.spread / 2 + 90,
+			},
+		};
 	}
 
 	static getDefaults(): TremoloOptions {

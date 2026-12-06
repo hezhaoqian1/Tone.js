@@ -2,7 +2,7 @@ import { Frequency, Time } from "../core/type/Units.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { readOnly } from "../core/util/Interface.js";
 import { Signal } from "../signal/Signal.js";
-import { LFO } from "../source/oscillator/LFO.js";
+import { LFO, LFOOptions } from "../source/oscillator/LFO.js";
 import { ToneOscillatorType } from "../source/oscillator/OscillatorInterface.js";
 import { StereoEffect, StereoEffectOptions } from "./StereoEffect.js";
 
@@ -49,15 +49,21 @@ export abstract class LFOStereoEffect<
 		);
 		super(options);
 
+		const { shared, left, right } = this._getLFOOptions(options as Options);
+
 		this._lfoL = new LFO({
-			context: this.context,
 			min: 0,
 			max: 1,
+			...shared,
+			...left,
+			context: this.context,
 		});
 		this._lfoR = new LFO({
-			context: this.context,
 			min: 0,
 			max: 1,
+			...shared,
+			...right,
+			context: this.context,
 		});
 
 		// control the frequency with a single signal
@@ -73,6 +79,17 @@ export abstract class LFOStereoEffect<
 		if (options.autostart) {
 			this._onContextRunning(() => this.start(this.immediate()));
 		}
+	}
+
+	/**
+	 * Return subclass-specific initial options for `_lfoL` and `_lfoR`.
+	 */
+	protected _getLFOOptions(_options: Options): {
+		left?: Partial<LFOOptions>;
+		right?: Partial<LFOOptions>;
+		shared?: Partial<LFOOptions>;
+	} {
+		return {};
 	}
 
 	static getDefaults(): LFOStereoEffectOptions {

@@ -5,7 +5,10 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { Signal } from "../signal/Signal.js";
 import { Oscillator } from "../source/index.js";
+import { LFO } from "../source/oscillator/LFO.js";
+import { ToneOscillatorType } from "../source/oscillator/OscillatorInterface.js";
 import { Tremolo } from "./Tremolo.js";
 
 describe("Tremolo", () => {
@@ -171,6 +174,200 @@ describe("Tremolo", () => {
 			}, 0.1);
 			expect(reSyncedBuffer.getValueAtTime(0)).to.be.closeTo(5, 0.1);
 			expect(reSyncedBuffer.getValueAtTime(0.05)).to.be.closeTo(10, 0.1);
+		});
+
+		it("holds steady gain across lookAhead without a step click when spread is not 180", async () => {
+			const referenceBuffer = await Offline(
+				() => {
+					const tremolo = new Tremolo({
+						spread: 0,
+						depth: 0.5,
+					}).toDestination();
+					new Signal(1).connect(tremolo);
+				},
+				0.2,
+				2
+			);
+
+			let minSetCalls = -1;
+			let maxSetCalls = -1;
+			let typeSetCalls = -1;
+			let phaseSetCalls = -1;
+			const lookAheadBuffer = await Offline(
+				(context) => {
+					context.lookAhead = 0.1;
+					context.now = () => context.currentTime + context.lookAhead;
+					try {
+						const minSpy = sinon.spy(LFO.prototype, "min", ["set"]);
+						const maxSpy = sinon.spy(LFO.prototype, "max", ["set"]);
+						const typeSpy = sinon.spy(LFO.prototype, "type", [
+							"set",
+						]);
+						const phaseSpy = sinon.spy(LFO.prototype, "phase", [
+							"set",
+						]);
+
+						const tremolo = new Tremolo({
+							spread: 0,
+							depth: 0.5,
+						}).toDestination();
+						minSetCalls = minSpy.set.callCount;
+						maxSetCalls = maxSpy.set.callCount;
+						typeSetCalls = typeSpy.set.callCount;
+						phaseSetCalls = phaseSpy.set.callCount;
+						expect(tremolo.spread).to.equal(0);
+						expect(tremolo.depth.value).to.be.closeTo(0.5, 0.001);
+						new Signal(1).connect(tremolo);
+					} finally {
+						sinon.restore();
+					}
+				},
+				0.2,
+				2
+			);
+
+			expect(minSetCalls).to.equal(0);
+			expect(maxSetCalls).to.equal(0);
+			expect(typeSetCalls).to.equal(0);
+			expect(phaseSetCalls).to.equal(0);
+
+			const refChannels = referenceBuffer.toArray();
+			const testChannels = lookAheadBuffer.toArray();
+			for (let ch = 0; ch < 2; ch++) {
+				const ref = refChannels[ch];
+				const actual = testChannels[ch];
+				const expected = ref[ref.length - 1];
+				expect(expected).to.be.greaterThan(0.7);
+				let maxStep = 0;
+				for (let i = 0; i < actual.length; i++) {
+					expect(actual[i]).to.be.closeTo(expected, 0.01);
+					if (i > 0) {
+						maxStep = Math.max(
+							maxStep,
+							Math.abs(actual[i] - actual[i - 1])
+						);
+					}
+				}
+				expect(maxStep).to.be.lessThan(0.01);
+			}
+		});
+
+		it("starts LFOs on autostart with configured spread, type, and inverted gain range before lookAhead", async () => {
+			let minSetCalls = -1;
+			let maxSetCalls = -1;
+			let typeSetCalls = -1;
+			let phaseSetCalls = -1;
+			const startedSnapshots: Array<{
+				min: number;
+				max: number;
+				phase: number;
+				type: ToneOscillatorType;
+				units: string;
+			}> = [];
+			const buffer = await Offline(
+				(context) => {
+					context.lookAhead = 0.1;
+					context.now = () => context.currentTime + context.lookAhead;
+					const originalStart = LFO.prototype.start;
+					try {
+						const minSpy = sinon.spy(LFO.prototype, "min", ["set"]);
+						const maxSpy = sinon.spy(LFO.prototype, "max", ["set"]);
+						const typeSpy = sinon.spy(LFO.prototype, "type", [
+							"set",
+						]);
+						const phaseSpy = sinon.spy(LFO.prototype, "phase", [
+							"set",
+						]);
+						sinon.stub(LFO.prototype, "start").callsFake(function (
+							this: LFO,
+							time
+						) {
+							startedSnapshots.push({
+								min: this.min,
+								max: this.max,
+								phase: this.phase,
+								type: this.type,
+								units: this.units,
+							});
+							return originalStart.call(this, time);
+						});
+
+						const tremolo = new Tremolo({
+							autostart: true,
+							frequency: 10,
+							depth: 0.5,
+							spread: 0,
+							type: "triangle",
+						}).toDestination();
+						minSetCalls = minSpy.set.callCount;
+						maxSetCalls = maxSpy.set.callCount;
+						typeSetCalls = typeSpy.set.callCount;
+						phaseSetCalls = phaseSpy.set.callCount;
+						expect(tremolo.spread).to.equal(0);
+						expect(tremolo.type).to.equal("triangle");
+						new Signal(1).connect(tremolo);
+					} finally {
+						sinon.restore();
+					}
+				},
+				0.15,
+				2
+			);
+
+			expect(minSetCalls).to.equal(0);
+			expect(maxSetCalls).to.equal(0);
+			expect(typeSetCalls).to.equal(0);
+			expect(phaseSetCalls).to.equal(0);
+			expect(startedSnapshots).to.have.lengthOf(2);
+			for (const snapshot of startedSnapshots) {
+				expect(snapshot.min).to.be.closeTo(1, 1e-6);
+				expect(snapshot.max).to.be.closeTo(0, 1e-6);
+				expect(snapshot.phase).to.be.closeTo(90, 1e-6);
+				expect(snapshot.type).to.equal("triangle");
+				expect(snapshot.units).to.equal("gain");
+			}
+
+			const [left, right] = buffer.toArray();
+			expect(left[0]).to.be.closeTo(0.75, 0.05);
+			expect(left[Math.floor(0.05 * buffer.sampleRate)]).to.be.closeTo(
+				0.25,
+				0.05
+			);
+
+			const preLookAheadEnd = Math.floor(0.095 * buffer.sampleRate);
+			let minPre = Infinity;
+			let maxPre = -Infinity;
+			for (let i = 0; i < preLookAheadEnd; i++) {
+				minPre = Math.min(minPre, left[i]);
+				maxPre = Math.max(maxPre, left[i]);
+			}
+			expect(minPre).to.be.gte(0.2);
+			expect(minPre).to.be.lt(0.3);
+			expect(maxPre).to.be.gt(0.7);
+			expect(maxPre).to.be.lte(0.8);
+
+			let maxChannelDiff = 0;
+			let maxStepL = 0;
+			let maxStepR = 0;
+			for (let i = 0; i < left.length; i++) {
+				maxChannelDiff = Math.max(
+					maxChannelDiff,
+					Math.abs(left[i] - right[i])
+				);
+				if (i > 0) {
+					maxStepL = Math.max(
+						maxStepL,
+						Math.abs(left[i] - left[i - 1])
+					);
+					maxStepR = Math.max(
+						maxStepR,
+						Math.abs(right[i] - right[i - 1])
+					);
+				}
+			}
+			expect(maxChannelDiff).to.be.lessThan(0.01);
+			expect(maxStepL).to.be.lessThan(0.01);
+			expect(maxStepR).to.be.lessThan(0.01);
 		});
 	});
 });
