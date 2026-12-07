@@ -150,6 +150,7 @@ export abstract class Monophonic<
 				computedTime
 			);
 		} else {
+			this.frequency.cancelAndHoldAtTime(computedTime);
 			this.frequency.setValueAtTime(computedFrequency, computedTime);
 		}
 		return this;

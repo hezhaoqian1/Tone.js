@@ -473,5 +473,130 @@ describe("Synth", () => {
 				0.75
 			);
 		});
+
+		it("cancels a pending portamento ramp when snapping a new note from silence", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const g3 = Frequency("G3").toFrequency();
+			const expectedAt015 = c4 * Math.pow(c5 / c4, (0.15 - 0.05) / 0.5);
+			const expectedAt024 = c4 * Math.pow(c5 / c4, (0.24 - 0.05) / 0.5);
+			let synth!: Synth;
+			const buffer = await Offline(() => {
+				synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.01,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.5,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttackRelease("C5", 0.1, 0.05);
+				synth.triggerAttack("G3", 0.25);
+			}, 0.75);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.045
+			);
+			expect(Number(buffer.getValueAtTime(0.15))).to.be.closeTo(
+				expectedAt015,
+				2
+			);
+			expect(Number(buffer.getValueAtTime(0.24))).to.be.closeTo(
+				expectedAt024,
+				2
+			);
+			expect(synth.frequency.getValueAtTime(0.15)).to.be.closeTo(
+				expectedAt015,
+				0.5
+			);
+			expect(synth.frequency.getValueAtTime(0.24)).to.be.closeTo(
+				expectedAt024,
+				0.5
+			);
+			expect(synth.frequency.getValueAtTime(0.25)).to.be.closeTo(g3, 0.1);
+			expect(synth.frequency.getValueAtTime(0.4)).to.be.closeTo(g3, 0.1);
+			expect(synth.frequency.getValueAtTime(0.55)).to.be.closeTo(g3, 0.1);
+			expect(synth.frequency.getValueAtTime(0.7)).to.be.closeTo(g3, 0.1);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(g3, 1);
+				},
+				0.255,
+				0.7
+			);
+		});
+
+		it("glides monotonically to the latest note on rapid legato retrigger", async () => {
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const g3 = Frequency("G3").toFrequency();
+			const pivotAt010 = c4 * Math.pow(c5 / c4, (0.1 - 0.05) / 0.4);
+			const expectedAt030 =
+				pivotAt010 * Math.pow(g3 / pivotAt010, (0.3 - 0.1) / 0.4);
+			const expectedAt045 =
+				pivotAt010 * Math.pow(g3 / pivotAt010, (0.45 - 0.1) / 0.4);
+			let synth!: Synth;
+			const buffer = await Offline(() => {
+				synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0.01,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: 0.4,
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.05);
+				synth.triggerAttack("G3", 0.1);
+			}, 0.6);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.045
+			);
+			expect(Number(buffer.getValueAtTime(0.1))).to.be.closeTo(
+				pivotAt010,
+				2
+			);
+			let prev = pivotAt010 + 1;
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.at.most(prev + 1e-3);
+					expect(val).to.be.within(g3 - 1, pivotAt010 + 1);
+					prev = val;
+				},
+				0.105,
+				0.5
+			);
+			expect(Number(buffer.getValueAtTime(0.3))).to.be.closeTo(
+				expectedAt030,
+				2
+			);
+			expect(Number(buffer.getValueAtTime(0.45))).to.be.closeTo(
+				expectedAt045,
+				2
+			);
+			expect(synth.frequency.getValueAtTime(0.45)).to.be.closeTo(
+				expectedAt045,
+				0.5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(g3, 1);
+				},
+				0.505,
+				0.6
+			);
+		});
 	});
 });
