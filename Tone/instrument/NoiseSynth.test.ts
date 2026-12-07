@@ -188,5 +188,150 @@ describe("NoiseSynth", () => {
 			}, 0.65);
 			expect(omittedBuf.getTimeOfFirstSound()).to.be.closeTo(0.25, 0.02);
 		});
+
+		it("stops the underlying noise source on early release when sustain is 0", async () => {
+			const onstopTimes: number[] = [];
+			const buffer = await Offline(
+				(context) => {
+					const synth = new NoiseSynth({
+						envelope: {
+							attack: 0.01,
+							decay: 0.4,
+							sustain: 0,
+							release: 0.01,
+						},
+					}).toDestination();
+					const activeSources = (
+						synth.noise as unknown as {
+							_activeSources: Set<unknown>;
+						}
+					)._activeSources;
+					synth.noise.onstop = () => {
+						onstopTimes.push(context.currentTime);
+					};
+					synth.triggerAttackRelease(0.05, 0);
+					return atTime(0.1, () => {
+						expect(activeSources.size).to.equal(0);
+					});
+				},
+				0.5,
+				1,
+				44100
+			);
+			let maxActiveSample = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxActiveSample = Math.max(
+						maxActiveSample,
+						Math.abs(sample)
+					);
+				},
+				0.01,
+				0.045
+			);
+			expect(maxActiveSample).to.be.greaterThan(0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.08,
+				0.48
+			);
+			expect(onstopTimes.length).to.equal(1);
+			expect(onstopTimes[0]).to.be.closeTo(0.06, 0.02);
+
+			const retriggerStopTimes: number[] = [];
+			await Offline(
+				(context) => {
+					const synth = new NoiseSynth({
+						envelope: {
+							attack: 0.01,
+							decay: 0.4,
+							sustain: 0,
+							release: 0.01,
+						},
+					}).toDestination();
+					const activeSources = (
+						synth.noise as unknown as {
+							_activeSources: Set<unknown>;
+						}
+					)._activeSources;
+					synth.noise.onstop = () => {
+						retriggerStopTimes.push(context.currentTime);
+					};
+					synth.triggerAttackRelease(0.05, 0);
+					synth.triggerAttackRelease(0.05, 0.1);
+					return [
+						atTime(0.12, () => {
+							expect(activeSources.size).to.equal(1);
+						}),
+						atTime(0.2, () => {
+							expect(activeSources.size).to.equal(0);
+						}),
+					];
+				},
+				0.6,
+				1,
+				44100
+			);
+			expect(retriggerStopTimes.length).to.equal(2);
+			expect(retriggerStopTimes[0]).to.be.closeTo(0.06, 0.02);
+			expect(retriggerStopTimes[1]).to.be.closeTo(0.16, 0.02);
+		});
+
+		it("stays audible across overlapping triggerAttack calls when noise.fadeIn exceeds the first note duration and sustain is 0", async () => {
+			const onstopTimes: number[] = [];
+			const buffer = await Offline(
+				(context) => {
+					const synth = new NoiseSynth({
+						envelope: {
+							attack: 0.01,
+							decay: 0.09,
+							sustain: 0,
+						},
+						noise: {
+							fadeIn: 0.15,
+						},
+					}).toDestination();
+					const activeSources = (
+						synth.noise as unknown as {
+							_activeSources: Set<unknown>;
+						}
+					)._activeSources;
+					synth.noise.onstop = () => {
+						onstopTimes.push(context.currentTime);
+					};
+					synth.triggerAttack(0);
+					synth.triggerAttack(0.05);
+					return atTime(0.18, () => {
+						expect(activeSources.size).to.equal(0);
+					});
+				},
+				0.25,
+				1,
+				44100
+			);
+			let maxAfterFirstStop = 0;
+			buffer.forEachBetween(
+				(sample) => {
+					maxAfterFirstStop = Math.max(
+						maxAfterFirstStop,
+						Math.abs(sample)
+					);
+				},
+				0.102,
+				0.14
+			);
+			expect(maxAfterFirstStop).to.be.greaterThan(0.01);
+			buffer.forEachBetween(
+				(sample) => {
+					expect(sample).to.equal(0);
+				},
+				0.17,
+				0.23
+			);
+			expect(onstopTimes.length).to.equal(1);
+			expect(onstopTimes[0]).to.be.closeTo(0.15, 0.02);
+		});
 	});
 });

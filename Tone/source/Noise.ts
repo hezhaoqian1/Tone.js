@@ -2,6 +2,7 @@ import { ToneAudioBuffer } from "../core/context/ToneAudioBuffer.js";
 import { Positive, Seconds, Time } from "../core/type/Units.js";
 import { assert } from "../core/util/Debug.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
+import { noOp } from "../core/util/Interface.js";
 import { GTE } from "../core/util/Math.js";
 import { Source, SourceOptions } from "../source/Source.js";
 import { ToneBufferSource } from "./buffer/ToneBufferSource.js";
@@ -49,11 +50,17 @@ export class Noise extends Source<NoiseOptions> {
 	private _activeSources: Set<ToneBufferSource> = new Set();
 
 	/**
-	 * Scheduled start and stop times for active buffer sources.
+	 * Scheduled start, fade-in end, stop, and lifecycle metadata for active buffer sources.
 	 */
 	private _sourceTimes: WeakMap<
 		ToneBufferSource,
-		{ start: Seconds; stop?: Seconds }
+		{
+			start: Seconds;
+			fadeInEnd: Seconds;
+			stop?: Seconds;
+			superseded?: boolean;
+			emitsOnstop: boolean;
+		}
 	> = new WeakMap();
 
 	/**
@@ -133,6 +140,7 @@ export class Noise extends Source<NoiseOptions> {
 					GTE(currentSourceTimes.start, pendingStopTime)
 						? this._source
 						: null;
+				const currentTime = this.context.currentTime;
 				Array.from(this._activeSources).forEach((source) => {
 					const times = this._sourceTimes.get(source);
 					const isLaterSegment =
@@ -145,24 +153,30 @@ export class Noise extends Source<NoiseOptions> {
 						!isLaterSegment &&
 						(scheduledStop === undefined || scheduledStop > now)
 					) {
-						source.onended = () => {
-							this._activeSources.delete(source);
-							if (this._source === source) {
-								this._source = null;
+						if (
+							times &&
+							times.start >= now &&
+							times.start > currentTime
+						) {
+							this._disposeSource(source);
+						} else {
+							this._supersedeSource(source);
+							if (times) {
+								times.stop = now;
 							}
-						};
-						if (times) {
-							times.stop = now;
+							source.stop(now);
 						}
-						source.stop(now);
 					}
 				});
-				this._source = null;
-				this._start(now);
+				const replacement = this._startSource(now);
 				if (pendingStopTime !== undefined) {
-					this._stop(pendingStopTime);
+					const times = this._sourceTimes.get(replacement);
+					if (times) {
+						times.stop = pendingStopTime;
+					}
+					replacement.stop(pendingStopTime);
 				}
-				if (futureSource && !this._source) {
+				if (futureSource) {
 					this._source = futureSource;
 				}
 			}
@@ -178,8 +192,10 @@ export class Noise extends Source<NoiseOptions> {
 	}
 	set playbackRate(rate: Positive) {
 		this._playbackRate = rate;
-		if (this._source) {
-			this._source.playbackRate.value = rate;
+		for (const source of this._activeSources) {
+			if (!source.disposed) {
+				source.playbackRate.value = rate;
+			}
 		}
 	}
 
@@ -187,8 +203,47 @@ export class Noise extends Source<NoiseOptions> {
 	 * internal start method
 	 */
 	protected _start(time?: Time): void {
+		this._startSource(this.toSeconds(time));
+	}
+
+	/**
+	 * Attach an onended handler that removes the source from tracking and optionally emits onstop.
+	 */
+	private _attachOnEnded(
+		source: ToneBufferSource,
+		emitOnstop: boolean
+	): void {
+		const times = this._sourceTimes.get(source);
+		if (times) {
+			times.emitsOnstop = emitOnstop;
+		}
+		source.onended = () => {
+			this._activeSources.delete(source);
+			if (this._source === source) {
+				this._source = null;
+			}
+			if (emitOnstop && !this.disposed) {
+				this.onstop(this);
+			}
+		};
+	}
+
+	/**
+	 * Mark a tracked source as superseded and suppress its onstop callback while preserving cleanup.
+	 */
+	private _supersedeSource(source: ToneBufferSource): void {
+		const times = this._sourceTimes.get(source);
+		if (times) {
+			times.superseded = true;
+		}
+		this._attachOnEnded(source, false);
+	}
+
+	/**
+	 * Create, track, and start a new looped noise buffer source.
+	 */
+	private _startSource(computedTime: Seconds): ToneBufferSource {
 		const buffer = _noiseBuffers[this._type];
-		const computedTime = this.toSeconds(time);
 		const source = new ToneBufferSource({
 			url: buffer,
 			context: this.context,
@@ -197,31 +252,133 @@ export class Noise extends Source<NoiseOptions> {
 			loop: true,
 			playbackRate: this._playbackRate,
 		}).connect(this.output);
-		source.onended = () => {
-			this._activeSources.delete(source);
-			if (this._source === source) {
-				this._source = null;
-			}
-			this.onstop(this);
-		};
+		const fadeInEnd = Math.max(
+			computedTime + this.toSeconds(this._fadeIn),
+			this.context.currentTime
+		);
 		this._activeSources.add(source);
-		this._sourceTimes.set(source, { start: computedTime });
+		this._sourceTimes.set(source, {
+			emitsOnstop: true,
+			fadeInEnd,
+			start: computedTime,
+		});
+		this._attachOnEnded(source, true);
 		this._source = source;
 		source.start(computedTime, Math.random() * (buffer.duration - 0.001));
+		return source;
+	}
+
+	/**
+	 * Remove and dispose a tracked buffer source without triggering onstop.
+	 */
+	private _disposeSource(source: ToneBufferSource): void {
+		this._activeSources.delete(source);
+		if (this._source === source) {
+			this._source = null;
+		}
+		source.onended = noOp;
+		if (!source.disposed) {
+			source.dispose();
+		}
 	}
 
 	/**
 	 * internal stop method
 	 */
 	protected _stop(time?: Time): void {
-		if (this._source) {
-			const computedTime = this.toSeconds(time);
-			const times = this._sourceTimes.get(this._source);
-			if (times) {
-				times.stop = computedTime;
+		const computedTime = this.toSeconds(time);
+		const currentTime = this.context.currentTime;
+		const now = this.now();
+		const entries = Array.from(this._activeSources);
+		let hasStopCarrier = entries.some((source) => {
+			if (source.disposed) {
+				return false;
 			}
-			this._source.stop(computedTime);
-			this._source = null;
+			const times = this._sourceTimes.get(source);
+			return (
+				times !== undefined &&
+				times.emitsOnstop &&
+				times.start < computedTime &&
+				(times.stop === undefined || times.stop >= computedTime)
+			);
+		});
+		let latestRemaining: ToneBufferSource | null = null;
+		let latestRemainingStart = -Infinity;
+		let fallbackSuperseded: ToneBufferSource | null = null;
+		let fallbackSupersededStart = -Infinity;
+		let fallbackSupersededOldStop: Seconds | undefined;
+		let disposedStopCarrier = false;
+		let disposedStopCarrierMinStart = Infinity;
+		for (const source of entries) {
+			if (source.disposed) {
+				this._activeSources.delete(source);
+				if (this._source === source) {
+					this._source = null;
+				}
+				continue;
+			}
+			const times = this._sourceTimes.get(source);
+			if (
+				times &&
+				times.start >= computedTime &&
+				times.start > currentTime &&
+				(times.start > computedTime ||
+					hasStopCarrier ||
+					times.start > now ||
+					(!times.emitsOnstop &&
+						times.stop !== undefined &&
+						times.stop <= computedTime))
+			) {
+				if (times.emitsOnstop) {
+					disposedStopCarrier = true;
+					disposedStopCarrierMinStart = Math.min(
+						disposedStopCarrierMinStart,
+						times.start
+					);
+				}
+				this._disposeSource(source);
+				continue;
+			}
+			const oldStop = times?.stop;
+			const coversComputedTime =
+				oldStop === undefined || oldStop >= computedTime;
+			if (oldStop === undefined || oldStop > computedTime) {
+				if (times) {
+					times.stop = computedTime;
+				}
+				source.stop(computedTime);
+			}
+			if (times?.emitsOnstop && coversComputedTime) {
+				hasStopCarrier = true;
+			}
+			if (times && !times.superseded) {
+				if (times.start >= latestRemainingStart) {
+					latestRemaining = source;
+					latestRemainingStart = times.start;
+				}
+			} else if (
+				times &&
+				times.superseded &&
+				coversComputedTime &&
+				times.start >= fallbackSupersededStart
+			) {
+				fallbackSuperseded = source;
+				fallbackSupersededStart = times.start;
+				fallbackSupersededOldStop = oldStop;
+			}
+		}
+		if (
+			disposedStopCarrier &&
+			!hasStopCarrier &&
+			fallbackSuperseded &&
+			(fallbackSupersededOldStop === undefined ||
+				fallbackSupersededOldStop > computedTime ||
+				disposedStopCarrierMinStart <= computedTime)
+		) {
+			this._attachOnEnded(fallbackSuperseded, true);
+		}
+		if (this._source === null) {
+			this._source = latestRemaining;
 		}
 	}
 
@@ -233,8 +390,10 @@ export class Noise extends Source<NoiseOptions> {
 	}
 	set fadeIn(time) {
 		this._fadeIn = time;
-		if (this._source) {
-			this._source.fadeIn = this._fadeIn;
+		for (const source of this._activeSources) {
+			if (!source.disposed) {
+				source.fadeIn = this._fadeIn;
+			}
 		}
 	}
 
@@ -246,15 +405,79 @@ export class Noise extends Source<NoiseOptions> {
 	}
 	set fadeOut(time) {
 		this._fadeOut = time;
-		if (this._source) {
-			this._source.fadeOut = this._fadeOut;
+		for (const source of this._activeSources) {
+			if (!source.disposed) {
+				source.fadeOut = this._fadeOut;
+			}
 		}
 	}
 
 	protected _restart(time?: Time): void {
-		// TODO could be optimized by cancelling the buffer source 'stop'
-		this._stop(time);
-		this._start(time);
+		const computedTime = this.toSeconds(time);
+		const currentTime = this.context.currentTime;
+		this.log("restart", computedTime);
+		let coveringSource: ToneBufferSource | null = null;
+		let coveringStart = -Infinity;
+		for (const source of Array.from(this._activeSources)) {
+			if (source.disposed) {
+				this._activeSources.delete(source);
+				if (this._source === source) {
+					this._source = null;
+				}
+				continue;
+			}
+			const times = this._sourceTimes.get(source);
+			if (times && times.start > computedTime) {
+				this._disposeSource(source);
+				continue;
+			}
+			if (
+				times &&
+				times.stop !== undefined &&
+				times.stop <= computedTime
+			) {
+				if (
+					times.superseded &&
+					!times.emitsOnstop &&
+					times.start >= computedTime &&
+					times.start > currentTime
+				) {
+					this._disposeSource(source);
+				}
+				continue;
+			}
+			const needsReplacement =
+				times !== undefined &&
+				(times.superseded ||
+					(times.stop !== undefined &&
+						times.stop <= times.fadeInEnd + this.sampleTime));
+			if (needsReplacement) {
+				if (times.start >= computedTime && times.start > currentTime) {
+					this._disposeSource(source);
+				} else {
+					this._supersedeSource(source);
+					if (times.stop === undefined || times.stop > computedTime) {
+						times.stop = computedTime;
+						source.stop(computedTime);
+					}
+				}
+				continue;
+			}
+			source.cancelStop();
+			if (times) {
+				times.stop = undefined;
+			}
+			if (!times || times.start >= coveringStart) {
+				coveringSource = source;
+				coveringStart = times ? times.start : -Infinity;
+			}
+		}
+		if (coveringSource) {
+			this._source = coveringSource;
+		} else {
+			this._startSource(computedTime);
+		}
+		this._state.cancel(computedTime);
 	}
 
 	/**
@@ -265,7 +488,11 @@ export class Noise extends Source<NoiseOptions> {
 		this._activeSources.clear();
 		this._source = null;
 		super.dispose();
-		activeSources.forEach((source) => source.dispose());
+		activeSources.forEach((source) => {
+			if (!source.disposed) {
+				source.dispose();
+			}
+		});
 		return this;
 	}
 }
