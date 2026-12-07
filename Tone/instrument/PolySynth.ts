@@ -60,6 +60,20 @@ export interface PolySynthOptions<Voice> extends InstrumentOptions {
 	options: PartialVoiceOptions<Voice>;
 }
 
+interface ActiveVoiceEntry<Voice> {
+	frequency: Hertz;
+	midi: MidiNote;
+	voice: Voice;
+	released: boolean;
+	releaseTime?: Seconds;
+}
+
+interface VoiceReleaseSlot<Voice> {
+	attacked: boolean;
+	entry?: ActiveVoiceEntry<Voice>;
+	pendingReleaseTime?: Seconds;
+}
+
 /**
  * PolySynth handles voice creation and allocation for any
  * instruments passed in as the second parameter. PolySynth is
@@ -88,13 +102,7 @@ export class PolySynth<
 	/**
 	 * The currently active voices
 	 */
-	private _activeVoices: Array<{
-		frequency: Hertz;
-		midi: MidiNote;
-		voice: Voice;
-		released: boolean;
-		releaseTime?: Seconds;
-	}> = [];
+	private _activeVoices: Array<ActiveVoiceEntry<Voice>> = [];
 
 	/**
 	 * All of the allocated voices for this synth.
@@ -130,6 +138,11 @@ export class PolySynth<
 	 * Pending context.setTimeout IDs scheduled for future attacks/releases, cleared on dispose.
 	 */
 	private _scheduledTimeouts: Set<number> = new Set();
+
+	/**
+	 * Pending Transport event IDs scheduled for linked synced triggerAttackRelease calls.
+	 */
+	private _syncedEvents: number[] = [];
 
 	/**
 	 * A moving average of the number of active voices
@@ -267,14 +280,71 @@ export class PolySynth<
 	}
 
 	/**
+	 * Allocate per-note release slots linking a triggerAttackRelease attack to its release.
+	 */
+	private _createVoiceSlots(count: number): Array<VoiceReleaseSlot<Voice>> {
+		const slots: Array<VoiceReleaseSlot<Voice>> = [];
+		for (let i = 0; i < count; i++) {
+			slots.push({ attacked: false });
+		}
+		return slots;
+	}
+
+	/**
+	 * Schedule a synced callback on the Transport and track its ID for unsync/dispose cleanup.
+	 */
+	private _scheduleTransportEvent(
+		callback: (time: Seconds) => void,
+		time: Time
+	): void {
+		const id = this.context.transport.schedule((t) => {
+			if (!this.disposed) {
+				callback(t);
+			}
+		}, time);
+		this._syncedEvents.push(id);
+	}
+
+	/**
+	 * Release a specific active voice entry if it is still active and has not
+	 * already been released at an equal or earlier time.
+	 */
+	private _releaseEntry(
+		entry: ActiveVoiceEntry<Voice>,
+		time: Seconds,
+		note?: Frequency
+	): void {
+		if (this.disposed || !this._activeVoices.includes(entry)) {
+			return;
+		}
+		if (
+			!entry.released ||
+			(entry.releaseTime !== undefined && time < entry.releaseTime)
+		) {
+			// mark it as released before triggering in case onsilence fires synchronously
+			entry.released = true;
+			entry.releaseTime = time;
+			entry.voice.triggerRelease(time);
+			if (note !== undefined) {
+				this.log("triggerRelease", note, time);
+			}
+		}
+	}
+
+	/**
 	 * Internal method which triggers the attack
 	 */
 	private _triggerAttack(
 		notes: Frequency[],
 		time: Seconds,
-		velocity?: NormalRange
+		velocity?: NormalRange,
+		slots?: Array<VoiceReleaseSlot<Voice>>
 	): void {
-		notes.forEach((note) => {
+		notes.forEach((note, index) => {
+			const slot = slots?.[index];
+			if (slot) {
+				slot.attacked = true;
+			}
 			const frequency = new FrequencyClass(
 				this.context,
 				note
@@ -282,14 +352,26 @@ export class PolySynth<
 			const midiNote = ftom(frequency);
 			const voice = this._getNextAvailableVoice();
 			if (voice) {
-				voice.triggerAttack(note, time, velocity);
-				this._activeVoices.push({
+				const entry: ActiveVoiceEntry<Voice> = {
 					frequency,
 					midi: midiNote,
 					voice,
 					released: false,
-				});
+				};
+				voice.triggerAttack(note, time, velocity);
+				this._activeVoices.push(entry);
 				this.log("triggerAttack", note, time);
+				if (slot) {
+					if (slot.pendingReleaseTime !== undefined) {
+						const releaseTime = slot.pendingReleaseTime;
+						slot.pendingReleaseTime = undefined;
+						this._releaseEntry(entry, releaseTime, note);
+					} else {
+						slot.entry = entry;
+					}
+				}
+			} else if (slot) {
+				slot.pendingReleaseTime = undefined;
 			}
 		});
 	}
@@ -297,7 +379,32 @@ export class PolySynth<
 	/**
 	 * Internal method which triggers the release
 	 */
-	private _triggerRelease(notes: Frequency[], time: Seconds): void {
+	private _triggerRelease(
+		notes: Frequency[],
+		time: Seconds,
+		slots?: Array<VoiceReleaseSlot<Voice>>
+	): void {
+		if (slots) {
+			notes.forEach((note, index) => {
+				const slot = slots[index];
+				if (!slot) {
+					return;
+				}
+				if (!slot.attacked) {
+					slot.pendingReleaseTime =
+						slot.pendingReleaseTime === undefined
+							? time
+							: Math.min(slot.pendingReleaseTime, time);
+					return;
+				}
+				const entry = slot.entry;
+				slot.entry = undefined;
+				if (entry) {
+					this._releaseEntry(entry, time, note);
+				}
+			});
+			return;
+		}
 		notes.forEach((note) => {
 			const frequency = new FrequencyClass(
 				this.context,
@@ -313,12 +420,7 @@ export class PolySynth<
 					({ midi, released }) => !released && midi === midiNote
 				);
 			if (event) {
-				// mark it as released before triggering in case onsilence fires synchronously
-				event.released = true;
-				event.releaseTime = time;
-				// trigger release on that note
-				event.voice.triggerRelease(time);
-				this.log("triggerRelease", note, time);
+				this._releaseEntry(event, time, note);
 			}
 		});
 	}
@@ -335,15 +437,7 @@ export class PolySynth<
 			if (this.disposed) {
 				break;
 			}
-			const entry = activeVoices[i];
-			if (
-				!entry.released ||
-				(entry.releaseTime !== undefined && time < entry.releaseTime)
-			) {
-				entry.released = true;
-				entry.releaseTime = time;
-				entry.voice.triggerRelease(time);
-			}
+			this._releaseEntry(activeVoices[i], time);
 		}
 	}
 
@@ -355,16 +449,17 @@ export class PolySynth<
 		type: "attack" | "release" | "releaseAll",
 		notes: Frequency[],
 		time: Seconds,
-		velocity?: NormalRange
+		velocity?: NormalRange,
+		slots?: Array<VoiceReleaseSlot<Voice>>
 	): void {
 		assert(!this.disposed, "Synth was already disposed");
 		// if the notes are greater than this amount of time in the future, they should be scheduled with setTimeout
 		if (time <= this.now()) {
 			// do it immediately
 			if (type === "attack") {
-				this._triggerAttack(notes, time, velocity);
+				this._triggerAttack(notes, time, velocity, slots);
 			} else if (type === "release") {
-				this._triggerRelease(notes, time);
+				this._triggerRelease(notes, time, slots);
 			} else {
 				this._releaseAll(time);
 			}
@@ -374,7 +469,7 @@ export class PolySynth<
 			timeoutId = this.context.setTimeout(() => {
 				this._scheduledTimeouts.delete(timeoutId);
 				if (!this.disposed) {
-					this._scheduleEvent(type, notes, time, velocity);
+					this._scheduleEvent(type, notes, time, velocity, slots);
 				}
 			}, time - this.now());
 			this._scheduledTimeouts.add(timeoutId);
@@ -449,10 +544,10 @@ export class PolySynth<
 			);
 			assert(duration.length > 0, "The duration array must not be empty");
 		}
+		const noteList = isArray(notes) ? notes.slice() : [notes];
 		if (this._synced) {
 			const attackTicks = this._computeSyncedAttackTime(time);
 			if (isArray(duration)) {
-				const noteList = notes as Frequency[];
 				const releaseTimes: Time[] = [];
 				for (let i = 0; i < noteList.length; i++) {
 					const d = duration[Math.min(i, duration.length - 1)];
@@ -466,13 +561,29 @@ export class PolySynth<
 					);
 					releaseTimes.push(this._ticksToTime(releaseTicks));
 				}
-				this.triggerAttack(
-					noteList,
-					this._ticksToTime(attackTicks),
-					velocity
-				);
+				let activeSlots:
+					| Array<VoiceReleaseSlot<Voice> | undefined>
+					| undefined;
+				this._scheduleTransportEvent((t) => {
+					const slots = this._createVoiceSlots(noteList.length);
+					activeSlots = slots.slice();
+					this._scheduleEvent("attack", noteList, t, velocity, slots);
+				}, this._ticksToTime(attackTicks));
 				for (let i = 0; i < noteList.length; i++) {
-					this.triggerRelease(noteList[i], releaseTimes[i]);
+					const note = noteList[i];
+					this._scheduleTransportEvent((t) => {
+						const slot = activeSlots?.[i];
+						if (slot && activeSlots) {
+							activeSlots[i] = undefined;
+							this._scheduleEvent(
+								"release",
+								[note],
+								t,
+								undefined,
+								[slot]
+							);
+						}
+					}, releaseTimes[i]);
 				}
 			} else {
 				const releaseTicks = this._computeSyncedReleaseTime(
@@ -483,18 +594,30 @@ export class PolySynth<
 					releaseTicks > attackTicks,
 					"The duration must be greater than 0"
 				);
-				this.triggerAttack(
-					notes,
-					this._ticksToTime(attackTicks),
-					velocity
-				);
-				this.triggerRelease(notes, this._ticksToTime(releaseTicks));
+				let activeSlots: Array<VoiceReleaseSlot<Voice>> | undefined;
+				this._scheduleTransportEvent((t) => {
+					const slots = this._createVoiceSlots(noteList.length);
+					activeSlots = slots;
+					this._scheduleEvent("attack", noteList, t, velocity, slots);
+				}, this._ticksToTime(attackTicks));
+				this._scheduleTransportEvent((t) => {
+					const slots = activeSlots;
+					activeSlots = undefined;
+					if (slots) {
+						this._scheduleEvent(
+							"release",
+							noteList,
+							t,
+							undefined,
+							slots
+						);
+					}
+				}, this._ticksToTime(releaseTicks));
 			}
 			return this;
 		}
 		const computedTime = this.toSeconds(time);
 		if (isArray(duration)) {
-			const noteList = notes as Frequency[];
 			const releaseTimes: Seconds[] = [];
 			for (let i = 0; i < noteList.length; i++) {
 				const d = duration[Math.min(i, duration.length - 1)];
@@ -505,15 +628,41 @@ export class PolySynth<
 				);
 				releaseTimes.push(computedTime + durationSeconds);
 			}
-			this.triggerAttack(noteList, computedTime, velocity);
+			const slots = this._createVoiceSlots(noteList.length);
+			this._scheduleEvent(
+				"attack",
+				noteList,
+				computedTime,
+				velocity,
+				slots
+			);
 			for (let i = 0; i < noteList.length; i++) {
-				this.triggerRelease(noteList[i], releaseTimes[i]);
+				this._scheduleEvent(
+					"release",
+					[noteList[i]],
+					releaseTimes[i],
+					undefined,
+					[slots[i]]
+				);
 			}
 		} else {
 			const durationSeconds = this.toSeconds(duration);
 			assert(durationSeconds > 0, "The duration must be greater than 0");
-			this.triggerAttack(notes, computedTime, velocity);
-			this.triggerRelease(notes, computedTime + durationSeconds);
+			const slots = this._createVoiceSlots(noteList.length);
+			this._scheduleEvent(
+				"attack",
+				noteList,
+				computedTime,
+				velocity,
+				slots
+			);
+			this._scheduleEvent(
+				"release",
+				noteList,
+				computedTime + durationSeconds,
+				undefined,
+				slots
+			);
 		}
 		return this;
 	}
@@ -529,6 +678,12 @@ export class PolySynth<
 			this.context.transport.on("loopEnd", this._syncedRelease);
 		}
 		return this;
+	}
+
+	unsync(): this {
+		this._syncedEvents.forEach((id) => this.context.transport.clear(id));
+		this._syncedEvents = [];
+		return super.unsync();
 	}
 
 	/**

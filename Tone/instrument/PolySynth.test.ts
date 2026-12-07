@@ -254,6 +254,275 @@ describe("PolySynth", () => {
 			}, 1);
 			expect(buffer.getTimeOfLastSound()).to.be.closeTo(0.4, 0.01);
 		});
+
+		it("does not release a later same-pitch note after earlier triggerAttackRelease ends early with sustain 0", async () => {
+			let poly!: PolySynth;
+			let activeAfterFirst = -1;
+			let activeDuringSecond = -1;
+			let allocatedVoicesDuringSecond = -1;
+			const buffer = await Offline(() => {
+				poly = new PolySynth(Synth, {
+					envelope: {
+						attack: 0.005,
+						decay: 0.08,
+						decayCurve: "linear",
+						sustain: 0,
+						release: 0.01,
+						releaseCurve: "linear",
+					},
+				}).toDestination();
+				// Stops via sustain === 0 at 0.085s, recycling its voice before its 0.2s release fires
+				poly.triggerAttackRelease("C4", 0.2, 0);
+				// Reuses the recycled voice; should decay linearly from 0.175s to 0.255s
+				poly.triggerAttack("C4", 0.17);
+				return [
+					atTime(0.12, () => {
+						activeAfterFirst = poly.activeVoices;
+					}),
+					atTime(0.18, () => {
+						activeDuringSecond = poly.activeVoices;
+						allocatedVoicesDuringSecond = (
+							poly as unknown as { _voices: Synth[] }
+						)._voices.length;
+					}),
+				];
+			}, 0.35);
+			expect(activeAfterFirst).to.equal(0);
+			expect(activeDuringSecond).to.equal(1);
+			expect(allocatedVoicesDuringSecond).to.equal(1);
+			expect(buffer.getRmsAtTime(0.225)).to.be.greaterThan(0.1);
+			expect(buffer.getTimeOfLastSound()).to.be.closeTo(0.255, 0.015);
+			expect(poly.activeVoices).to.equal(0);
+			poly.dispose();
+		});
+
+		it("does not release a later same-pitch note after earlier triggerAttackRelease is released by releaseAll or triggerRelease", async () => {
+			let releaseAllPoly!: PolySynth;
+			const releaseAllBuf = await Offline(() => {
+				releaseAllPoly = new PolySynth(Synth, {
+					envelope: {
+						attack: 0.005,
+						decay: 0.01,
+						sustain: 1,
+						release: 0.02,
+						releaseCurve: "linear",
+					},
+				}).toDestination();
+				releaseAllPoly.triggerAttackRelease("C4", 0.3, 0);
+				releaseAllPoly.releaseAll(0.05);
+				releaseAllPoly.triggerAttack("C4", 0.15);
+			}, 0.45);
+			expect(releaseAllBuf.getRmsAtTime(0.38)).to.be.greaterThan(0.3);
+			expect(releaseAllPoly.activeVoices).to.equal(1);
+			releaseAllPoly.dispose();
+
+			let explicitPoly!: PolySynth;
+			const voiceAReleaseCalls: number[] = [];
+			let activeAt018 = -1;
+			const explicitBuf = await Offline(() => {
+				explicitPoly = new PolySynth(Synth, {
+					envelope: {
+						attack: 0.005,
+						decay: 0.01,
+						sustain: 1,
+						release: 0.08,
+						releaseCurve: "linear",
+					},
+				}).toDestination();
+				explicitPoly.triggerAttackRelease("C4", 0.05, 0);
+				const voiceA = (
+					explicitPoly as unknown as {
+						_activeVoices: Array<{ voice: Synth }>;
+					}
+				)._activeVoices[0].voice;
+				const origRelease = voiceA.envelope.triggerRelease.bind(
+					voiceA.envelope
+				);
+				voiceA.envelope.triggerRelease = (time) => {
+					voiceAReleaseCalls.push(voiceA.toSeconds(time));
+					return origRelease(time);
+				};
+				explicitPoly.triggerAttack("C4", 0.02);
+				// FIFO releases voiceA at 0.03s; voiceA's 0.05s release fires while voiceA is still in its 0.08s tail
+				explicitPoly.triggerRelease("C4", 0.03);
+				// Subsequent FIFO release must still target voiceB cleanly
+				explicitPoly.triggerRelease("C4", 0.25);
+				return atTime(0.18, () => {
+					activeAt018 = explicitPoly.activeVoices;
+				});
+			}, 0.4);
+			expect(voiceAReleaseCalls).to.deep.equal([0.03]);
+			expect(activeAt018).to.equal(1);
+			expect(explicitBuf.getRmsAtTime(0.18)).to.be.greaterThan(0.3);
+			expect(explicitBuf.getRmsAtTime(0.36)).to.equal(0);
+			expect(explicitPoly.activeVoices).to.equal(0);
+			explicitPoly.dispose();
+		});
+
+		it("does not release a later same-pitch note when an earlier triggerAttackRelease was dropped by maxPolyphony", async () => {
+			let poly!: PolySynth;
+			let buffer!: Awaited<ReturnType<typeof Offline>>;
+			await warns(async () => {
+				buffer = await Offline(() => {
+					poly = new PolySynth({
+						maxPolyphony: 1,
+						voice: Synth,
+						options: {
+							envelope: {
+								attack: 0.005,
+								decay: 0.01,
+								sustain: 1,
+								release: 0.02,
+								releaseCurve: "linear",
+							},
+						},
+					}).toDestination();
+					poly.triggerAttack("D4", 0);
+					// Dropped at 0.05s because maxPolyphony === 1; its 0.35s release must not kill the later C4
+					poly.triggerAttackRelease("C4", 0.3, 0.05);
+					poly.triggerRelease("D4", 0.1);
+					poly.triggerAttack("C4", 0.2);
+				}, 0.5);
+			});
+			expect(buffer.getRmsAtTime(0.42)).to.be.greaterThan(0.3);
+			expect(poly.activeVoices).to.equal(1);
+			poly.dispose();
+		});
+
+		it("releases each overlapping same-pitch triggerAttackRelease voice on its own duration", async () => {
+			const voiceOptions = {
+				envelope: {
+					attack: 0.005,
+					decay: 0.01,
+					sustain: 1,
+					release: 0.02,
+					releaseCurve: "linear" as const,
+				},
+			};
+
+			// Overlapping scalar triggerAttackRelease with inverted release order and distinct velocities
+			let overlapPoly!: PolySynth;
+			const voiceAReleases: number[] = [];
+			const voiceBReleases: number[] = [];
+			const overlapBuf = await Offline(() => {
+				overlapPoly = new PolySynth(Synth, voiceOptions).toDestination();
+				overlapPoly.triggerAttackRelease("C4", 0.3, 0, 1);
+				const voiceA = (
+					overlapPoly as unknown as {
+						_activeVoices: Array<{ voice: Synth }>;
+					}
+				)._activeVoices[0].voice;
+				const origA = voiceA.envelope.triggerRelease.bind(
+					voiceA.envelope
+				);
+				voiceA.envelope.triggerRelease = (time) => {
+					voiceAReleases.push(voiceA.toSeconds(time));
+					return origA(time);
+				};
+				overlapPoly.triggerAttackRelease("C4", 0.08, 0.05, 0.1);
+				return atTime(0.06, () => {
+					const voiceB = (
+						overlapPoly as unknown as {
+							_activeVoices: Array<{ voice: Synth }>;
+						}
+					)._activeVoices[1].voice;
+					const origB = voiceB.envelope.triggerRelease.bind(
+						voiceB.envelope
+					);
+					voiceB.envelope.triggerRelease = (time) => {
+						voiceBReleases.push(voiceB.toSeconds(time));
+						return origB(time);
+					};
+				});
+			}, 0.4);
+			expect(voiceAReleases).to.have.lengthOf(1);
+			expect(voiceAReleases[0]).to.be.closeTo(0.3, 1e-6);
+			expect(voiceBReleases).to.have.lengthOf(1);
+			expect(voiceBReleases[0]).to.be.closeTo(0.13, 1e-6);
+			expect(overlapBuf.getRmsAtTime(0.2)).to.be.greaterThan(0.4);
+			expect(overlapBuf.getRmsAtTime(0.35)).to.equal(0);
+			expect(overlapPoly.activeVoices).to.equal(0);
+			overlapPoly.dispose();
+
+			// Future-scheduled duplicate-pitch array with inverted duration array
+			let arrayPoly!: PolySynth;
+			const firstReleases: number[] = [];
+			const secondReleases: number[] = [];
+			const arrayBuf = await Offline(() => {
+				arrayPoly = new PolySynth(Synth, voiceOptions).toDestination();
+				arrayPoly.triggerAttackRelease(["C4", "C4"], [0.25, 0.08], 0.05);
+				return atTime(0.06, () => {
+					const entries = (
+						arrayPoly as unknown as {
+							_activeVoices: Array<{ voice: Synth }>;
+						}
+					)._activeVoices;
+					const voice0 = entries[0].voice;
+					const voice1 = entries[1].voice;
+					const orig0 = voice0.envelope.triggerRelease.bind(
+						voice0.envelope
+					);
+					voice0.envelope.triggerRelease = (time) => {
+						firstReleases.push(voice0.toSeconds(time));
+						return orig0(time);
+					};
+					const orig1 = voice1.envelope.triggerRelease.bind(
+						voice1.envelope
+					);
+					voice1.envelope.triggerRelease = (time) => {
+						secondReleases.push(voice1.toSeconds(time));
+						return orig1(time);
+					};
+				});
+			}, 0.4);
+			expect(firstReleases).to.have.lengthOf(1);
+			expect(firstReleases[0]).to.be.closeTo(0.3, 1e-6);
+			expect(secondReleases).to.have.lengthOf(1);
+			expect(secondReleases[0]).to.be.closeTo(0.13, 1e-6);
+			expect(arrayBuf.getRmsAtTime(0.2)).to.be.greaterThan(0.3);
+			expect(arrayBuf.getRmsAtTime(0.35)).to.equal(0);
+			expect(arrayPoly.activeVoices).to.equal(0);
+			arrayPoly.dispose();
+
+			// Sustained triggerAttack + shorter same-pitch triggerAttackRelease
+			let sustainedPoly!: PolySynth;
+			const sustainedBuf = await Offline(() => {
+				sustainedPoly = new PolySynth(
+					Synth,
+					voiceOptions
+				).toDestination();
+				sustainedPoly.triggerAttack("C4", 0, 1);
+				sustainedPoly.triggerAttackRelease("C4", 0.08, 0.05, 0.1);
+			}, 0.3);
+			expect(sustainedBuf.getRmsAtTime(0.22)).to.be.greaterThan(0.4);
+			expect(sustainedPoly.activeVoices).to.equal(1);
+			sustainedPoly.dispose();
+
+			// Clock advance between deferred attack and immediate release does not leak a stuck voice
+			let jumpPoly!: PolySynth;
+			const jumpBuf = await Offline((context) => {
+				jumpPoly = new PolySynth(Synth, voiceOptions).toDestination();
+				let jumped = false;
+				const origNow = context.now.bind(context);
+				const origSetTimeout = context.setTimeout.bind(context);
+				context.now = () => (jumped ? 0.12 : origNow());
+				context.setTimeout = (fn, timeout) => {
+					const id = origSetTimeout(fn, timeout);
+					jumped = true;
+					return id;
+				};
+				try {
+					jumpPoly.triggerAttackRelease("C4", 0.05, 0.05);
+				} finally {
+					context.now = origNow;
+					context.setTimeout = origSetTimeout;
+				}
+			}, 0.3);
+			expect(jumpBuf.getRmsAtTime(0.075)).to.be.greaterThan(0.3);
+			expect(jumpBuf.getRmsAtTime(0.25)).to.equal(0);
+			expect(jumpPoly.activeVoices).to.equal(0);
+			jumpPoly.dispose();
+		});
 	});
 
 	context("Transport sync", () => {
@@ -475,6 +744,116 @@ describe("PolySynth", () => {
 			expect(remainingFrequencies).to.have.lengthOf(1);
 			expect(remainingFrequencies[0]).to.be.closeTo(329.63, 0.1);
 			poly.dispose();
+		});
+
+		it("links synced triggerAttackRelease voices across skipped attacks, early releaseAll, looping, and unsync", async () => {
+			const voiceOptions = {
+				envelope: {
+					attack: 0.005,
+					decay: 0.01,
+					sustain: 1,
+					release: 0.02,
+					releaseCurve: "linear" as const,
+				},
+			};
+
+			// Skipped attack via Transport offset must not kill a later same-pitch note
+			let skippedPoly!: PolySynth;
+			const skippedBuf = await Offline(({ transport }) => {
+				skippedPoly = new PolySynth(Synth, voiceOptions)
+					.sync()
+					.toDestination();
+				skippedPoly.triggerAttackRelease("C4", 0.25, 0.0625);
+				skippedPoly.triggerAttack("C4", 0.1875);
+				transport.start(0, 0.125);
+			}, 0.35);
+			expect(skippedBuf.getRmsAtTime(0.3)).to.be.greaterThan(0.3);
+			expect(skippedPoly.activeVoices).to.equal(1);
+			skippedPoly.dispose();
+
+			// Early releaseAll on a synced note must not let its deferred release kill a later same-pitch note
+			let releasedPoly!: PolySynth;
+			const releasedBuf = await Offline(({ transport }) => {
+				releasedPoly = new PolySynth(Synth, voiceOptions)
+					.sync()
+					.toDestination();
+				releasedPoly.triggerAttackRelease("C4", 0.375, 0);
+				releasedPoly.triggerAttack("C4", 0.1875);
+				transport.start(0);
+				return atTime(0.0625, () => {
+					releasedPoly.releaseAll(0.0625);
+				});
+			}, 0.5);
+			expect(releasedBuf.getRmsAtTime(0.45)).to.be.greaterThan(0.3);
+			expect(releasedPoly.activeVoices).to.equal(1);
+			releasedPoly.dispose();
+
+			// Synced duplicate-pitch duration arrays release their own voices and repeat across loops
+			let loopPoly!: PolySynth;
+			const firstReleases: number[] = [];
+			const secondReleases: number[] = [];
+			const loopBuf = await Offline(({ transport }) => {
+				loopPoly = new PolySynth(Synth, voiceOptions)
+					.sync()
+					.toDestination();
+				loopPoly.triggerAttackRelease(
+					["C4", "C4"],
+					[0.25, 0.0625],
+					0.0625
+				);
+				transport.loopStart = 0;
+				transport.loopEnd = 0.5;
+				transport.loop = true;
+				transport.start(0);
+				return atTime(0.08, () => {
+					const entries = (
+						loopPoly as unknown as {
+							_activeVoices: Array<{ voice: Synth }>;
+						}
+					)._activeVoices;
+					const voice0 = entries[0].voice;
+					const voice1 = entries[1].voice;
+					const orig0 = voice0.envelope.triggerRelease.bind(
+						voice0.envelope
+					);
+					voice0.envelope.triggerRelease = (time) => {
+						firstReleases.push(voice0.toSeconds(time));
+						return orig0(time);
+					};
+					const orig1 = voice1.envelope.triggerRelease.bind(
+						voice1.envelope
+					);
+					voice1.envelope.triggerRelease = (time) => {
+						secondReleases.push(voice1.toSeconds(time));
+						return orig1(time);
+					};
+				});
+			}, 1.0);
+			expect(firstReleases).to.have.lengthOf(2);
+			expect(secondReleases).to.have.lengthOf(2);
+			expect(firstReleases[0]).to.be.closeTo(0.3125, 0.01);
+			expect(secondReleases[0]).to.be.closeTo(0.125, 0.01);
+			expect(loopBuf.getRmsAtTime(0.22)).to.be.greaterThan(0.3);
+			expect(loopBuf.getRmsAtTime(0.42)).to.equal(0);
+			expect(loopBuf.getRmsAtTime(0.72)).to.be.greaterThan(0.3);
+			expect(loopBuf.getRmsAtTime(0.92)).to.equal(0);
+			expect(loopPoly.activeVoices).to.equal(0);
+			loopPoly.dispose();
+
+			// unsync() clears Transport-scheduled linked triggerAttackRelease events
+			let unsyncPoly!: PolySynth;
+			const unsyncBuf = await Offline(({ transport }) => {
+				unsyncPoly = new PolySynth(Synth, voiceOptions)
+					.sync()
+					.toDestination();
+				unsyncPoly.triggerAttackRelease("C4", 0.2, 0.05);
+				unsyncPoly.triggerAttackRelease(["E4", "G4"], [0.1, 0.2], 0.1);
+				unsyncPoly.unsync();
+				transport.start(0);
+			}, 0.4);
+			expect(unsyncBuf.isSilent()).to.be.true;
+			expect(unsyncPoly.activeVoices).to.equal(0);
+			unsyncPoly.dispose();
 		});
 	});
 
