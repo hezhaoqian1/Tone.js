@@ -1,5 +1,4 @@
 import { Positive } from "../core/type/Units.js";
-import { assert } from "../core/util/Debug.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import { WaveShaper } from "../signal/WaveShaper.js";
 import { Effect, EffectOptions } from "./Effect.js";
@@ -7,6 +6,14 @@ import { Effect, EffectOptions } from "./Effect.js";
 export interface ChebyshevOptions extends EffectOptions {
 	order: Positive;
 	oversample: OverSampleType;
+}
+
+function assertValidOrder(order: number): void {
+	if (!Number.isSafeInteger(order) || order < 1) {
+		throw new RangeError(
+			`'order' must be a positive integer >= 1, got: ${order}`
+		);
+	}
 }
 
 /**
@@ -47,6 +54,7 @@ export class Chebyshev extends Effect<ChebyshevOptions> {
 			arguments,
 			["order"]
 		);
+		assertValidOrder(options.order);
 		super(options);
 
 		this._shaper = new WaveShaper({
@@ -69,29 +77,21 @@ export class Chebyshev extends Effect<ChebyshevOptions> {
 
 	/**
 	 * get the coefficient for that degree
-	 * @param  x the x value
-	 * @param  degree
-	 * @param  memo memoize the computed value. this speeds up computation greatly.
+	 * @param x the x value
+	 * @param degree
 	 */
-	private _getCoefficient(
-		x: number,
-		degree: number,
-		memo: Map<number, number>
-	): number {
-		if (memo.has(degree)) {
-			return memo.get(degree) as number;
-		} else if (degree === 0) {
-			memo.set(degree, 0);
-		} else if (degree === 1) {
-			memo.set(degree, x);
-		} else {
-			memo.set(
-				degree,
-				2 * x * this._getCoefficient(x, degree - 1, memo) -
-					this._getCoefficient(x, degree - 2, memo)
-			);
+	private _getCoefficient(x: number, degree: number): number {
+		if (degree === 0) {
+			return 0;
 		}
-		return memo.get(degree) as number;
+		let tPrev2 = 0;
+		let tPrev1 = x;
+		for (let n = 2; n <= degree; n++) {
+			const tCur = 2 * x * tPrev1 - tPrev2;
+			tPrev2 = tPrev1;
+			tPrev1 = tCur;
+		}
+		return tPrev1;
 	}
 
 	/**
@@ -108,11 +108,11 @@ export class Chebyshev extends Effect<ChebyshevOptions> {
 		return this._order;
 	}
 	set order(order) {
-		assert(Number.isInteger(order), "'order' must be an integer");
-		this._order = order;
+		assertValidOrder(order);
 		this._shaper.setMap((x) => {
-			return this._getCoefficient(x, order, new Map());
+			return this._getCoefficient(x, order);
 		});
+		this._order = order;
 	}
 
 	/**
