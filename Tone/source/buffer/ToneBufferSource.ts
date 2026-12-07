@@ -256,7 +256,7 @@ export class ToneBufferSource extends OneShotSource<ToneBufferSourceOptions> {
 	set loop(loop: boolean) {
 		const wasLoop = this._source.loop;
 		this._source.loop = loop;
-		if (this._sourceStarted && loop && !wasLoop) {
+		if (this._sourceStarted && !this._sourceStopped && loop && !wasLoop) {
 			this.cancelStop();
 		}
 	}
