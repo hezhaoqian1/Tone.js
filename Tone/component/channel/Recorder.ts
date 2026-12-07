@@ -13,6 +13,12 @@ export interface RecorderOptions extends ToneAudioNodeOptions {
 	mimeType?: string;
 }
 
+interface PendingStop {
+	chunks: Blob[];
+	resolve: (blob: Blob) => void;
+	reject: (reason?: unknown) => void;
+}
+
 /**
  * A wrapper around the MediaRecorder API. Unlike the rest of Tone.js, this module does not offer
  * any sample-accurate scheduling because it is not a feature of the MediaRecorder API.
@@ -54,9 +60,19 @@ export class Recorder extends ToneAudioNode<RecorderOptions> {
 	private _stream: MediaStreamAudioDestinationNode;
 
 	/**
-	 * Cleanup callbacks for unsettled start()/stop() promises
+	 * Cleanup callbacks for unsettled start()/resume() promises
 	 */
-	private _pendingCleanups = new Set<() => void>();
+	private _pendingStartCleanups = new Set<() => void>();
+
+	/**
+	 * FIFO queue of unsettled stop() entries awaiting async flush events
+	 */
+	private _pendingStops: PendingStop[] = [];
+
+	/**
+	 * Whether shared MediaRecorder stop listeners are currently attached
+	 */
+	private _stopListenersAttached = false;
 
 	readonly input: Gain;
 	readonly output: undefined;
@@ -153,14 +169,110 @@ export class Recorder extends ToneAudioNode<RecorderOptions> {
 	}
 
 	/**
-	 * Clean up listeners and resolve all unsettled start()/stop() promises.
+	 * Combine recorded chunks into a single Blob.
 	 */
-	private _cleanupPending(): void {
-		const cleanups = Array.from(this._pendingCleanups);
-		this._pendingCleanups.clear();
+	private _createBlob(chunks: Blob[]): Blob {
+		if (chunks.length === 1) {
+			return chunks[0];
+		}
+		const type =
+			this._recorder.mimeType ||
+			chunks.find((chunk) => chunk.type)?.type ||
+			"";
+		return new Blob(chunks, { type });
+	}
+
+	private _handleStopData = (blobEvent: BlobEvent): void => {
+		const head = this._pendingStops[0];
+		if (head && blobEvent.data) {
+			head.chunks.push(blobEvent.data);
+		}
+	};
+
+	private _handleStopEvent = (): void => {
+		const head = this._pendingStops.shift();
+		if (this._pendingStops.length === 0) {
+			this._detachStopListeners();
+		}
+		if (head) {
+			head.resolve(this._createBlob(head.chunks));
+		}
+	};
+
+	private _handleStopError = (errEvent: Event): void => {
+		const head = this._pendingStops.shift();
+		if (this._pendingStops.length === 0) {
+			this._detachStopListeners();
+		}
+		if (head) {
+			head.reject(this._errorFromEvent(errEvent));
+		}
+	};
+
+	private _attachStopListeners(): void {
+		if (this._stopListenersAttached) {
+			return;
+		}
+		this._stopListenersAttached = true;
+		this._recorder.addEventListener(
+			"dataavailable",
+			this._handleStopData,
+			false
+		);
+		this._recorder.addEventListener("stop", this._handleStopEvent, false);
+		this._recorder.addEventListener("error", this._handleStopError, false);
+	}
+
+	private _detachStopListeners(): void {
+		if (!this._stopListenersAttached) {
+			return;
+		}
+		this._stopListenersAttached = false;
+		this._recorder.removeEventListener(
+			"dataavailable",
+			this._handleStopData,
+			false
+		);
+		this._recorder.removeEventListener(
+			"stop",
+			this._handleStopEvent,
+			false
+		);
+		this._recorder.removeEventListener(
+			"error",
+			this._handleStopError,
+			false
+		);
+	}
+
+	/**
+	 * Clean up listeners and resolve all unsettled start()/resume() promises.
+	 */
+	private _cleanupPendingStarts(): void {
+		const cleanups = Array.from(this._pendingStartCleanups);
+		this._pendingStartCleanups.clear();
 		cleanups.forEach((cleanup) => {
 			cleanup();
 		});
+	}
+
+	/**
+	 * Clean up listeners and resolve all unsettled stop() promises.
+	 */
+	private _cleanupPendingStops(): void {
+		const pendingStops = this._pendingStops.splice(0);
+		this._detachStopListeners();
+		pendingStops.forEach((entry) => {
+			entry.resolve(this._createBlob(entry.chunks));
+		});
+	}
+
+	/**
+	 * Clean up listeners and resolve all unsettled start()/stop() promises.
+	 */
+	private _cleanupPending(): void {
+		this._cleanupPendingStarts();
+		this._cleanupPendingStops();
 	}
 
 	/**
@@ -188,12 +300,12 @@ export class Recorder extends ToneAudioNode<RecorderOptions> {
 			const cleanup = () => {
 				this._recorder.removeEventListener(event, handleStart, false);
 				this._recorder.removeEventListener("error", handleError, false);
-				this._pendingCleanups.delete(disposeCleanup);
+				this._pendingStartCleanups.delete(disposeCleanup);
 			};
 
 			this._recorder.addEventListener(event, handleStart, false);
 			this._recorder.addEventListener("error", handleError, false);
-			this._pendingCleanups.add(disposeCleanup);
+			this._pendingStartCleanups.add(disposeCleanup);
 
 			try {
 				if (isStopped) {
@@ -215,56 +327,26 @@ export class Recorder extends ToneAudioNode<RecorderOptions> {
 	async stop(): Promise<Blob> {
 		assert(!this.disposed, "Recorder is disposed");
 		assert(this.state !== "stopped", "Recorder is not started");
-		this._cleanupPending();
+		this._cleanupPendingStarts();
 		return await new Promise<Blob>((resolve, reject) => {
-			const chunks: Blob[] = [];
-			const createBlob = (): Blob => {
-				if (chunks.length === 1) {
-					return chunks[0];
-				}
-				const type =
-					this._recorder.mimeType ||
-					chunks.find((chunk) => chunk.type)?.type ||
-					"";
-				return new Blob(chunks, { type });
+			const entry: PendingStop = {
+				chunks: [],
+				resolve,
+				reject,
 			};
-			const disposeCleanup = () => {
-				cleanup();
-				resolve(createBlob());
-			};
-			const handleData = (blobEvent: BlobEvent) => {
-				if (blobEvent.data) {
-					chunks.push(blobEvent.data);
-				}
-			};
-			const handleStop = () => {
-				cleanup();
-				resolve(createBlob());
-			};
-			const handleError = (errEvent: Event) => {
-				cleanup();
-				reject(this._errorFromEvent(errEvent));
-			};
-			const cleanup = () => {
-				this._recorder.removeEventListener(
-					"dataavailable",
-					handleData,
-					false
-				);
-				this._recorder.removeEventListener("stop", handleStop, false);
-				this._recorder.removeEventListener("error", handleError, false);
-				this._pendingCleanups.delete(disposeCleanup);
-			};
-
-			this._recorder.addEventListener("dataavailable", handleData, false);
-			this._recorder.addEventListener("stop", handleStop, false);
-			this._recorder.addEventListener("error", handleError, false);
-			this._pendingCleanups.add(disposeCleanup);
+			this._pendingStops.push(entry);
+			this._attachStopListeners();
 
 			try {
 				this._recorder.stop();
 			} catch (err) {
-				cleanup();
+				const index = this._pendingStops.indexOf(entry);
+				if (index !== -1) {
+					this._pendingStops.splice(index, 1);
+				}
+				if (this._pendingStops.length === 0) {
+					this._detachStopListeners();
+				}
 				reject(err);
 			}
 		});

@@ -507,5 +507,330 @@ describe("Recorder", () => {
 				rec.dispose();
 			}
 		});
+
+		const stubAsyncRecorder = (recorder: MediaRecorder) => {
+			let state: RecordingState = "inactive";
+			sinon.stub(recorder, "state").get(() => state);
+			sinon.stub(recorder, "start").callsFake(() => {
+				state = "recording";
+			});
+			sinon.stub(recorder, "pause").callsFake(() => {
+				state = "paused";
+			});
+			sinon.stub(recorder, "resume").callsFake(() => {
+				state = "recording";
+			});
+			const stopStub = sinon.stub(recorder, "stop").callsFake(() => {
+				state = "inactive";
+			});
+			const addSpy = sinon.spy(recorder, "addEventListener");
+			const removeSpy = sinon.spy(recorder, "removeEventListener");
+			return { stopStub, addSpy, removeSpy };
+		};
+
+		const assertNoListenerLeak = (
+			addSpy: sinon.SinonSpy,
+			removeSpy: sinon.SinonSpy
+		): void => {
+			const added = new Map<string, unknown[]>();
+			addSpy.getCalls().forEach((call) => {
+				const key = `${String(call.args[0])}:${Boolean(call.args[2])}`;
+				const list = added.get(key) ?? [];
+				list.push(call.args[1]);
+				added.set(key, list);
+			});
+			removeSpy.getCalls().forEach((call) => {
+				const key = `${String(call.args[0])}:${Boolean(call.args[2])}`;
+				const list = added.get(key);
+				expect(list, `unexpected removeEventListener(${key})`).to.not.be
+					.undefined;
+				if (list) {
+					const idx = list.indexOf(call.args[1]);
+					expect(
+						idx,
+						`unmatched removeEventListener(${key})`
+					).to.not.equal(-1);
+					list.splice(idx, 1);
+				}
+			});
+			added.forEach((list, key) => {
+				expect(list.length, `leaked listener(s) for ${key}`).to.equal(
+					0
+				);
+			});
+		};
+
+		it("isolates rapid stop-start-stop takes in FIFO order without listener leaks", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				const { addSpy, removeSpy } = stubAsyncRecorder(
+					internals._recorder
+				);
+
+				const s1 = rec.start();
+				let t1Settled = false;
+				const t1 = rec.stop().then((blob) => {
+					t1Settled = true;
+					return blob;
+				});
+				const s2 = rec.start();
+				let t2Settled = false;
+				const t2 = rec.stop().then((blob) => {
+					t2Settled = true;
+					return blob;
+				});
+
+				await s1;
+				await s2;
+				await Promise.resolve();
+				expect(
+					t1Settled,
+					"take 1 must not resolve prematurely on take 2 stop()"
+				).to.equal(false);
+				expect(t2Settled).to.equal(false);
+
+				const take1Blob = new Blob(["take-1-audio"], {
+					type: "audio/webm",
+				});
+				const take2Blob = new Blob(["take-2-audio"], {
+					type: "audio/webm",
+				});
+
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: take1Blob })
+				);
+				await Promise.resolve();
+				expect(t1Settled).to.equal(false);
+
+				internals._recorder.dispatchEvent(new Event("stop"));
+				const resolved1 = await t1;
+				expect(resolved1).to.equal(take1Blob);
+				expect(await resolved1.text()).to.equal("take-1-audio");
+				expect(t2Settled).to.equal(false);
+
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: take2Blob })
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+				const resolved2 = await t2;
+				expect(resolved2).to.equal(take2Blob);
+				expect(await resolved2.text()).to.equal("take-2-audio");
+
+				expect(
+					addSpy
+						.getCalls()
+						.filter((call) => call.args[0] === "dataavailable")
+						.length
+				).to.equal(1);
+				assertNoListenerLeak(addSpy, removeSpy);
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
+		});
+
+		it("preserves FIFO isolation across 3 rapid multi-chunk sequential takes", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				const { addSpy, removeSpy } = stubAsyncRecorder(
+					internals._recorder
+				);
+
+				const s1 = rec.start();
+				const t1 = rec.stop();
+				const s2 = rec.start();
+				rec.pause();
+				const s2Resume = rec.start();
+				const t2 = rec.stop();
+				const s3 = rec.start();
+				const t3 = rec.stop();
+
+				await Promise.all([s1, s2, s2Resume, s3]);
+
+				// Flush take 1 (2 chunks)
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["take1-"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["part2"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+
+				// Flush take 2 (3 chunks)
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["take2-"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["mid-"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["end"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+
+				// Flush take 3 (single chunk)
+				const take3Only = new Blob(["take3-single"], {
+					type: "audio/webm",
+				});
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: take3Only })
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+
+				const [blob1, blob2, blob3] = await Promise.all([t1, t2, t3]);
+				expect(await blob1.text()).to.equal("take1-part2");
+				expect(await blob2.text()).to.equal("take2-mid-end");
+				expect(blob3).to.equal(take3Only);
+				expect(await blob3.text()).to.equal("take3-single");
+
+				assertNoListenerLeak(addSpy, removeSpy);
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
+		});
+
+		it("resolves all pending FIFO stop entries and detaches listeners on dispose", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				const { addSpy, removeSpy } = stubAsyncRecorder(
+					internals._recorder
+				);
+
+				const s1 = rec.start();
+				const t1 = rec.stop();
+				const partialChunk = new Blob(["partial-1"], {
+					type: "audio/webm",
+				});
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: partialChunk })
+				);
+
+				const s2 = rec.start();
+				const t2 = rec.stop();
+
+				rec.dispose();
+				rec.dispose();
+
+				await Promise.all([s1, s2]);
+				const [blob1, blob2] = await Promise.all([t1, t2]);
+				expect(blob1).to.equal(partialChunk);
+				expect(await blob1.text()).to.equal("partial-1");
+				expect(blob2).to.be.instanceOf(Blob);
+				expect(blob2.size).to.equal(0);
+
+				expect(
+					removeSpy
+						.getCalls()
+						.map((c) => c.args[0])
+						.filter(
+							(e) =>
+								e === "dataavailable" ||
+								e === "stop" ||
+								e === "error"
+						)
+				).to.include.members(["dataavailable", "stop", "error"]);
+				assertNoListenerLeak(addSpy, removeSpy);
+
+				// Late events after dispose are ignored safely
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", {
+						data: new Blob(["late"], { type: "audio/webm" }),
+					})
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
+		});
+
+		it("preserves queued stop entries when a later stop throws or head stop errors", async () => {
+			type RecorderInternals = { _recorder: MediaRecorder };
+			const rec = new Recorder();
+			const internals = rec as unknown as RecorderInternals;
+			try {
+				const { stopStub, addSpy, removeSpy } = stubAsyncRecorder(
+					internals._recorder
+				);
+
+				// 1. Sync throw on second stop() leaves first pending stop intact
+				const s1 = rec.start();
+				const t1 = rec.stop();
+				const s2 = rec.start();
+				const syncErr = new Error("second stop failed");
+				stopStub.onSecondCall().throws(syncErr);
+				let syncCaught: unknown;
+				try {
+					await rec.stop();
+				} catch (err) {
+					syncCaught = err;
+				}
+				expect(syncCaught).to.equal(syncErr);
+				await Promise.all([s1, s2]);
+
+				const take1Blob = new Blob(["first-survived"], {
+					type: "audio/webm",
+				});
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: take1Blob })
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+				expect(await t1).to.equal(take1Blob);
+				assertNoListenerLeak(addSpy, removeSpy);
+
+				// 2. Async error rejects only the head pending stop; next stop resolves
+				sinon.restore();
+				const { addSpy: addSpy2, removeSpy: removeSpy2 } =
+					stubAsyncRecorder(internals._recorder);
+
+				const s3 = rec.start();
+				const errStop = rec.stop();
+				const s4 = rec.start();
+				const okStop = rec.stop();
+				await Promise.all([s3, s4]);
+
+				const mediaErr = new DOMException("head stop failed");
+				internals._recorder.dispatchEvent(
+					new ErrorEvent("error", { error: mediaErr })
+				);
+				let headCaught: unknown;
+				try {
+					await errStop;
+				} catch (err) {
+					headCaught = err;
+				}
+				expect(headCaught).to.equal(mediaErr);
+
+				const take3Blob = new Blob(["tail-survived"], {
+					type: "audio/webm",
+				});
+				internals._recorder.dispatchEvent(
+					new BlobEvent("dataavailable", { data: take3Blob })
+				);
+				internals._recorder.dispatchEvent(new Event("stop"));
+				expect(await okStop).to.equal(take3Blob);
+				assertNoListenerLeak(addSpy2, removeSpy2);
+			} finally {
+				sinon.restore();
+				rec.dispose();
+			}
+		});
 	});
 });
