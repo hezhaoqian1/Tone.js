@@ -392,7 +392,9 @@ export abstract class TimeBaseClass<
 			case "s":
 				return type.toSeconds() as Type;
 			case "i":
-				return type.toTicks() as Type;
+				return type.context === this.context
+					? (type.toTicks() as Type)
+					: this._secondsToUnits(type.toSeconds());
 			case "hz":
 				return type.toFrequency() as Type;
 			case "midi":
