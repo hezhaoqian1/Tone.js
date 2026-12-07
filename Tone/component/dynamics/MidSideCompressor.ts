@@ -55,21 +55,39 @@ export class MidSideCompressor extends ToneAudioNode<MidSideCompressorOptions> {
 		);
 		super(options);
 
-		this._midSideSplit = this.input = new MidSideSplit({
-			context: this.context,
-		});
-		this._midSideMerge = this.output = new MidSideMerge({
-			context: this.context,
-		});
-		this.mid = new Compressor(
-			Object.assign(options.mid, { context: this.context })
-		);
-		this.side = new Compressor(
-			Object.assign(options.side, { context: this.context })
-		);
+		let midSideSplit: MidSideSplit | undefined;
+		let midSideMerge: MidSideMerge | undefined;
+		let mid: Compressor | undefined;
+		let side: Compressor | undefined;
+		try {
+			midSideSplit = new MidSideSplit({
+				context: this.context,
+			});
+			midSideMerge = new MidSideMerge({
+				context: this.context,
+			});
+			mid = new Compressor(
+				Object.assign(options.mid, { context: this.context })
+			);
+			side = new Compressor(
+				Object.assign(options.side, { context: this.context })
+			);
 
-		this._midSideSplit.mid.chain(this.mid, this._midSideMerge.mid);
-		this._midSideSplit.side.chain(this.side, this._midSideMerge.side);
+			midSideSplit.mid.chain(mid, midSideMerge.mid);
+			midSideSplit.side.chain(side, midSideMerge.side);
+		} catch (err) {
+			mid?.dispose();
+			side?.dispose();
+			midSideSplit?.dispose();
+			midSideMerge?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._midSideSplit = this.input = midSideSplit;
+		this._midSideMerge = this.output = midSideMerge;
+		this.mid = mid;
+		this.side = side;
 		readOnly(this, ["mid", "side"]);
 	}
 

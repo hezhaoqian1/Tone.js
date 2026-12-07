@@ -47,15 +47,24 @@ export class FeedbackDelay extends FeedbackEffect<FeedbackDelayOptions> {
 		);
 		super(options);
 
-		this._delayNode = new Delay({
-			context: this.context,
-			delayTime: options.delayTime,
-			maxDelay: options.maxDelay,
-		});
-		this.delayTime = this._delayNode.delayTime;
+		let delayNode: Delay | undefined;
+		try {
+			delayNode = new Delay({
+				context: this.context,
+				delayTime: options.delayTime,
+				maxDelay: options.maxDelay,
+			});
 
-		// connect it up
-		this.connectEffect(this._delayNode);
+			// connect it up
+			this.connectEffect(delayNode);
+		} catch (err) {
+			delayNode?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._delayNode = delayNode;
+		this.delayTime = this._delayNode.delayTime;
 		readOnly(this, "delayTime");
 	}
 

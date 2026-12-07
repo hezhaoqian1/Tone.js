@@ -77,28 +77,49 @@ export class MultibandCompressor extends ToneAudioNode<MultibandCompressorOption
 		);
 		super(options);
 
-		this._splitter = this.input = new MultibandSplit({
-			context: this.context,
-			lowFrequency: options.lowFrequency,
-			highFrequency: options.highFrequency,
-		});
+		let splitter: MultibandSplit | undefined;
+		let output: Gain | undefined;
+		let low: Compressor | undefined;
+		let mid: Compressor | undefined;
+		let high: Compressor | undefined;
+		try {
+			splitter = new MultibandSplit({
+				context: this.context,
+				lowFrequency: options.lowFrequency,
+				highFrequency: options.highFrequency,
+			});
+			output = new Gain({ context: this.context });
+			low = new Compressor(
+				Object.assign(options.low, { context: this.context })
+			);
+			mid = new Compressor(
+				Object.assign(options.mid, { context: this.context })
+			);
+			high = new Compressor(
+				Object.assign(options.high, { context: this.context })
+			);
+
+			// connect the compressor
+			splitter.low.chain(low, output);
+			splitter.mid.chain(mid, output);
+			splitter.high.chain(high, output);
+		} catch (err) {
+			splitter?.dispose();
+			low?.dispose();
+			mid?.dispose();
+			high?.dispose();
+			output?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._splitter = this.input = splitter;
 		this.lowFrequency = this._splitter.lowFrequency;
 		this.highFrequency = this._splitter.highFrequency;
-		this.output = new Gain({ context: this.context });
-		this.low = new Compressor(
-			Object.assign(options.low, { context: this.context })
-		);
-		this.mid = new Compressor(
-			Object.assign(options.mid, { context: this.context })
-		);
-		this.high = new Compressor(
-			Object.assign(options.high, { context: this.context })
-		);
-
-		// connect the compressor
-		this._splitter.low.chain(this.low, this.output);
-		this._splitter.mid.chain(this.mid, this.output);
-		this._splitter.high.chain(this.high, this.output);
+		this.output = output;
+		this.low = low;
+		this.mid = mid;
+		this.high = high;
 
 		readOnly(this, ["high", "mid", "low", "highFrequency", "lowFrequency"]);
 	}

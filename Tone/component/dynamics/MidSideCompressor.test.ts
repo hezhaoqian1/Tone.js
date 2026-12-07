@@ -2,6 +2,8 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
 import { MidSideCompressor } from "./MidSideCompressor.js";
 
 describe("MidSideCompressor", () => {
@@ -52,6 +54,46 @@ describe("MidSideCompressor", () => {
 			expect(comp.side.release.value).be.closeTo(0.5, 0.01);
 			expect(comp.side.attack.value).be.closeTo(0.03, 0.01);
 			comp.dispose();
+		});
+
+		it("disposes internal nodes and leaves no pending statechange listeners if constructor throws on a suspended context", async () => {
+			const rawContext = createAudioContext();
+			await rawContext.suspend();
+			const context = new Context({
+				context: rawContext,
+				clockSource: "offline",
+			});
+			try {
+				expect(context.state).to.equal("suspended");
+				const statechangeCount = () =>
+					(
+						context as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				expect(statechangeCount()).to.equal(0);
+				expect(
+					() =>
+						new MidSideCompressor({
+							context,
+							mid: { ratio: 50 },
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+
+				expect(
+					() =>
+						new MidSideCompressor({
+							context,
+							side: { ratio: 50 },
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+			} finally {
+				await context.close();
+				context.dispose();
+			}
 		});
 	});
 });

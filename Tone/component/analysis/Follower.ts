@@ -57,13 +57,25 @@ export class Follower extends ToneAudioNode<FollowerOptions> {
 		);
 		super(options);
 
-		this._abs = this.input = new Abs({ context: this.context });
-		this._lowpass = this.output = new OnePoleFilter({
-			context: this.context,
-			frequency: 1 / this.toSeconds(options.smoothing),
-			type: "lowpass",
-		});
-		this._abs.connect(this._lowpass);
+		let abs: Abs | undefined;
+		let lowpass: OnePoleFilter | undefined;
+		try {
+			abs = new Abs({ context: this.context });
+			lowpass = new OnePoleFilter({
+				context: this.context,
+				frequency: 1 / this.toSeconds(options.smoothing),
+				type: "lowpass",
+			});
+			abs.connect(lowpass);
+		} catch (err) {
+			abs?.dispose();
+			lowpass?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._abs = this.input = abs;
+		this._lowpass = this.output = lowpass;
 		this._smoothing = options.smoothing;
 	}
 
@@ -80,8 +92,11 @@ export class Follower extends ToneAudioNode<FollowerOptions> {
 		return this._smoothing;
 	}
 	set smoothing(smoothing) {
+		if (this.disposed) {
+			return;
+		}
+		this._lowpass.frequency = 1 / this.toSeconds(smoothing);
 		this._smoothing = smoothing;
-		this._lowpass.frequency = 1 / this.toSeconds(this.smoothing);
 	}
 
 	dispose(): this {

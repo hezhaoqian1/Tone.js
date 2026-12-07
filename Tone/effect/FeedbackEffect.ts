@@ -42,17 +42,25 @@ export abstract class FeedbackEffect<
 	constructor(options: FeedbackEffectOptions) {
 		super(options);
 
-		this._feedbackGain = new Gain({
-			context: this.context,
-			gain: options.feedback,
-			units: "normalRange",
-		});
+		let feedbackGain: Gain<"normalRange"> | undefined;
+		try {
+			feedbackGain = new Gain({
+				context: this.context,
+				gain: options.feedback,
+				units: "normalRange",
+			});
 
+			// the feedback loop
+			this.effectReturn.chain(feedbackGain, this.effectSend);
+		} catch (err) {
+			feedbackGain?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._feedbackGain = feedbackGain;
 		this.feedback = this._feedbackGain.gain;
 		readOnly(this, "feedback");
-
-		// the feedback loop
-		this.effectReturn.chain(this._feedbackGain, this.effectSend);
 	}
 
 	static getDefaults(): FeedbackEffectOptions {

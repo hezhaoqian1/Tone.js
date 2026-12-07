@@ -3,6 +3,8 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { Follower } from "./Follower.js";
 
@@ -100,6 +102,82 @@ describe("Follower", () => {
 				const follower = new Follower().toDestination();
 				input.connect(follower);
 			});
+		});
+
+		it("disposes internal Abs WaveShaper without leaking statechange listeners if constructor throws on a suspended context", async () => {
+			const rawContext = createAudioContext();
+			await rawContext.suspend();
+			const context = new Context({
+				context: rawContext,
+				clockSource: "offline",
+			});
+			try {
+				expect(context.state).to.equal("suspended");
+				const statechangeCount = () =>
+					(
+						context as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				expect(statechangeCount()).to.equal(0);
+				expect(
+					() =>
+						new Follower({
+							context,
+							smoothing: 0,
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+
+				expect(
+					() =>
+						new Follower({
+							context,
+							smoothing: -0.1,
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+
+				expect(
+					() =>
+						new Follower({
+							context,
+							smoothing: NaN,
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+			} finally {
+				await context.close();
+				context.dispose();
+			}
+		});
+
+		it("validates smoothing before mutating and ignores smoothing writes after dispose", () => {
+			const follower = new Follower(0.1);
+			try {
+				expect(() => {
+					follower.smoothing = 0;
+				}).to.throw(RangeError);
+				expect(follower.smoothing).to.equal(0.1);
+
+				expect(() => {
+					follower.smoothing = -0.1;
+				}).to.throw(RangeError);
+				expect(follower.smoothing).to.equal(0.1);
+
+				expect(() => {
+					follower.smoothing = NaN;
+				}).to.throw(RangeError);
+				expect(follower.smoothing).to.equal(0.1);
+			} finally {
+				follower.dispose();
+			}
+
+			expect(() => {
+				follower.smoothing = 0.2;
+			}).to.not.throw();
+			expect(follower.smoothing).to.equal(0.1);
 		});
 	});
 });

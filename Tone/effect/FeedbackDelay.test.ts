@@ -3,6 +3,8 @@ import { expect } from "chai";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
+import { createAudioContext } from "../core/context/AudioContext.js";
+import { Context } from "../core/context/Context.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { FeedbackDelay } from "./FeedbackDelay.js";
 import { FeedbackEffect } from "./FeedbackEffect.js";
@@ -73,6 +75,59 @@ describe("FeedbackDelay", () => {
 			feedbackDelay.feedback.value = 0.22;
 			expect(feedbackDelay.feedback.value).to.be.closeTo(0.22, 0.001);
 			feedbackDelay.dispose();
+		});
+
+		it("disposes parent and partial nodes without leaking statechange listeners if constructor throws on a suspended context", async () => {
+			const rawContext = createAudioContext();
+			await rawContext.suspend();
+			const context = new Context({
+				context: rawContext,
+				clockSource: "offline",
+			});
+			try {
+				expect(context.state).to.equal("suspended");
+				const statechangeCount = () =>
+					(
+						context as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				expect(statechangeCount()).to.equal(0);
+				let maxDelayErr: unknown;
+				try {
+					new FeedbackDelay({
+						context,
+						delayTime: 180,
+					});
+				} catch (err) {
+					maxDelayErr = err;
+				}
+				expect(maxDelayErr).to.not.equal(undefined);
+				expect(maxDelayErr).to.not.be.instanceOf(TypeError);
+				expect(statechangeCount()).to.equal(0);
+
+				expect(
+					() =>
+						new FeedbackDelay({
+							context,
+							delayTime: -0.1,
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+
+				expect(
+					() =>
+						new FeedbackDelay({
+							context,
+							feedback: 2,
+						})
+				).to.throw(RangeError);
+				expect(statechangeCount()).to.equal(0);
+			} finally {
+				await context.close();
+				context.dispose();
+			}
 		});
 	});
 });

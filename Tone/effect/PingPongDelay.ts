@@ -64,39 +64,57 @@ export class PingPongDelay extends StereoXFeedbackEffect<PingPongDelayOptions> {
 		);
 		super(options);
 
-		const maxDelay = Math.max(
-			this.toSeconds(options.maxDelay),
-			this.toSeconds(options.delayTime)
-		);
-		this._leftDelay = new Delay({
-			context: this.context,
-			maxDelay,
-		});
-		this._rightDelay = new Delay({
-			context: this.context,
-			maxDelay,
-		});
-		this._rightPreDelay = new Delay({
-			context: this.context,
-			maxDelay,
-		});
-		this.delayTime = new Signal({
-			context: this.context,
-			units: "time",
-			value: options.delayTime,
-		});
+		let leftDelay: Delay | undefined;
+		let rightDelay: Delay | undefined;
+		let rightPreDelay: Delay | undefined;
+		let delayTime: Signal<"time"> | undefined;
+		try {
+			const maxDelay = Math.max(
+				this.toSeconds(options.maxDelay),
+				this.toSeconds(options.delayTime)
+			);
+			leftDelay = new Delay({
+				context: this.context,
+				maxDelay,
+			});
+			rightDelay = new Delay({
+				context: this.context,
+				maxDelay,
+			});
+			rightPreDelay = new Delay({
+				context: this.context,
+				maxDelay,
+			});
+			delayTime = new Signal({
+				context: this.context,
+				units: "time",
+				value: options.delayTime,
+			});
 
-		// connect it up
-		this.connectEffectLeft(this._leftDelay);
-		this.connectEffectRight(this._rightPreDelay, this._rightDelay);
-		this.delayTime.fan(
-			this._leftDelay.delayTime,
-			this._rightDelay.delayTime,
-			this._rightPreDelay.delayTime
-		);
-		// rearranged the feedback to be after the rightPreDelay
-		this._feedbackL.disconnect();
-		this._feedbackL.connect(this._rightDelay);
+			// connect it up
+			this.connectEffectLeft(leftDelay);
+			this.connectEffectRight(rightPreDelay, rightDelay);
+			delayTime.fan(
+				leftDelay.delayTime,
+				rightDelay.delayTime,
+				rightPreDelay.delayTime
+			);
+			// rearranged the feedback to be after the rightPreDelay
+			this._feedbackL.disconnect();
+			this._feedbackL.connect(rightDelay);
+		} catch (err) {
+			leftDelay?.dispose();
+			rightDelay?.dispose();
+			rightPreDelay?.dispose();
+			delayTime?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._leftDelay = leftDelay;
+		this._rightDelay = rightDelay;
+		this._rightPreDelay = rightPreDelay;
+		this.delayTime = delayTime;
 		readOnly(this, ["delayTime"]);
 	}
 
