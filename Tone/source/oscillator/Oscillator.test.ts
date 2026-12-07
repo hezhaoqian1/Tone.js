@@ -13,7 +13,10 @@ import { Context } from "../../core/context/Context.js";
 import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Oscillator } from "./Oscillator.js";
-import { ToneOscillatorType } from "./OscillatorInterface.js";
+import {
+	ToneOscillatorConstructorOptions,
+	ToneOscillatorType,
+} from "./OscillatorInterface.js";
 import { ToneOscillatorNode } from "./ToneOscillatorNode.js";
 
 describe("Oscillator", () => {
@@ -210,6 +213,273 @@ describe("Oscillator", () => {
 			osc4.dispose();
 			context44k.dispose();
 			context48k.dispose();
+		});
+
+		it("preserves partialCount, partials, and waveform on custom periodic wave cache hit", async () => {
+			const createWave = sinon.spy(
+				OfflineContext.prototype,
+				"createPeriodicWave"
+			);
+			const ctx = new OfflineContext(1, 0.01, 44100);
+			let osc1: Oscillator | undefined;
+			let osc2: Oscillator | undefined;
+			let oscExplicit: Oscillator | undefined;
+			try {
+				osc1 = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5, 0.25],
+					type: "custom",
+				});
+				osc2 = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5, 0.25],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(1);
+				expect(osc1.partialCount).to.equal(3);
+				expect(osc1.partials).to.deep.equal([1, 0.5, 0.25]);
+				expect(osc2.partialCount).to.equal(3);
+				expect(osc2.partials).to.deep.equal([1, 0.5, 0.25]);
+
+				const wave1 = await osc1.asArray(128);
+				const wave2 = await osc2.asArray(128);
+				let maxAmp2 = 0;
+				let maxDiff = 0;
+				for (let i = 0; i < wave1.length; i++) {
+					maxAmp2 = Math.max(maxAmp2, Math.abs(wave2[i]));
+					maxDiff = Math.max(maxDiff, Math.abs(wave1[i] - wave2[i]));
+				}
+				expect(maxAmp2).to.be.greaterThan(0.1);
+				expect(maxDiff).to.be.lessThan(1e-6);
+
+				osc2.type = "sine";
+				expect(osc2.partialCount).to.equal(0);
+				osc2.type = "custom";
+				expect(osc2.partialCount).to.equal(3);
+				expect(osc2.partials).to.deep.equal([1, 0.5, 0.25]);
+
+				oscExplicit = new Oscillator({
+					context: ctx,
+					partialCount: 9,
+					partials: [1, 0.5, 0.25],
+					type: "custom",
+				} as unknown as Partial<ToneOscillatorConstructorOptions>);
+				expect(oscExplicit.partialCount).to.equal(3);
+				expect(oscExplicit.partials).to.deep.equal([1, 0.5, 0.25]);
+			} finally {
+				osc1?.dispose();
+				osc2?.dispose();
+				oscExplicit?.dispose();
+				ctx.dispose();
+			}
+		});
+
+		it("updates partialCount when resizing custom partials onto a cached entry or empty partials", () => {
+			const createWave = sinon.spy(
+				OfflineContext.prototype,
+				"createPeriodicWave"
+			);
+			const ctx = new OfflineContext(1, 0.01, 44100);
+			let cachedEmpty: Oscillator | undefined;
+			let cachedEmptyHit: Oscillator | undefined;
+			let cachedTwo: Oscillator | undefined;
+			let cachedFour: Oscillator | undefined;
+			let osc: Oscillator | undefined;
+			try {
+				cachedEmpty = new Oscillator({
+					context: ctx,
+					partials: [],
+					type: "custom",
+				});
+				cachedEmptyHit = new Oscillator({
+					context: ctx,
+					partials: [],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(1);
+				expect(cachedEmptyHit.partialCount).to.equal(0);
+				expect(cachedEmptyHit.partials).to.deep.equal([]);
+
+				cachedTwo = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5],
+					type: "custom",
+				});
+				cachedFour = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5, 0, 0],
+					type: "custom",
+				});
+				osc = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5, 0.25],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(4);
+
+				osc.partialCount = 2;
+				expect(createWave.callCount).to.equal(4);
+				expect(osc.partialCount).to.equal(2);
+				expect(osc.partials).to.deep.equal([1, 0.5]);
+
+				osc.partialCount = 4;
+				expect(createWave.callCount).to.equal(4);
+				expect(osc.partialCount).to.equal(4);
+				expect(osc.partials).to.deep.equal([1, 0.5, 0, 0]);
+
+				osc.partialCount = 0;
+				expect(createWave.callCount).to.equal(4);
+				expect(osc.partialCount).to.equal(0);
+				expect(osc.partials).to.deep.equal([]);
+			} finally {
+				cachedEmpty?.dispose();
+				cachedEmptyHit?.dispose();
+				cachedTwo?.dispose();
+				cachedFour?.dispose();
+				osc?.dispose();
+				ctx.dispose();
+			}
+		});
+
+		it("does not match non-custom cache entries for custom waveforms", () => {
+			const createWave = sinon.spy(
+				OfflineContext.prototype,
+				"createPeriodicWave"
+			);
+			const ctx = new OfflineContext(1, 0.01, 44100);
+			let sineOsc: Oscillator | undefined;
+			let customOsc: Oscillator | undefined;
+			try {
+				sineOsc = new Oscillator({
+					context: ctx,
+					phase: 90,
+					type: "sine",
+				});
+				expect(createWave.callCount).to.equal(1);
+				expect(sineOsc.partialCount).to.equal(0);
+
+				const customPartials = new Array<number>(2047).fill(0);
+				customPartials[0] = 1;
+				customOsc = new Oscillator({
+					context: ctx,
+					partials: customPartials,
+					phase: 90,
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(2);
+				expect(customOsc.partialCount).to.equal(2047);
+				expect(customOsc.partials.length).to.equal(2047);
+			} finally {
+				sineOsc?.dispose();
+				customOsc?.dispose();
+				ctx.dispose();
+			}
+		});
+
+		it("clones caller partials in constructor, setter, and cache so external mutation cannot poison the cache", async () => {
+			const createWave = sinon.spy(
+				OfflineContext.prototype,
+				"createPeriodicWave"
+			);
+			const ctx = new OfflineContext(1, 0.01, 44100);
+			let osc1: Oscillator | undefined;
+			let oscMutated: Oscillator | undefined;
+			let oscSame: Oscillator | undefined;
+			let oscSet: Oscillator | undefined;
+			let oscSetMutated: Oscillator | undefined;
+			let oscEmpty: Oscillator | undefined;
+			try {
+				const ctorPartials = [1, 0.5];
+				osc1 = new Oscillator({
+					context: ctx,
+					partials: ctorPartials,
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(1);
+
+				ctorPartials[0] = 0;
+				expect(osc1.partials).to.deep.equal([1, 0.5]);
+
+				oscMutated = new Oscillator({
+					context: ctx,
+					partials: [0, 0.5],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(2);
+				expect(oscMutated.partialCount).to.equal(2);
+				expect(oscMutated.partials).to.deep.equal([0, 0.5]);
+
+				oscSame = new Oscillator({
+					context: ctx,
+					partials: [1, 0.5],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(2);
+				expect(oscSame.partialCount).to.equal(2);
+				expect(oscSame.partials).to.deep.equal([1, 0.5]);
+
+				const returnedPartials = oscSame.partials;
+				returnedPartials[0] = 99;
+				expect(oscSame.partials).to.deep.equal([1, 0.5]);
+
+				const cacheEntries = (
+					Oscillator as unknown as {
+						_periodicWaveCache: Array<{ partials: number[] }>;
+					}
+				)._periodicWaveCache;
+				const osc1Internal = (
+					osc1 as unknown as { _partials: number[] }
+				)._partials;
+				const oscSameInternal = (
+					oscSame as unknown as { _partials: number[] }
+				)._partials;
+				expect(osc1Internal === cacheEntries[0].partials).to.be.false;
+				expect(oscSameInternal === cacheEntries[0].partials).to.be
+					.false;
+				expect(osc1Internal === oscSameInternal).to.be.false;
+
+				const waveOrig = await oscSame.asArray(128);
+				const waveMut = await oscMutated.asArray(128);
+				let maxDiff = 0;
+				for (let i = 0; i < waveOrig.length; i++) {
+					maxDiff = Math.max(
+						maxDiff,
+						Math.abs(waveOrig[i] - waveMut[i])
+					);
+				}
+				expect(maxDiff).to.be.greaterThan(0.1);
+
+				const setterPartials = [1, 0.25];
+				oscSet = new Oscillator({ context: ctx });
+				oscSet.partials = setterPartials;
+				const callsAfterSet = createWave.callCount;
+				setterPartials[0] = 0;
+				expect(oscSet.partials).to.deep.equal([1, 0.25]);
+
+				oscSetMutated = new Oscillator({
+					context: ctx,
+					partials: [0, 0.25],
+					type: "custom",
+				});
+				expect(createWave.callCount).to.equal(callsAfterSet + 1);
+				expect(oscSetMutated.partials).to.deep.equal([0, 0.25]);
+
+				const emptyPartials: number[] = [];
+				oscEmpty = new Oscillator({ context: ctx });
+				oscEmpty.partials = emptyPartials;
+				emptyPartials.push(1, 0.5);
+				oscEmpty.type = "custom";
+				expect(oscEmpty.partialCount).to.equal(0);
+				expect(oscEmpty.partials).to.deep.equal([]);
+			} finally {
+				osc1?.dispose();
+				oscMutated?.dispose();
+				oscSame?.dispose();
+				oscSet?.dispose();
+				oscSetMutated?.dispose();
+				oscEmpty?.dispose();
+				ctx.dispose();
+			}
 		});
 	});
 

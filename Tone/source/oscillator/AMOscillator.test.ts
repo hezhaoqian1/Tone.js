@@ -2,9 +2,11 @@ import { expect } from "chai";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { AMOscillator } from "./AMOscillator.js";
+import { AMConstructorOptions } from "./OscillatorInterface.js";
 
 describe("AMOscillator", () => {
 	// run the common tests
@@ -67,6 +69,95 @@ describe("AMOscillator", () => {
 			osc.baseType = "square";
 			expect(osc.type).to.equal("square");
 			osc.dispose();
+		});
+
+		it("forwards custom partials in the constructor, preserves cache hits, and avoids caller aliasing", async () => {
+			const inputPartials = [1, 0.5, 0.125];
+			let am1: AMOscillator | undefined;
+			let am2: AMOscillator | undefined;
+			let amEmpty: AMOscillator | undefined;
+			try {
+				am1 = new AMOscillator({
+					partials: inputPartials,
+					type: "custom",
+				});
+				inputPartials[0] = 0;
+				am2 = new AMOscillator({
+					partials: [1, 0.5, 0.125],
+					type: "custom",
+				});
+				expect(am1.type).to.equal("custom");
+				expect(am1.partialCount).to.equal(3);
+				expect(am1.partials).to.deep.equal([1, 0.5, 0.125]);
+				expect(am2.partialCount).to.equal(3);
+				expect(am2.partials).to.deep.equal([1, 0.5, 0.125]);
+
+				const wave = await am2.asArray(256);
+				let wavePeak = 0;
+				for (let i = 0; i < wave.length; i++) {
+					wavePeak = Math.max(wavePeak, Math.abs(wave[i]));
+				}
+				expect(wavePeak).to.be.greaterThan(0.1);
+
+				const fromCtor = await Offline(() => {
+					new AMOscillator({
+						frequency: 220,
+						partials: [1, 0.5, 0.125],
+						type: "custom",
+					})
+						.toDestination()
+						.start(0);
+				}, 0.05);
+				const fromSetter = await Offline(() => {
+					const ref = new AMOscillator({
+						frequency: 220,
+					}).toDestination();
+					ref.partials = [1, 0.5, 0.125];
+					ref.start(0);
+				}, 0.05);
+				const ctorSamples = fromCtor.toArray()[0];
+				const setterSamples = fromSetter.toArray()[0];
+				let offlinePeak = 0;
+				let maxDiff = 0;
+				for (let i = 0; i < ctorSamples.length; i++) {
+					offlinePeak = Math.max(
+						offlinePeak,
+						Math.abs(ctorSamples[i])
+					);
+					maxDiff = Math.max(
+						maxDiff,
+						Math.abs(ctorSamples[i] - setterSamples[i])
+					);
+				}
+				expect(offlinePeak).to.be.greaterThan(0.1);
+				expect(maxDiff).to.be.lessThan(1e-6);
+
+				amEmpty = new AMOscillator({
+					partials: [],
+					type: "custom",
+				});
+				expect(amEmpty.type).to.equal("custom");
+				expect(amEmpty.partialCount).to.equal(0);
+				expect(amEmpty.partials).to.deep.equal([]);
+			} finally {
+				am1?.dispose();
+				am2?.dispose();
+				amEmpty?.dispose();
+			}
+		});
+
+		it("forwards partialCount in the constructor", () => {
+			const am = new AMOscillator({
+				partialCount: 3,
+				type: "sine",
+			} as unknown as Partial<AMConstructorOptions>);
+			try {
+				expect(am.type).to.equal("sine3");
+				expect(am.partialCount).to.equal(3);
+				expect(am.partials).to.deep.equal([1, 1, 1]);
+			} finally {
+				am.dispose();
+			}
 		});
 	});
 });

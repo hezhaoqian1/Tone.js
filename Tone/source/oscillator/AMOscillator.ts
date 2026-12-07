@@ -12,6 +12,7 @@ import {
 	AMOscillatorOptions,
 	generateWaveform,
 	NonCustomOscillatorType,
+	ToneOscillatorConstructorOptions,
 	ToneOscillatorInterface,
 	ToneOscillatorType,
 } from "./OscillatorInterface.js";
@@ -109,9 +110,11 @@ export class AMOscillator
 			detune: options.detune,
 			frequency: options.frequency,
 			onstop: () => this.onstop(this),
+			partialCount: options.partialCount,
+			partials: options.partials,
 			phase: options.phase,
 			type: options.type,
-		} as OscillatorOptions);
+		} as Partial<ToneOscillatorConstructorOptions>);
 		this.frequency = this._carrier.frequency;
 		this.detune = this._carrier.detune;
 

@@ -11,6 +11,7 @@ import {
 	FMOscillatorOptions,
 	generateWaveform,
 	NonCustomOscillatorType,
+	ToneOscillatorConstructorOptions,
 	ToneOscillatorInterface,
 	ToneOscillatorType,
 } from "./OscillatorInterface.js";
@@ -111,9 +112,11 @@ export class FMOscillator
 			detune: options.detune,
 			frequency: 0,
 			onstop: () => this.onstop(this),
+			partialCount: options.partialCount,
+			partials: options.partials,
 			phase: options.phase,
 			type: options.type,
-		} as OscillatorOptions);
+		} as Partial<ToneOscillatorConstructorOptions>);
 
 		this.detune = this._carrier.detune;
 

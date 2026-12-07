@@ -3,9 +3,11 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { CompareToFile } from "../../../test/helper/CompareToFile.js";
 import { connectFrom } from "../../../test/helper/Connect.js";
+import { Offline } from "../../../test/helper/Offline.js";
 import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { FMOscillator } from "./FMOscillator.js";
+import { FMConstructorOptions } from "./OscillatorInterface.js";
 
 describe("FMOscillator", () => {
 	// run the common tests
@@ -83,6 +85,99 @@ describe("FMOscillator", () => {
 			osc.baseType = "square";
 			expect(osc.type).to.equal("square");
 			osc.dispose();
+		});
+
+		it("forwards custom partials in the constructor, preserves cache hits, and avoids caller aliasing", async () => {
+			const inputPartials = [1, 0.25, 0.125];
+			let fm1: FMOscillator | undefined;
+			let fm2: FMOscillator | undefined;
+			let fmEmpty: FMOscillator | undefined;
+			try {
+				fm1 = new FMOscillator({
+					partials: inputPartials,
+					type: "custom",
+				});
+				inputPartials[0] = 0;
+				fm2 = new FMOscillator({
+					partials: [1, 0.25, 0.125],
+					type: "custom",
+				});
+				expect(fm1.type).to.equal("custom");
+				expect(fm1.partialCount).to.equal(3);
+				expect(fm1.partials).to.deep.equal([1, 0.25, 0.125]);
+				expect(fm2.partialCount).to.equal(3);
+				expect(fm2.partials).to.deep.equal([1, 0.25, 0.125]);
+
+				const wave = await fm2.asArray(256);
+				let wavePeak = 0;
+				for (let i = 0; i < wave.length; i++) {
+					wavePeak = Math.max(wavePeak, Math.abs(wave[i]));
+				}
+				expect(wavePeak).to.be.greaterThan(0.1);
+
+				const fromCtor = await Offline(() => {
+					new FMOscillator({
+						frequency: 220,
+						partials: [1, 0.25, 0.125],
+						type: "custom",
+					})
+						.toDestination()
+						.start(0);
+				}, 0.05);
+				const fromSetter = await Offline(() => {
+					const ref = new FMOscillator({
+						frequency: 220,
+					}).toDestination();
+					ref.partials = [1, 0.25, 0.125];
+					ref.start(0);
+				}, 0.05);
+				const ctorSamples = fromCtor.toArray()[0];
+				const setterSamples = fromSetter.toArray()[0];
+				let offlinePeak = 0;
+				let maxDiff = 0;
+				for (let i = 0; i < ctorSamples.length; i++) {
+					offlinePeak = Math.max(
+						offlinePeak,
+						Math.abs(ctorSamples[i])
+					);
+					maxDiff = Math.max(
+						maxDiff,
+						Math.abs(ctorSamples[i] - setterSamples[i])
+					);
+				}
+				expect(offlinePeak).to.be.greaterThan(0.1);
+				expect(maxDiff).to.be.lessThan(1e-6);
+
+				fmEmpty = new FMOscillator({
+					partials: [],
+					type: "custom",
+				});
+				expect(fmEmpty.type).to.equal("custom");
+				expect(fmEmpty.partialCount).to.equal(0);
+				expect(fmEmpty.partials).to.deep.equal([]);
+			} finally {
+				fm1?.dispose();
+				fm2?.dispose();
+				fmEmpty?.dispose();
+			}
+		});
+
+		it("forwards partialCount in the constructor", () => {
+			const fm = new FMOscillator({
+				partialCount: 4,
+				type: "square",
+			} as unknown as Partial<FMConstructorOptions>);
+			try {
+				expect(fm.type).to.equal("square4");
+				expect(fm.partialCount).to.equal(4);
+				expect(fm.partials.length).to.equal(4);
+				expect(fm.partials[0]).to.be.closeTo(4 / Math.PI, 1e-6);
+				expect(fm.partials[1]).to.equal(0);
+				expect(fm.partials[2]).to.be.closeTo(4 / (3 * Math.PI), 1e-6);
+				expect(fm.partials[3]).to.equal(0);
+			} finally {
+				fm.dispose();
+			}
 		});
 	});
 });

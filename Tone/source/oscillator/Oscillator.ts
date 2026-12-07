@@ -123,7 +123,7 @@ export class Oscillator
 		});
 		readOnly(this, "detune");
 
-		this._partials = options.partials;
+		this._partials = options.partials.slice();
 		this._partialCount = options.partialCount;
 		this._type = options.type;
 
@@ -352,35 +352,28 @@ export class Oscillator
 		| {
 				real: Float32Array;
 				imag: Float32Array;
+				partialCount: number;
 				partials: number[];
 				wave: PeriodicWave;
 		  }
 		| undefined {
 		if (this._type === "custom") {
-			const oscProps = Oscillator._periodicWaveCache.find(
-				(description) => {
-					return (
-						description.sampleRate === this.context.sampleRate &&
-						description.phase === this._phase &&
-						deepEquals(description.partials, this._partials)
-					);
-				}
-			);
-			return oscProps;
+			return Oscillator._periodicWaveCache.find((description) => {
+				return (
+					description.type === "custom" &&
+					description.sampleRate === this.context.sampleRate &&
+					description.phase === this._phase &&
+					deepEquals(description.partials, this._partials)
+				);
+			});
 		} else {
-			const oscProps = Oscillator._periodicWaveCache.find(
-				(description) => {
-					return (
-						description.sampleRate === this.context.sampleRate &&
-						description.type === this._type &&
-						description.phase === this._phase
-					);
-				}
-			);
-			this._partialCount = oscProps
-				? oscProps.partialCount
-				: this._partialCount;
-			return oscProps;
+			return Oscillator._periodicWaveCache.find((description) => {
+				return (
+					description.sampleRate === this.context.sampleRate &&
+					description.type === this._type &&
+					description.phase === this._phase
+				);
+			});
 		}
 	}
 
@@ -405,9 +398,10 @@ export class Oscillator
 			// first check if the value is cached
 			const cache = this._getCachedPeriodicWave();
 			if (isDefined(cache)) {
-				const { partials, wave } = cache;
+				const { partialCount, partials, wave } = cache;
 				this._wave = wave;
-				this._partials = partials;
+				this._partialCount = partialCount;
+				this._partials = partials.slice();
 				for (const oscillator of this._activeOscillators.keys()) {
 					if (!oscillator.disposed) {
 						oscillator.setPeriodicWave(wave);
@@ -429,7 +423,7 @@ export class Oscillator
 				Oscillator._periodicWaveCache.push({
 					imag,
 					partialCount: this._partialCount,
-					partials: this._partials,
+					partials: this._partials.slice(),
 					phase: this._phase,
 					sampleRate: this.context.sampleRate,
 					real,
@@ -618,7 +612,7 @@ export class Oscillator
 		return this._partials.slice(0, this.partialCount);
 	}
 	set partials(partials) {
-		this._partials = partials;
+		this._partials = partials.slice();
 		this._partialCount = this._partials.length;
 		if (partials.length) {
 			this.type = "custom";
