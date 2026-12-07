@@ -287,5 +287,51 @@ describe("OnePoleFilter", () => {
 			response.forEach((v) => expect(v).to.be.within(0, 1));
 			filter.dispose();
 		});
+
+		it("reaches 20Hz and 20kHz endpoints in getFrequencyResponse", () => {
+			const filter = new OnePoleFilter(5000, "lowpass");
+			try {
+				const t = 1 / (2 * Math.PI * 5000);
+				const a0 = 1 / (t * filter.context.sampleRate);
+				const b1 = a0 - 1;
+				const refFilter = filter.context.createIIRFilter(
+					[a0, 0],
+					[1, b1]
+				);
+				const expectedMag = new Float32Array(2);
+				const expectedPhase = new Float32Array(2);
+				refFilter.getFrequencyResponse(
+					new Float32Array([20, 20000]),
+					expectedMag,
+					expectedPhase
+				);
+				for (const len of [2, 16, 128]) {
+					const curve = filter.getFrequencyResponse(len);
+					expect(curve.length).to.equal(len);
+					expect(curve[0]).to.be.closeTo(expectedMag[0], 1e-5);
+					expect(curve[len - 1]).to.be.closeTo(expectedMag[1], 1e-5);
+				}
+			} finally {
+				filter.dispose();
+			}
+		});
+
+		it("handles len = 1 and len = 0 safely in getFrequencyResponse", () => {
+			const filter = new OnePoleFilter(5000, "lowpass");
+			try {
+				const curve2 = filter.getFrequencyResponse(2);
+				const single = filter.getFrequencyResponse(1);
+				expect(single).to.be.instanceOf(Float32Array);
+				expect(single.length).to.equal(1);
+				expect(Number.isFinite(single[0])).to.be.true;
+				expect(single[0]).to.be.closeTo(curve2[0], 1e-5);
+
+				const empty = filter.getFrequencyResponse(0);
+				expect(empty).to.be.instanceOf(Float32Array);
+				expect(empty.length).to.equal(0);
+			} finally {
+				filter.dispose();
+			}
+		});
 	});
 });

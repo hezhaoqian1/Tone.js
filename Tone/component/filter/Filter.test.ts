@@ -69,6 +69,37 @@ describe("Filter", () => {
 			filter.dispose();
 		});
 
+		it("reaches 20Hz and 20kHz endpoints and handles len <= 1 in getFrequencyResponse", () => {
+			const filter = new Filter({
+				frequency: 20000,
+				type: "peaking",
+				Q: 10,
+				gain: 6,
+				rolloff: -24,
+			});
+			try {
+				const expectedPeak = Math.pow(10, 12 / 20);
+				for (const len of [2, 16, 128]) {
+					const curve = filter.getFrequencyResponse(len);
+					expect(curve.length).to.equal(len);
+					expect(curve[0]).to.be.closeTo(1, 1e-3);
+					expect(curve[len - 1]).to.be.closeTo(expectedPeak, 1e-3);
+				}
+
+				const single = filter.getFrequencyResponse(1);
+				expect(single).to.be.instanceOf(Float32Array);
+				expect(single.length).to.equal(1);
+				expect(Number.isFinite(single[0])).to.be.true;
+				expect(single[0]).to.be.closeTo(1, 1e-3);
+
+				const empty = filter.getFrequencyResponse(0);
+				expect(empty).to.be.instanceOf(Float32Array);
+				expect(empty.length).to.equal(0);
+			} finally {
+				filter.dispose();
+			}
+		});
+
 		it("passes the incoming signal through", () => {
 			return PassAudio((input) => {
 				const filter = new Filter().toDestination();

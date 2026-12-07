@@ -144,13 +144,17 @@ export class BiquadFilter extends ToneAudioNode<BiquadFilterOptions> {
 	getFrequencyResponse(len = 128): Float32Array {
 		// start with all 1s
 		const freqValues = new Float32Array(len);
-		for (let i = 0; i < len; i++) {
-			const norm = Math.pow(i / len, 2);
+		if (freqValues.length === 0) {
+			return freqValues;
+		}
+		const maxIndex = freqValues.length - 1;
+		for (let i = 0; i < freqValues.length; i++) {
+			const norm = Math.pow(maxIndex > 0 ? i / maxIndex : 0, 2);
 			const freq = norm * (20000 - 20) + 20;
 			freqValues[i] = freq;
 		}
-		const magValues = new Float32Array(len);
-		const phaseValues = new Float32Array(len);
+		const magValues = new Float32Array(freqValues.length);
+		const phaseValues = new Float32Array(freqValues.length);
 		// clone the filter to remove any connections which may be changing the value
 		const filterClone = this.context.createBiquadFilter();
 		filterClone.type = this.type;
