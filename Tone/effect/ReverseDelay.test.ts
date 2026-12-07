@@ -7,6 +7,7 @@ import { EffectTests } from "../../test/helper/EffectTests.js";
 import { Offline } from "../../test/helper/Offline.js";
 import { createAudioContext } from "../core/context/AudioContext.js";
 import { Context } from "../core/context/Context.js";
+import { Gain } from "../core/context/Gain.js";
 import { Param } from "../core/context/Param.js";
 import { Time } from "../core/type/Units.js";
 import { ToneAudioWorklet } from "../core/worklet/ToneAudioWorklet.js";
@@ -438,6 +439,209 @@ describe("ReverseDelay", () => {
 					expect(Number.isFinite(channel[i])).to.equal(true);
 				}
 			}
+		});
+
+		it("disposes ReverseDelayWorklet cleanly on invalid feedback without orphan worklets, double-disposal, or leaked listeners", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			const unhandled: string[] = [];
+			const onUnhandled = (event: PromiseRejectionEvent) => {
+				unhandled.push(String(event.reason));
+			};
+			window.addEventListener("unhandledrejection", onUnhandled);
+			let valid: ReverseDelay | undefined;
+			try {
+				await ac.suspend();
+				const getStateChangeCount = () =>
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				const addWorkletSpy = sinon.spy(ctx, "addAudioWorkletModule");
+				const createWorkletSpy = sinon.spy(
+					ctx,
+					"createAudioWorkletNode"
+				);
+				const workletDisposeSpy = sinon.spy(
+					ToneAudioWorklet.prototype,
+					"dispose"
+				);
+				const gainDisposeSpy = sinon.spy(Gain.prototype, "dispose");
+				const paramDisposeSpy = sinon.spy(Param.prototype, "dispose");
+
+				type InternalWorklet = {
+					disposed: boolean;
+					input?: Gain;
+					output?: Gain;
+					feedback?: Param<"normalRange">;
+					dispose: () => unknown;
+				};
+
+				expect(getStateChangeCount()).to.equal(0);
+
+				for (const badFeedback of [1, -0.1, 2, NaN]) {
+					const disposeBefore = workletDisposeSpy.callCount;
+					expect(
+						() =>
+							new ReverseDelay({
+								context: ctx,
+								delayTime: 0.5,
+								feedback: badFeedback,
+							})
+					).to.throw(RangeError);
+					expect(workletDisposeSpy.callCount).to.equal(
+						disposeBefore + 1
+					);
+					const disposedWorklet = workletDisposeSpy.lastCall
+						.thisValue as InternalWorklet;
+					expect(disposedWorklet.disposed).to.equal(true);
+					expect(disposedWorklet.input?.disposed).to.equal(true);
+					expect(disposedWorklet.output?.disposed).to.equal(true);
+					expect(disposedWorklet.feedback?.disposed).to.equal(true);
+
+					const inputDisposeCount = gainDisposeSpy
+						.getCalls()
+						.filter(
+							(call) => call.thisValue === disposedWorklet.input
+						).length;
+					const outputDisposeCount = gainDisposeSpy
+						.getCalls()
+						.filter(
+							(call) => call.thisValue === disposedWorklet.output
+						).length;
+					const feedbackDisposeCount = paramDisposeSpy
+						.getCalls()
+						.filter(
+							(call) =>
+								call.thisValue === disposedWorklet.feedback
+						).length;
+					expect(inputDisposeCount).to.equal(1);
+					expect(outputDisposeCount).to.equal(1);
+					expect(feedbackDisposeCount).to.equal(1);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+
+				expect(addWorkletSpy.callCount).to.equal(1);
+				await addWorkletSpy.firstCall.returnValue;
+				await new Promise((resolve) => setTimeout(resolve, 20));
+
+				expect(createWorkletSpy.callCount).to.equal(0);
+				expect(getStateChangeCount()).to.equal(0);
+
+				// Also verify invalid construction after workletPromise has resolved
+				const postResolveDisposeBefore = workletDisposeSpy.callCount;
+				expect(
+					() =>
+						new ReverseDelay({
+							context: ctx,
+							delayTime: 0.5,
+							feedback: 1,
+						})
+				).to.throw(RangeError);
+				expect(workletDisposeSpy.callCount).to.equal(
+					postResolveDisposeBefore + 1
+				);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(createWorkletSpy.callCount).to.equal(0);
+				expect(getStateChangeCount()).to.equal(0);
+
+				// Subsequent valid construction creates, guards invalid feedback writes, and disposes cleanly once
+				valid = new ReverseDelay({
+					context: ctx,
+					delayTime: 0.5,
+					feedback: 0.5,
+				});
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(createWorkletSpy.callCount).to.equal(1);
+
+				for (const badFeedback of [1, -0.1, 2, NaN]) {
+					expect(() => {
+						valid!.feedback = badFeedback;
+					}).to.throw(RangeError);
+					expect(valid.feedback).to.equal(0.5);
+				}
+
+				const validWorklet = (
+					valid as unknown as {
+						_reverseDelayWorklet: InternalWorklet;
+					}
+				)._reverseDelayWorklet;
+				const workletNode = createWorkletSpy.firstCall.returnValue;
+				const postMessageSpy = sinon.spy(
+					workletNode.port,
+					"postMessage"
+				);
+				const validDisposeBefore = workletDisposeSpy.callCount;
+
+				valid.dispose();
+				expect(valid.disposed).to.equal(true);
+				expect(validWorklet.disposed).to.equal(true);
+				expect(workletDisposeSpy.callCount).to.equal(
+					validDisposeBefore + 1
+				);
+				expect(postMessageSpy.callCount).to.equal(1);
+				expect(postMessageSpy.firstCall.args[0]).to.equal("dispose");
+
+				// Repeated dispose on ReverseDelay and its internal worklet must be idempotent
+				valid.dispose();
+				validWorklet.dispose();
+				expect(workletDisposeSpy.callCount).to.equal(
+					validDisposeBefore + 1
+				);
+				const validInputDisposeCount = gainDisposeSpy
+					.getCalls()
+					.filter(
+						(call) => call.thisValue === validWorklet.input
+					).length;
+				const validOutputDisposeCount = gainDisposeSpy
+					.getCalls()
+					.filter(
+						(call) => call.thisValue === validWorklet.output
+					).length;
+				const validFeedbackDisposeCount = paramDisposeSpy
+					.getCalls()
+					.filter(
+						(call) => call.thisValue === validWorklet.feedback
+					).length;
+				expect(validInputDisposeCount).to.equal(1);
+				expect(validOutputDisposeCount).to.equal(1);
+				expect(validFeedbackDisposeCount).to.equal(1);
+				expect(getStateChangeCount()).to.equal(0);
+				expect(unhandled.length).to.equal(0);
+			} finally {
+				window.removeEventListener("unhandledrejection", onUnhandled);
+				sinon.restore();
+				if (valid && !valid.disposed) {
+					valid.dispose();
+				}
+				await ctx.close();
+				ctx.dispose();
+			}
+
+			// Verify invalid feedback setter at t = 0 in OfflineContext preserves state and allows subsequent delayTime changes
+			await Offline(() => {
+				const offlineReverse = new ReverseDelay({
+					delayTime: 0.5,
+					feedback: 0.5,
+				});
+				try {
+					for (const badFeedback of [1, -0.1, 2, NaN]) {
+						expect(() => {
+							offlineReverse.feedback = badFeedback;
+						}).to.throw(RangeError);
+						expect(offlineReverse.feedback).to.equal(0.5);
+					}
+					expect(() => {
+						offlineReverse.delayTime = 0.25;
+					}).to.not.throw();
+					expect(offlineReverse.delayTime).to.equal(0.25);
+					expect(offlineReverse.feedback).to.equal(0.5);
+				} finally {
+					offlineReverse.dispose();
+				}
+			}, 0.01);
 		});
 	});
 });

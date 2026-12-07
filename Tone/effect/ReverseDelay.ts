@@ -2,6 +2,7 @@ import { Gain } from "../core/context/Gain.js";
 import { Param } from "../core/context/Param.js";
 import { connectSeries } from "../core/context/ToneAudioNode.js";
 import { NormalRange, Seconds, Time } from "../core/type/Units.js";
+import { assertRange } from "../core/util/Debug.js";
 import { optionsFromArguments } from "../core/util/Defaults.js";
 import {
 	ToneAudioWorklet,
@@ -15,6 +16,8 @@ export interface ReverseDelayOptions extends EffectOptions {
 	delayTime: Time;
 	feedback: NormalRange;
 }
+
+const MAX_FEEDBACK = 0.9999;
 
 /**
  * A feedback delay effect that plays the echos in reverse.
@@ -161,6 +164,7 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 		if (this.disposed) {
 			return;
 		}
+		assertRange(feedback, 0, MAX_FEEDBACK);
 		this._reverseDelayWorklet.set({ feedback });
 	}
 
@@ -183,7 +187,7 @@ export class ReverseDelay extends Effect<ReverseDelayOptions> {
 			this._cleanupWorklet(worklet);
 		}
 		super.dispose();
-		if (!this._reverseDelayWorklet.disposed) {
+		if (this._reverseDelayWorklet && !this._reverseDelayWorklet.disposed) {
 			this._reverseDelayWorklet.dispose();
 		}
 		return this;
@@ -224,19 +228,25 @@ class ReverseDelayWorklet extends ToneAudioWorklet<ReverseDelayWorkletOptions> {
 			},
 		});
 
-		this.input = new Gain({ context: this.context });
-		this.output = new Gain({ context: this.context });
+		try {
+			this.input = new Gain({ context: this.context });
+			this.output = new Gain({ context: this.context });
 
-		this.delayTime = options.delayTime;
-		this.feedback = new Param<"normalRange">({
-			context: this.context,
-			value: options.feedback,
-			units: "normalRange",
-			param: this._dummyParam,
-			swappable: true,
-			minValue: 0,
-			maxValue: 0.9999,
-		});
+			this.delayTime = options.delayTime;
+			this.feedback = new Param<"normalRange">({
+				context: this.context,
+				units: "normalRange",
+				param: this._dummyParam,
+				swappable: true,
+				minValue: 0,
+				maxValue: MAX_FEEDBACK,
+			});
+			assertRange(options.feedback, 0, MAX_FEEDBACK);
+			this.feedback.setValueAtTime(options.feedback, 0);
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): ReverseDelayWorkletOptions {
@@ -257,10 +267,19 @@ class ReverseDelayWorklet extends ToneAudioWorklet<ReverseDelayWorkletOptions> {
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
-		this.input.dispose();
-		this.output.dispose();
-		this.feedback.dispose();
+		if (this.input && !this.input.disposed) {
+			this.input.dispose();
+		}
+		if (this.output && !this.output.disposed) {
+			this.output.dispose();
+		}
+		if (this.feedback && !this.feedback.disposed) {
+			this.feedback.dispose();
+		}
 		return this;
 	}
 }
