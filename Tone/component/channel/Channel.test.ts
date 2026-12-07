@@ -3,6 +3,7 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { Context } from "../../core/context/Context.js";
 import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Channel } from "./Channel.js";
@@ -273,6 +274,57 @@ describe("Channel", () => {
 			expect(ch.mute).to.be.false;
 			expect(ch.volume.value).to.be.closeTo(-9, 0.01);
 			ch.dispose();
+		});
+
+		it("does not mute pre-existing channels or leak listeners when a soloed Channel constructor throws", async () => {
+			const buffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const chA = new Channel().toDestination();
+				new Signal(1).connect(chA);
+				expect(() => new Channel({ solo: true, pan: 2 })).to.throw(
+					RangeError
+				);
+				expect(chA.muted).to.equal(false);
+				expect(chA.solo).to.equal(false);
+			}, 0.15);
+			expect(buffer.value()).to.be.closeTo(Math.SQRT1_2, 0.01);
+
+			const ctx = new Context({
+				clockSource: "offline",
+				lookAhead: 0.1,
+			});
+			let chA: Channel | undefined;
+			let chB: Channel | undefined;
+			try {
+				chA = new Channel({ context: ctx });
+				const listenersBefore =
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+				expect(
+					() => new Channel({ context: ctx, solo: true, pan: 2 })
+				).to.throw(RangeError);
+				expect(chA.muted).to.equal(false);
+				expect(chA.solo).to.equal(false);
+				const listenersAfter =
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+				expect(listenersAfter).to.equal(listenersBefore);
+
+				chB = new Channel({ context: ctx });
+				expect(chB.muted).to.equal(false);
+			} finally {
+				chB?.dispose();
+				chA?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
 		});
 	});
 });

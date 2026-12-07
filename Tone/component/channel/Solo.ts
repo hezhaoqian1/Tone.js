@@ -54,7 +54,14 @@ export class Solo extends ToneAudioNode<SoloOptions> {
 
 		// set initially
 		if (options.solo) {
-			this.solo = true;
+			this._addSolo();
+			const immediate = this.immediate();
+			allSolos.forEach((instance) => {
+				if (instance !== this && !instance._isSoloed()) {
+					instance.input.gain.cancelScheduledValues(immediate);
+					instance.input.gain.setValueAtTime(0, immediate);
+				}
+			});
 		}
 	}
 

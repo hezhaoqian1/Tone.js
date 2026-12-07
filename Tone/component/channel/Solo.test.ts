@@ -272,5 +272,98 @@ describe("Solo", () => {
 			}, 0.2);
 			expect(channelBuffer.isSilent()).to.equal(true);
 		});
+
+		it("mutes pre-existing siblings immediately before lookAhead when a later Solo or Channel is constructed soloed", async () => {
+			const soloBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const solA = new Solo().toDestination();
+				new Signal(1).connect(solA);
+				const solB = new Solo({ solo: true }).toDestination();
+				expect(
+					solA.input.gain.getValueAtTime(solA.immediate())
+				).to.equal(0);
+				expect(solA.muted).to.equal(true);
+				expect(
+					solB.input.gain.getValueAtTime(solB.immediate())
+				).to.equal(1);
+				expect(solB.muted).to.equal(false);
+			}, 0.15);
+			const soloMaxAbs = Math.max(
+				Math.abs(soloBuffer.max()),
+				Math.abs(soloBuffer.min())
+			);
+			expect(soloMaxAbs).to.equal(0);
+			expect(soloBuffer.isSilent()).to.equal(true);
+
+			const multiSoloBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const solMuted = new Solo().toDestination();
+				new Signal(10).connect(solMuted);
+				const solAlready = new Solo({ solo: true }).toDestination();
+				new Signal(1).connect(solAlready);
+				const solNew = new Solo({ solo: true }).toDestination();
+				new Signal(2).connect(solNew);
+				expect(
+					solAlready.input.gain.getValueAtTime(solAlready.immediate())
+				).to.equal(1);
+				expect(solAlready.muted).to.equal(false);
+				expect(
+					solMuted.input.gain.getValueAtTime(solMuted.immediate())
+				).to.equal(0);
+				expect(solMuted.muted).to.equal(true);
+				expect(
+					solNew.input.gain.getValueAtTime(solNew.immediate())
+				).to.equal(1);
+				expect(solNew.muted).to.equal(false);
+			}, 0.15);
+			expect(multiSoloBuffer.value()).to.be.closeTo(3, 0.01);
+
+			const pendingUnmuteBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const solA = new Solo({ solo: true }).toDestination();
+				new Signal(1).connect(solA);
+				const solB = new Solo().toDestination();
+				new Signal(2).connect(solB);
+				solA.solo = false;
+				const solC = new Solo({ solo: true }).toDestination();
+				expect(
+					solA.input.gain.getValueAtTime(solA.immediate())
+				).to.equal(0);
+				expect(
+					solB.input.gain.getValueAtTime(solB.immediate())
+				).to.equal(0);
+				expect(
+					solC.input.gain.getValueAtTime(solC.immediate())
+				).to.equal(1);
+				expect(solA.muted).to.equal(true);
+				expect(solB.muted).to.equal(true);
+				expect(solC.muted).to.equal(false);
+			}, 0.15);
+			const pendingMaxAbs = Math.max(
+				Math.abs(pendingUnmuteBuffer.max()),
+				Math.abs(pendingUnmuteBuffer.min())
+			);
+			expect(pendingMaxAbs).to.equal(0);
+			expect(pendingUnmuteBuffer.isSilent()).to.equal(true);
+
+			const channelBuffer = await Offline((context) => {
+				context.lookAhead = 0.1;
+				context.now = () => context.currentTime + context.lookAhead;
+				const chA = new Channel().toDestination();
+				new Signal(1).connect(chA);
+				const chB = new Channel({ solo: true }).toDestination();
+				expect(chA.muted).to.equal(true);
+				expect(chB.muted).to.equal(false);
+			}, 0.15);
+			const channelMaxAbs = Math.max(
+				Math.abs(channelBuffer.max()),
+				Math.abs(channelBuffer.min())
+			);
+			expect(channelMaxAbs).to.equal(0);
+			expect(channelBuffer.isSilent()).to.equal(true);
+		});
 	});
 });

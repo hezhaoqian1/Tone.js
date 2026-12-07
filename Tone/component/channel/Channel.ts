@@ -76,11 +76,8 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 		]);
 		super(options);
 
-		this._solo = this.input = new Solo({
-			solo: options.solo,
-			context: this.context,
-		});
 		let panVol: PanVol | undefined;
+		let solo: Solo | undefined;
 		try {
 			panVol = new PanVol({
 				context: this.context,
@@ -89,12 +86,18 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 				mute: options.mute,
 				channelCount: options.channelCount,
 			});
-			this._solo.channelCount = options.channelCount;
+			solo = new Solo({
+				solo: options.solo,
+				context: this.context,
+			});
+			solo.channelCount = options.channelCount;
 		} catch (e) {
+			solo?.dispose();
 			panVol?.dispose();
 			super.dispose();
 			throw e;
 		}
+		this._solo = this.input = solo;
 		this._panVol = this.output = panVol;
 		this.pan = this._panVol.pan;
 		this.volume = this._panVol.volume;
