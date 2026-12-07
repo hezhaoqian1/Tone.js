@@ -209,6 +209,19 @@ export abstract class Source<
 	}
 
 	/**
+	 * Compute the remaining duration to use when the source is started mid-playback.
+	 * @param explicitDuration The duration the caller passed to `start()`
+	 * @param transportElapsed Seconds of Transport time that have elapsed since
+	 *   this source was scheduled to start.
+	 */
+	protected _getSyncedStartDuration(
+		explicitDuration: Seconds,
+		transportElapsed: Seconds
+	): Seconds {
+		return explicitDuration - transportElapsed;
+	}
+
+	/**
 	 * Clear any scheduled transport events at or after the given transport time.
 	 */
 	private _clearScheduledAfter(time: Seconds): void {
@@ -271,7 +284,7 @@ export abstract class Source<
 				const event = this._state.get(computedTime);
 				if (event) {
 					event.offset = this.toSeconds(defaultArg(offset, 0));
-					event.duration = duration
+					event.duration = isDefined(duration)
 						? this.toSeconds(duration)
 						: undefined;
 				}
@@ -404,10 +417,11 @@ export abstract class Source<
 								offset - this.toSeconds(stateEvent.time)
 							);
 							let duration: number | undefined;
-							if (stateEvent.duration) {
-								duration =
-									this.toSeconds(stateEvent.duration) -
-									startOffset;
+							if (isDefined(stateEvent.duration)) {
+								duration = this._getSyncedStartDuration(
+									this.toSeconds(stateEvent.duration),
+									startOffset
+								);
 								if (duration <= 0) {
 									return;
 								}

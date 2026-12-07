@@ -1052,6 +1052,495 @@ describe("Player", () => {
 			expect(buff.getValueAtTime(0.25)).to.be.closeTo(0.05, 0.01);
 		});
 
+		it("scales remaining synced duration by playbackRate when seeking mid-clip or past clip end (playbackRate = 2)", async () => {
+			// Mid-clip seek with non-zero startTime and explicit buffer offset:
+			// buffer [0.1, 0.5] at 2x spans Transport [0.2, 0.4].
+			// Seeking to 0.3 leaves 0.2s buffer = 0.1s wall time (buffer [0.3, 0.5]).
+			const midBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ramp = new Float32Array(sampleRate);
+					for (let i = 0; i < ramp.length; i++) {
+						ramp[i] = i / ramp.length;
+					}
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ramp)
+					).toDestination();
+					player.playbackRate = 2;
+					player.sync().start(0.2, 0.1, 0.4);
+					transport.start(0, 0.3);
+				},
+				0.3,
+				1,
+				44100
+			);
+			expect(midBuff.getValueAtTime(0.01) as number).to.be.closeTo(
+				0.32,
+				0.02
+			);
+			expect(midBuff.getValueAtTime(0.05) as number).to.be.closeTo(
+				0.4,
+				0.02
+			);
+			expect(midBuff.getValueAtTime(0.09) as number).to.be.closeTo(
+				0.48,
+				0.02
+			);
+			expect(midBuff.getTimeOfLastSound()).to.be.closeTo(0.1, 0.005);
+			let midTailPeak = 0;
+			midBuff.forEachBetween(
+				(sample) => {
+					midTailPeak = Math.max(midTailPeak, Math.abs(sample));
+				},
+				0.105,
+				0.29
+			);
+			expect(midTailPeak).to.equal(0);
+
+			// Seek past wall-time clip end (0.2s) while still below raw buffer duration (0.4s)
+			let pastEndStops = 0;
+			const pastEndBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						onstop: () => {
+							pastEndStops++;
+						},
+					}).toDestination();
+					player.playbackRate = 2;
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.25);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(pastEndBuff.isSilent()).to.equal(true);
+			expect(pastEndStops).to.equal(0);
+
+			// Seek to exact wall-time clip end (0.5 / 2 = 0.25s = 96 exact ticks at 120 BPM)
+			const exactEndBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.playbackRate = 2;
+					player.sync().start(0, 0, 0.5);
+					transport.start(0, 0.25);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(exactEndBuff.isSilent()).to.equal(true);
+		});
+
+		it("scales remaining synced duration by playbackRate when seeking mid-clip (playbackRate = 0.5)", async () => {
+			// Mid-clip seek before raw buffer duration (0.2 < 0.4):
+			// remaining buffer = 0.4 - 0.2 * 0.5 = 0.3s -> wall duration = 0.6s
+			const earlyBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.playbackRate = 0.5;
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.2);
+				},
+				0.75,
+				1,
+				44100
+			);
+			expect(earlyBuff.getValueAtTime(0.5) as number).to.be.closeTo(
+				1,
+				0.01
+			);
+			expect(earlyBuff.getTimeOfLastSound()).to.be.closeTo(0.6, 0.005);
+			let earlyTailPeak = 0;
+			earlyBuff.forEachBetween(
+				(sample) => {
+					earlyTailPeak = Math.max(earlyTailPeak, Math.abs(sample));
+				},
+				0.61,
+				0.74
+			);
+			expect(earlyTailPeak).to.equal(0);
+
+			// Mid-clip seek past raw buffer duration (0.5 > 0.4) but before wall end (0.8s):
+			// buffer [0.1, 0.5] at 0.5x spans Transport [0.2, 1.0].
+			// Seeking to 0.7 leaves 0.15s buffer = 0.3s wall time (buffer [0.35, 0.5]).
+			const lateBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ramp = new Float32Array(sampleRate);
+					for (let i = 0; i < ramp.length; i++) {
+						ramp[i] = i / ramp.length;
+					}
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ramp)
+					).toDestination();
+					player.playbackRate = 0.5;
+					player.sync().start(0.2, 0.1, 0.4);
+					transport.start(0, 0.7);
+				},
+				0.45,
+				1,
+				44100
+			);
+			expect(lateBuff.getValueAtTime(0.02) as number).to.be.closeTo(
+				0.36,
+				0.02
+			);
+			expect(lateBuff.getValueAtTime(0.15) as number).to.be.closeTo(
+				0.425,
+				0.02
+			);
+			expect(lateBuff.getTimeOfLastSound()).to.be.closeTo(0.3, 0.005);
+			let lateTailPeak = 0;
+			lateBuff.forEachBetween(
+				(sample) => {
+					lateTailPeak = Math.max(lateTailPeak, Math.abs(sample));
+				},
+				0.31,
+				0.44
+			);
+			expect(lateTailPeak).to.equal(0);
+
+			// Seek past wall-time clip end (0.4 / 0.5 = 0.8s)
+			const pastEndBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.playbackRate = 0.5;
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.85);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(pastEndBuff.isSilent()).to.equal(true);
+
+			// Joining an already-running Transport past raw buffer duration (0.4s)
+			const runningBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.playbackRate = 0.5;
+					transport.start(0, 0.4);
+					return atTime(0.1, () => {
+						player.sync().start(0, 0, 0.4);
+					});
+				},
+				0.55,
+				1,
+				44100
+			);
+			expect(runningBuff.getValueAtTime(0.05) as number).to.equal(0);
+			expect(runningBuff.getValueAtTime(0.25) as number).to.be.closeTo(
+				1,
+				0.01
+			);
+			expect(runningBuff.getTimeOfLastSound()).to.be.closeTo(0.4, 0.01);
+			let runningTailPeak = 0;
+			runningBuff.forEachBetween(
+				(sample) => {
+					runningTailPeak = Math.max(
+						runningTailPeak,
+						Math.abs(sample)
+					);
+				},
+				0.42,
+				0.54
+			);
+			expect(runningTailPeak).to.equal(0);
+		});
+
+		it("preserves playbackRate-scaled synced duration when looping and across Transport loop wraps", async () => {
+			// Looping player at 2x: 0.8s buffer duration -> 0.4s wall; seek to 0.1s -> 0.3s remaining
+			const loopFastMid = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(
+						Math.floor(sampleRate * 0.2)
+					).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						loop: true,
+						playbackRate: 2,
+					}).toDestination();
+					player.sync().start(0, 0, 0.8);
+					transport.start(0, 0.1);
+				},
+				0.45,
+				1,
+				44100
+			);
+			expect(loopFastMid.getTimeOfLastSound()).to.be.closeTo(0.3, 0.005);
+			let loopFastTail = 0;
+			loopFastMid.forEachBetween(
+				(sample) => {
+					loopFastTail = Math.max(loopFastTail, Math.abs(sample));
+				},
+				0.31,
+				0.44
+			);
+			expect(loopFastTail).to.equal(0);
+
+			// Looping player at 2x seeked past wall end (0.45 > 0.4) must stay silent
+			const loopFastPast = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(
+						Math.floor(sampleRate * 0.2)
+					).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						loop: true,
+						playbackRate: 2,
+					}).toDestination();
+					player.sync().start(0, 0, 0.8);
+					transport.start(0, 0.45);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(loopFastPast.isSilent()).to.equal(true);
+
+			// Looping player at 0.5x seeked past raw buffer duration (0.5 > 0.4, wall end = 0.8s)
+			const loopSlowMid = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(
+						Math.floor(sampleRate * 0.2)
+					).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						loop: true,
+						playbackRate: 0.5,
+					}).toDestination();
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.5);
+				},
+				0.45,
+				1,
+				44100
+			);
+			expect(loopSlowMid.getValueAtTime(0.15) as number).to.be.closeTo(
+				1,
+				0.01
+			);
+			expect(loopSlowMid.getTimeOfLastSound()).to.be.closeTo(0.3, 0.005);
+
+			// Transport loopStart mid-clip at 2x (0.125s = 48 ticks, 0.5s = 192 ticks at 120 BPM)
+			const transportLoopBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						playbackRate: 2,
+					}).toDestination();
+					player.sync().start(0, 0, 0.5);
+					transport.setLoopPoints(0.125, 0.5);
+					transport.loop = true;
+					transport.start(0);
+				},
+				0.85,
+				1,
+				44100
+			);
+			expect(
+				transportLoopBuff.getValueAtTime(0.55) as number
+			).to.be.closeTo(1, 0.01);
+			let wrapTailPeak = 0;
+			transportLoopBuff.forEachBetween(
+				(sample) => {
+					wrapTailPeak = Math.max(wrapTailPeak, Math.abs(sample));
+				},
+				0.64,
+				0.84
+			);
+			expect(wrapTailPeak).to.equal(0);
+		});
+
+		it('stays silent when synced with duration === 0 or "0s" and Transport seeks past start', async () => {
+			let zeroStops = 0;
+			const zeroNonLoop = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						onstop: () => {
+							zeroStops++;
+						},
+					}).toDestination();
+					player.sync().start(0, 0, 0);
+					transport.start(0, 0.1);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(zeroNonLoop.isSilent()).to.equal(true);
+			expect(zeroStops).to.equal(0);
+
+			const zeroLoop = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						loop: true,
+					}).toDestination();
+					player.sync().start(0, 0, 0);
+					transport.start(0, 0.1);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(zeroLoop.isSilent()).to.equal(true);
+
+			const zeroString = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.sync().start(0, 0, "0s");
+					transport.start(0, 0.1);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(zeroString.isSilent()).to.equal(true);
+
+			const zeroWhileRunning = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					transport.start(0);
+					return atTime(0.1, () => {
+						player.sync().start(0, 0, 0);
+					});
+				},
+				0.25,
+				1,
+				44100
+			);
+			expect(zeroWhileRunning.isSilent()).to.equal(true);
+
+			const zeroAtOrigin = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						playbackRate: 2,
+					}).toDestination();
+					player.sync().start(0, 0, 0);
+					transport.start(0, 0);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(zeroAtOrigin.isSilent()).to.equal(true);
+		});
+
+		it("clamps fadeOut against rate-scaled remaining synced duration on mid-clip seek", async () => {
+			// 0.4s buffer duration at 2x = 0.2s wall; seek to 0.15s -> 0.05s wall remaining
+			const buff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player({
+						url: ToneAudioBuffer.fromArray(ones),
+						fadeOut: 0.1,
+						playbackRate: 2,
+					}).toDestination();
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.15);
+				},
+				0.2,
+				1,
+				44100
+			);
+			expect(buff.getValueAtTime(0.025) as number).to.be.closeTo(
+				0.5,
+				0.03
+			);
+			const samples = buff.toArray()[0];
+			let maxStep = 0;
+			for (let i = 1; i < samples.length; i++) {
+				maxStep = Math.max(maxStep, Math.abs(samples[i] - samples[i - 1]));
+			}
+			expect(maxStep).to.be.below(0.01);
+			let tailPeak = 0;
+			buff.forEachBetween(
+				(sample) => {
+					tailPeak = Math.max(tailPeak, Math.abs(sample));
+				},
+				0.055,
+				0.19
+			);
+			expect(tailPeak).to.equal(0);
+		});
+
+		it("applies updated playbackRate to remaining synced duration and preserves playbackRate = 1", async () => {
+			const updatedRateBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.sync().start(0, 0, 0.4);
+					player.playbackRate = 2;
+					transport.start(0, 0.1);
+				},
+				0.25,
+				1,
+				44100
+			);
+			expect(updatedRateBuff.getTimeOfLastSound()).to.be.closeTo(
+				0.1,
+				0.005
+			);
+			let updatedTailPeak = 0;
+			updatedRateBuff.forEachBetween(
+				(sample) => {
+					updatedTailPeak = Math.max(
+						updatedTailPeak,
+						Math.abs(sample)
+					);
+				},
+				0.105,
+				0.24
+			);
+			expect(updatedTailPeak).to.equal(0);
+
+			const unityRateBuff = await Offline(
+				({ transport, sampleRate }) => {
+					const ones = new Float32Array(sampleRate).fill(1);
+					const player = new Player(
+						ToneAudioBuffer.fromArray(ones)
+					).toDestination();
+					player.sync().start(0, 0, 0.4);
+					transport.start(0, 0.1);
+				},
+				0.45,
+				1,
+				44100
+			);
+			expect(unityRateBuff.getTimeOfLastSound()).to.be.closeTo(
+				0.3,
+				0.005
+			);
+		});
+
 		it("fades in and out correctly", async () => {
 			let duration = 0.5;
 			const buff = await Offline(() => {

@@ -333,6 +333,17 @@ export class Player extends Source<PlayerOptions> {
 	}
 
 	/**
+	 * Factor in the playback rate to compute the remaining buffer duration when
+	 * the player is synced to the Transport.
+	 */
+	protected _getSyncedStartDuration(
+		explicitDuration: Seconds,
+		transportElapsed: Seconds
+	): Seconds {
+		return explicitDuration - transportElapsed * this._playbackRate;
+	}
+
+	/**
 	 * Remove a pending "started" transition written by Source.start() if _start() throws.
 	 */
 	private _rollbackFailedStartState(startTime: Seconds): void {
