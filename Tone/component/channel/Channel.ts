@@ -8,6 +8,7 @@ import {
 	ToneAudioNodeOptions,
 } from "../../core/context/ToneAudioNode.js";
 import { AudioRange, Decibels } from "../../core/type/Units.js";
+import { assert } from "../../core/util/Debug.js";
 import { optionsFromArguments } from "../../core/util/Defaults.js";
 import { readOnly, RecursivePartial } from "../../core/util/Interface.js";
 import { isDefined } from "../../core/util/TypeCheck.js";
@@ -186,6 +187,7 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	 * @param name The bus name
 	 */
 	private _getBus(name: string): Gain {
+		assert(!this.disposed, "Channel is disposed");
 		let contextBuses = Channel.buses.get(this.context);
 		if (!contextBuses) {
 			contextBuses = new Map();
@@ -242,12 +244,13 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	 * @returns Returns the gain node of this connection.
 	 */
 	send(name: string, volume: Decibels = 0): Gain<"decibels"> {
-		const bus = this._getBus(name);
+		assert(!this.disposed, "Channel is disposed");
 		const sendKnob = new Gain({
 			context: this.context,
 			units: "decibels",
 			gain: volume,
 		});
+		const bus = this._getBus(name);
 		this.connect(sendKnob);
 		sendKnob.connect(bus);
 		this._sendKnobs.add(sendKnob);
@@ -259,6 +262,7 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	 * @param name The channel name to receive audio from.
 	 */
 	receive(name: string): this {
+		assert(!this.disposed, "Channel is disposed");
 		const bus = this._getBus(name);
 		bus.connect(this);
 		this._receivedBuses.set(name, bus);
@@ -266,6 +270,9 @@ export class Channel extends ToneAudioNode<ChannelOptions> {
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		this._receivedBuses.forEach((bus) => {
 			try {
 				bus.disconnect(this);

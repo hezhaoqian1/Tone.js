@@ -1,9 +1,12 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { BaseContext } from "../../core/context/BaseContext.js";
 import { Context } from "../../core/context/Context.js";
+import { Gain } from "../../core/context/Gain.js";
 import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { Signal } from "../../signal/Signal.js";
 import { Channel } from "./Channel.js";
@@ -180,6 +183,189 @@ describe("Channel", () => {
 					recvA.dispose();
 					recvA.dispose();
 				});
+			});
+
+			it("throws and does not allocate Gains or leak Channel.buses when send() or receive() is called after dispose()", async () => {
+				type ChannelBusEntry = {
+					bus: Gain;
+					refs: number;
+				};
+				type ChannelStaticInternals = {
+					buses: WeakMap<BaseContext, Map<string, ChannelBusEntry>>;
+				};
+				type ChannelInternals = {
+					_sendKnobs: Set<Gain<"decibels">>;
+					_receivedBuses: Map<string, Gain>;
+					_referencedBuses: Set<string>;
+				};
+
+				const buses = (Channel as unknown as ChannelStaticInternals)
+					.buses;
+				const ctx = new OfflineContext(1, 0.05, 8000);
+				try {
+					const disposedChannel = new Channel({ context: ctx });
+					disposedChannel.dispose();
+					const internals =
+						disposedChannel as unknown as ChannelInternals;
+
+					const createGainSpy = sinon.spy(ctx, "createGain");
+					try {
+						expect(() =>
+							disposedChannel.send("post-dispose-send")
+						).to.throw(Error, "Channel is disposed");
+						expect(() =>
+							disposedChannel.receive("post-dispose-receive")
+						).to.throw(Error, "Channel is disposed");
+						expect(createGainSpy.callCount).to.equal(0);
+						expect(buses.has(ctx)).to.equal(false);
+						expect(internals._sendKnobs.size).to.equal(0);
+						expect(internals._receivedBuses.size).to.equal(0);
+						expect(internals._referencedBuses.size).to.equal(0);
+					} finally {
+						createGainSpy.restore();
+					}
+
+					// Post-dispose send/receive on an existing live bus must not inflate refs or attach edges
+					const liveSend = new Channel({ context: ctx });
+					const liveRecv = new Channel({ context: ctx });
+					try {
+						liveSend.send("shared-live-bus");
+						liveRecv.receive("shared-live-bus");
+						const entry = buses.get(ctx)?.get("shared-live-bus");
+						expect(entry !== undefined).to.equal(true);
+						if (!entry) {
+							return;
+						}
+						expect(entry.refs).to.equal(2);
+						expect(entry.bus.disposed).to.equal(false);
+
+						const postDisposeCreateGainSpy = sinon.spy(
+							ctx,
+							"createGain"
+						);
+						const busConnectSpy = sinon.spy(entry.bus, "connect");
+						try {
+							expect(() =>
+								disposedChannel.send("shared-live-bus")
+							).to.throw(Error, "Channel is disposed");
+							expect(() =>
+								disposedChannel.receive("shared-live-bus")
+							).to.throw(Error, "Channel is disposed");
+							expect(postDisposeCreateGainSpy.callCount).to.equal(
+								0
+							);
+							expect(busConnectSpy.callCount).to.equal(0);
+							expect(entry.refs).to.equal(2);
+							expect(internals._sendKnobs.size).to.equal(0);
+							expect(internals._receivedBuses.size).to.equal(0);
+							expect(internals._referencedBuses.size).to.equal(0);
+						} finally {
+							busConnectSpy.restore();
+							postDisposeCreateGainSpy.restore();
+						}
+
+						liveSend.dispose();
+						expect(entry.refs).to.equal(1);
+						expect(entry.bus.disposed).to.equal(false);
+
+						liveRecv.dispose();
+						expect(entry.bus.disposed).to.equal(true);
+						expect(buses.has(ctx)).to.equal(false);
+					} finally {
+						if (!liveSend.disposed) {
+							liveSend.dispose();
+						}
+						if (!liveRecv.disposed) {
+							liveRecv.dispose();
+						}
+					}
+				} finally {
+					await ctx.close();
+					ctx.dispose();
+				}
+			});
+
+			it("prunes empty Channel.buses entries across repeated dispose cycles and invalid send volumes", async () => {
+				type ChannelBusEntry = {
+					bus: Gain;
+					refs: number;
+				};
+				type ChannelStaticInternals = {
+					buses: WeakMap<BaseContext, Map<string, ChannelBusEntry>>;
+				};
+
+				const buses = (Channel as unknown as ChannelStaticInternals)
+					.buses;
+				const ctx = new OfflineContext(1, 0.05, 8000);
+				try {
+					// Invalid volume on a live channel must not create or retain a bus entry
+					const liveChannel = new Channel({ context: ctx });
+					try {
+						expect(() =>
+							liveChannel.send("invalid-volume-bus", Number.NaN)
+						).to.throw();
+						expect(buses.has(ctx)).to.equal(false);
+					} finally {
+						liveChannel.dispose();
+					}
+
+					// Repeated create/send/receive/dispose cycles prune every bus and dispose its Gain
+					for (let i = 0; i < 5; i++) {
+						const uniqueBus = `aux-cycle-${i}`;
+						const sender = new Channel({ context: ctx });
+						const receiver = new Channel({ context: ctx });
+						sender.send("mixer-reverb");
+						sender.send(uniqueBus, -6);
+						receiver.receive("mixer-reverb");
+						receiver.receive(uniqueBus);
+
+						const contextBuses = buses.get(ctx);
+						expect(contextBuses?.size).to.equal(2);
+						const reverbBus =
+							contextBuses?.get("mixer-reverb")?.bus;
+						const uniqueGain = contextBuses?.get(uniqueBus)?.bus;
+						expect(reverbBus?.disposed).to.equal(false);
+						expect(uniqueGain?.disposed).to.equal(false);
+
+						sender.dispose();
+						sender.dispose();
+						receiver.dispose();
+						receiver.dispose();
+
+						expect(reverbBus?.disposed).to.equal(true);
+						expect(uniqueGain?.disposed).to.equal(true);
+						expect(buses.has(ctx)).to.equal(false);
+					}
+
+					// Reusing a previously pruned bus name routes audio cleanly and prunes again on dispose
+					const signal = new Signal({ value: 1, context: ctx });
+					const sender = new Channel({ context: ctx });
+					const receiver = new Channel({
+						context: ctx,
+					}).toDestination();
+					try {
+						signal.connect(sender);
+						sender.send("mixer-reverb");
+						receiver.receive("mixer-reverb");
+						const buffer = await ctx.render(false);
+						try {
+							expect(buffer.getChannelData(0)[100]).to.be.closeTo(
+								0.5,
+								0.01
+							);
+						} finally {
+							buffer.dispose();
+						}
+					} finally {
+						signal.dispose();
+						sender.dispose();
+						receiver.dispose();
+					}
+					expect(buses.has(ctx)).to.equal(false);
+				} finally {
+					await ctx.close();
+					ctx.dispose();
+				}
 			});
 		});
 
