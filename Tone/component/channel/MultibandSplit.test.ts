@@ -3,6 +3,8 @@ import { expect } from "chai";
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { connectFrom, connectTo } from "../../../test/helper/Connect.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
 import { MultibandSplit } from "./MultibandSplit.js";
 
 describe("MultibandSplit", () => {
@@ -62,5 +64,81 @@ describe("MultibandSplit", () => {
 			}).high.toDestination();
 			input.connect(split);
 		});
+	});
+
+	it("disposes internal nodes without leaking statechange listeners if constructor throws on a suspended context", async () => {
+		const rawContext = createAudioContext();
+		await rawContext.suspend();
+		const context = new Context({
+			context: rawContext,
+			clockSource: "offline",
+		});
+		try {
+			expect(context.state).to.equal("suspended");
+			const statechangeCount = () =>
+				(
+					context as unknown as {
+						_events?: { statechange?: unknown[] };
+					}
+				)._events?.statechange?.length ?? 0;
+
+			expect(statechangeCount()).to.equal(0);
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						lowFrequency: -1,
+					})
+			).to.throw(RangeError);
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						lowFrequency: NaN,
+					})
+			).to.throw(Error, "Invalid argument");
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						highFrequency: -1,
+					})
+			).to.throw(RangeError);
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						highFrequency: NaN,
+					})
+			).to.throw(Error, "Invalid argument");
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						Q: -1,
+					})
+			).to.throw(RangeError);
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new MultibandSplit({
+						context,
+						Q: NaN,
+					})
+			).to.throw(Error, "Invalid argument");
+			expect(statechangeCount()).to.equal(0);
+		} finally {
+			await context.close();
+			context.dispose();
+		}
 	});
 });

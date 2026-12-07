@@ -24,42 +24,67 @@ export abstract class Effect<
 	/**
 	 * the drywet knob to control the amount of effect
 	 */
-	private _dryWet: CrossFade = new CrossFade({ context: this.context });
+	private _dryWet: CrossFade;
 
 	/**
 	 * The wet control is how much of the effected
 	 * will pass through to the output. 1 = 100% effected
 	 * signal, 0 = 100% dry signal.
 	 */
-	wet: Signal<"normalRange"> = this._dryWet.fade;
+	wet: Signal<"normalRange">;
 
 	/**
 	 * connect the effectSend to the input of the effect
 	 */
-	protected effectSend: Gain = new Gain({ context: this.context });
+	protected effectSend: Gain;
 
 	/**
 	 * connect the output of the effect to the effectReturn
 	 */
-	protected effectReturn: Gain = new Gain({ context: this.context });
+	protected effectReturn: Gain;
 
 	/**
 	 * The effect input node
 	 */
-	input: Gain = new Gain({ context: this.context });
+	input: Gain;
 
 	/**
 	 * The effect output
 	 */
-	output = this._dryWet;
+	output: CrossFade;
 
 	constructor(options: EffectOptions) {
 		super(options);
 
-		// connections
-		this.input.fan(this._dryWet.a, this.effectSend);
-		this.effectReturn.connect(this._dryWet.b);
-		this.wet.setValueAtTime(options.wet, 0);
+		let dryWet: CrossFade | undefined;
+		let effectSend: Gain | undefined;
+		let effectReturn: Gain | undefined;
+		let input: Gain | undefined;
+		try {
+			dryWet = new CrossFade({ context: this.context });
+			effectSend = new Gain({ context: this.context });
+			effectReturn = new Gain({ context: this.context });
+			input = new Gain({ context: this.context });
+
+			// connections
+			input.fan(dryWet.a, effectSend);
+			effectReturn.connect(dryWet.b);
+			dryWet.fade.setValueAtTime(options.wet, 0);
+		} catch (err) {
+			input?.dispose();
+			effectSend?.dispose();
+			effectReturn?.dispose();
+			dryWet?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this._dryWet = dryWet;
+		this.wet = dryWet.fade;
+		this.effectSend = effectSend;
+		this.effectReturn = effectReturn;
+		this.input = input;
+		this.output = dryWet;
 		this._internalChannels = [this.effectReturn, this.effectSend];
 		readOnly(this, "wet");
 	}

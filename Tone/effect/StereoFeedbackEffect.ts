@@ -46,30 +46,51 @@ export class StereoFeedbackEffect<
 	constructor(options: StereoFeedbackEffectOptions) {
 		super(options);
 
-		this.feedback = new Signal({
-			context: this.context,
-			value: options.feedback,
-			units: "normalRange",
-		});
-		this._feedbackL = new Gain({ context: this.context });
-		this._feedbackR = new Gain({ context: this.context });
+		let feedback: Signal<"normalRange"> | undefined;
+		let feedbackL: Gain | undefined;
+		let feedbackR: Gain | undefined;
+		let feedbackSplit: Split | undefined;
+		let feedbackMerge: Merge | undefined;
+		try {
+			feedback = new Signal({
+				context: this.context,
+				value: options.feedback,
+				units: "normalRange",
+			});
+			feedbackL = new Gain({ context: this.context });
+			feedbackR = new Gain({ context: this.context });
 
-		this._feedbackSplit = new Split({ context: this.context, channels: 2 });
-		this._feedbackMerge = new Merge({ context: this.context, channels: 2 });
+			feedbackSplit = new Split({ context: this.context, channels: 2 });
+			feedbackMerge = new Merge({ context: this.context, channels: 2 });
 
-		this._merge.connect(this._feedbackSplit);
-		this._feedbackMerge.connect(this._split);
+			this._merge.connect(feedbackSplit);
+			feedbackMerge.connect(this._split);
 
-		// the left output connected to the left input
-		this._feedbackSplit.connect(this._feedbackL, 0, 0);
-		this._feedbackL.connect(this._feedbackMerge, 0, 0);
+			// the left output connected to the left input
+			feedbackSplit.connect(feedbackL, 0, 0);
+			feedbackL.connect(feedbackMerge, 0, 0);
 
-		// the right output connected to the right input
-		this._feedbackSplit.connect(this._feedbackR, 1, 0);
-		this._feedbackR.connect(this._feedbackMerge, 0, 1);
+			// the right output connected to the right input
+			feedbackSplit.connect(feedbackR, 1, 0);
+			feedbackR.connect(feedbackMerge, 0, 1);
 
-		// the feedback control
-		this.feedback.fan(this._feedbackL.gain, this._feedbackR.gain);
+			// the feedback control
+			feedback.fan(feedbackL.gain, feedbackR.gain);
+		} catch (err) {
+			feedback?.dispose();
+			feedbackL?.dispose();
+			feedbackR?.dispose();
+			feedbackSplit?.dispose();
+			feedbackMerge?.dispose();
+			super.dispose();
+			throw err;
+		}
+
+		this.feedback = feedback;
+		this._feedbackL = feedbackL;
+		this._feedbackR = feedbackR;
+		this._feedbackSplit = feedbackSplit;
+		this._feedbackMerge = feedbackMerge;
 		readOnly(this, ["feedback"]);
 	}
 

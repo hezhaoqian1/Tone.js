@@ -39,7 +39,7 @@ export class MultibandSplit extends ToneAudioNode<MultibandSplitOptions> {
 	/**
 	 * the input
 	 */
-	readonly input = new Gain({ context: this.context });
+	readonly input: Gain;
 
 	/**
 	 * no output node, use either low, mid or high outputs
@@ -49,38 +49,22 @@ export class MultibandSplit extends ToneAudioNode<MultibandSplitOptions> {
 	/**
 	 * The low band.
 	 */
-	readonly low = new Filter({
-		context: this.context,
-		frequency: 0,
-		type: "lowpass",
-	});
+	readonly low: Filter;
 
 	/**
 	 * the lower filter of the mid band
 	 */
-	private _lowMidFilter = new Filter({
-		context: this.context,
-		frequency: 0,
-		type: "highpass",
-	});
+	private _lowMidFilter: Filter;
 
 	/**
 	 * The mid band output.
 	 */
-	readonly mid = new Filter({
-		context: this.context,
-		frequency: 0,
-		type: "lowpass",
-	});
+	readonly mid: Filter;
 
 	/**
 	 * The high band output.
 	 */
-	readonly high = new Filter({
-		context: this.context,
-		frequency: 0,
-		type: "highpass",
-	});
+	readonly high: Filter;
 
 	/**
 	 * The low/mid crossover frequency.
@@ -92,7 +76,7 @@ export class MultibandSplit extends ToneAudioNode<MultibandSplitOptions> {
 	 */
 	readonly highFrequency: Signal<"frequency">;
 
-	protected _internalChannels = [this.low, this.mid, this.high];
+	protected _internalChannels: Filter[];
 
 	/**
 	 * The Q or Quality of the filter
@@ -113,34 +97,84 @@ export class MultibandSplit extends ToneAudioNode<MultibandSplitOptions> {
 		);
 		super(options);
 
-		this.lowFrequency = new Signal({
-			context: this.context,
-			units: "frequency",
-			value: options.lowFrequency,
-		});
+		let input: Gain | undefined;
+		let low: Filter | undefined;
+		let lowMidFilter: Filter | undefined;
+		let mid: Filter | undefined;
+		let high: Filter | undefined;
+		let lowFrequency: Signal<"frequency"> | undefined;
+		let highFrequency: Signal<"frequency"> | undefined;
+		let Q: Signal<"positive"> | undefined;
+		try {
+			input = new Gain({ context: this.context });
+			low = new Filter({
+				context: this.context,
+				frequency: 0,
+				type: "lowpass",
+			});
+			lowMidFilter = new Filter({
+				context: this.context,
+				frequency: 0,
+				type: "highpass",
+			});
+			mid = new Filter({
+				context: this.context,
+				frequency: 0,
+				type: "lowpass",
+			});
+			high = new Filter({
+				context: this.context,
+				frequency: 0,
+				type: "highpass",
+			});
+			lowFrequency = new Signal({
+				context: this.context,
+				units: "frequency",
+				value: options.lowFrequency,
+			});
+			highFrequency = new Signal({
+				context: this.context,
+				units: "frequency",
+				value: options.highFrequency,
+			});
+			Q = new Signal({
+				context: this.context,
+				units: "positive",
+				value: options.Q,
+			});
 
-		this.highFrequency = new Signal({
-			context: this.context,
-			units: "frequency",
-			value: options.highFrequency,
-		});
+			input.fan(low, high);
+			input.chain(lowMidFilter, mid);
+			// the frequency control signal
+			lowFrequency.fan(low.frequency, lowMidFilter.frequency);
+			highFrequency.fan(mid.frequency, high.frequency);
+			// the Q value
+			Q.connect(low.Q);
+			Q.connect(lowMidFilter.Q);
+			Q.connect(mid.Q);
+			Q.connect(high.Q);
+		} catch (err) {
+			lowFrequency?.dispose();
+			highFrequency?.dispose();
+			Q?.dispose();
+			low?.dispose();
+			lowMidFilter?.dispose();
+			mid?.dispose();
+			high?.dispose();
+			input?.dispose();
+			super.dispose();
+			throw err;
+		}
 
-		this.Q = new Signal({
-			context: this.context,
-			units: "positive",
-			value: options.Q,
-		});
-
-		this.input.fan(this.low, this.high);
-		this.input.chain(this._lowMidFilter, this.mid);
-		// the frequency control signal
-		this.lowFrequency.fan(this.low.frequency, this._lowMidFilter.frequency);
-		this.highFrequency.fan(this.mid.frequency, this.high.frequency);
-		// the Q value
-		this.Q.connect(this.low.Q);
-		this.Q.connect(this._lowMidFilter.Q);
-		this.Q.connect(this.mid.Q);
-		this.Q.connect(this.high.Q);
+		this.input = input;
+		this.low = low;
+		this._lowMidFilter = lowMidFilter;
+		this.mid = mid;
+		this.high = high;
+		this.lowFrequency = lowFrequency;
+		this.highFrequency = highFrequency;
+		this.Q = Q;
+		this._internalChannels = [this.low, this.mid, this.high];
 
 		readOnly(this, ["high", "mid", "low", "highFrequency", "lowFrequency"]);
 	}

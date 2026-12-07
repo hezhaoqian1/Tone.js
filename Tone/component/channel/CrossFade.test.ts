@@ -4,6 +4,8 @@ import { BasicTests } from "../../../test/helper/Basic.js";
 import { connectFrom, connectTo } from "../../../test/helper/Connect.js";
 import { ConstantOutput } from "../../../test/helper/ConstantOutput.js";
 import { wait } from "../../../test/helper/Wait.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
 import { Signal } from "../../signal/Signal.js";
 import { CrossFade } from "./CrossFade.js";
 
@@ -95,5 +97,54 @@ describe("CrossFade", () => {
 		expect(Math.max(...samples)).to.be.closeTo(1, 0.01);
 		signal.dispose();
 		crossFade.dispose();
+	});
+
+	it("disposes internal nodes without leaking statechange listeners if constructor throws on a suspended context", async () => {
+		const rawContext = createAudioContext();
+		await rawContext.suspend();
+		const context = new Context({
+			context: rawContext,
+			clockSource: "offline",
+		});
+		try {
+			expect(context.state).to.equal("suspended");
+			const statechangeCount = () =>
+				(
+					context as unknown as {
+						_events?: { statechange?: unknown[] };
+					}
+				)._events?.statechange?.length ?? 0;
+
+			expect(statechangeCount()).to.equal(0);
+			expect(
+				() =>
+					new CrossFade({
+						context,
+						fade: 2,
+					})
+			).to.throw(RangeError);
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new CrossFade({
+						context,
+						fade: -0.1,
+					})
+			).to.throw(RangeError);
+			expect(statechangeCount()).to.equal(0);
+
+			expect(
+				() =>
+					new CrossFade({
+						context,
+						fade: NaN,
+					})
+			).to.throw(Error, "Invalid argument");
+			expect(statechangeCount()).to.equal(0);
+		} finally {
+			await context.close();
+			context.dispose();
+		}
 	});
 });
