@@ -362,7 +362,7 @@ function hasActiveParamOverride(
 			continue;
 		}
 		const entry = paramOverrides.get(param);
-		if (entry && entry.count > 0) {
+		if (entry && entry.count > 0 && param.overridden) {
 			return true;
 		}
 	}
@@ -386,7 +386,12 @@ function getAttachedParamOriginalRawValue(
 			continue;
 		}
 		const entry = paramOverrides.get(param);
-		if (entry && entry.count > 0 && entry.originalRawValue !== undefined) {
+		if (
+			entry &&
+			entry.count > 0 &&
+			param.overridden &&
+			entry.originalRawValue !== undefined
+		) {
 			return entry.originalRawValue;
 		}
 	}
@@ -505,6 +510,7 @@ setParamSwapHandler(
 			oldParam !== newParam &&
 			entry &&
 			entry.count > 0 &&
+			param.overridden &&
 			entry.originalRawValue !== undefined &&
 			!rawOverrides.has(oldParam) &&
 			!hasActiveParamOverride(oldParam, param)
@@ -514,7 +520,9 @@ setParamSwapHandler(
 		if (entry) {
 			if (entry.count === 0 && !newIsRawOverridden) {
 				paramOverrides.delete(param);
-				restoreOverridableTarget(param, entry.originalValue);
+				if (param.overridden) {
+					restoreOverridableTarget(param, entry.originalValue);
+				}
 			}
 		} else if (newIsRawOverridden) {
 			suppressAttachedParam(param);
@@ -532,12 +540,13 @@ setParamSwapHandler(
 			swappable &&
 			entry &&
 			entry.count > 0 &&
+			param.overridden &&
 			entry.originalRawValue !== undefined &&
 			!rawOverrides.has(nativeParam) &&
 			!hasActiveParamOverride(nativeParam, param)
 		) {
 			restoreAudioParam(nativeParam, entry.originalRawValue);
-		} else if (!swappable && entry && entry.count > 0) {
+		} else if (!swappable && entry && entry.count > 0 && param.overridden) {
 			const existingRaw = rawOverrides.get(nativeParam);
 			if (existingRaw) {
 				existingRaw.count += entry.count;
@@ -661,11 +670,15 @@ function releaseRawOverride(audioParam: AudioParam): void {
 				continue;
 			}
 			if (paramEntry.count > 0) {
-				activeParamOverride = true;
+				if (param.overridden) {
+					activeParamOverride = true;
+				}
 			} else {
 				paramOverrides.delete(param);
-				restoreOverridableTarget(param, paramEntry.originalValue);
-				restoredAttachedParam = true;
+				if (param.overridden) {
+					restoreOverridableTarget(param, paramEntry.originalValue);
+					restoredAttachedParam = true;
+				}
 			}
 		}
 	}
@@ -702,7 +715,7 @@ function restoreSignalConnection(connection: SignalConnection): void {
 		if (entry.count > 0) {
 			return;
 		}
-		if (normalized.disposed) {
+		if (normalized.disposed || !normalized.overridden) {
 			paramOverrides.delete(normalized);
 			return;
 		}

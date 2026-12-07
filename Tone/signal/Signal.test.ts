@@ -2723,5 +2723,176 @@ describe("Signal", () => {
 				expect(swappable.value).to.equal(4);
 			}, 4);
 		});
+
+		it("preserves scheduled values across setParam(), disconnect(), and resume() when overridden is cleared to false", async () => {
+			// Swapping an un-overridden Param applies its scheduled value onto newParam
+			// so the connected Signal sums with it (2 + 5 = 7) instead of zeroing newParam
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				const gainB = context.createGain();
+				carrier.connect(gainB);
+				connect(gainB, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: gainA.gain,
+					swappable: true,
+					value: 4,
+				});
+				const mod = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				expect(swappable.overridden).to.be.true;
+
+				swappable.overridden = false;
+				swappable.setValueAtTime(5, 0);
+				swappable.setParam(gainB.gain);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(5);
+				expect(mod.disposed).to.be.false;
+			}, 7);
+
+			// Swapping an un-overridden Param away from gainA leaves gainA at 5 instead of reverting to stale 4
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				const gainB = context.createGain();
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: gainA.gain,
+					swappable: true,
+					value: 4,
+				});
+				const mod = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				swappable.overridden = false;
+				swappable.setValueAtTime(5, 0);
+				swappable.setParam(gainB.gain);
+				expect(mod.disposed).to.be.false;
+			}, 5);
+
+			// Disconnecting after overridden = false preserves the scheduled value (5) instead of reverting to 4
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				const gainB = context.createGain();
+				carrier.connect(gainB);
+				connect(gainB, context.destination);
+
+				const swappable = new Param({
+					context,
+					param: gainA.gain,
+					swappable: true,
+					value: 4,
+				});
+				const mod = new Signal({ context, value: 2 }).connect(
+					swappable
+				);
+				swappable.overridden = false;
+				swappable.setValueAtTime(5, 0);
+				swappable.setParam(gainB.gain);
+
+				mod.disconnect(swappable);
+				expect(swappable.overridden).to.be.false;
+				expect(swappable.value).to.equal(5);
+			}, 5);
+
+			// Raw AudioParam override alongside an un-overridden Param restores the Param's scheduled value (5)
+			await ConstantOutput((context) => {
+				const carrier = new Signal({ context, value: 1 });
+				const gainA = context.createGain();
+				carrier.connect(gainA);
+				connect(gainA, context.destination);
+
+				const param = new Param({
+					context,
+					param: gainA.gain,
+					value: 4,
+				});
+				const mod = new Signal({ context, value: 2 }).connect(param);
+				param.overridden = false;
+				param.setValueAtTime(5, 0);
+
+				const rawMod = new Signal({ context, value: 3 }).connect(
+					gainA.gain
+				);
+				rawMod.dispose();
+				expect(param.overridden).to.be.false;
+				expect(mod.disposed).to.be.false;
+			}, 7);
+
+			// Suspended-context Signal with overridden = false applies its value on resume() and keeps it on disconnect()
+			const ctx = new Context({ clockSource: "offline" });
+			let mod: Signal | undefined;
+			let target: Signal | undefined;
+			try {
+				expect(ctx.state).to.equal("suspended");
+				const offsetSpies = new Map<
+					AudioParam,
+					{
+						setValueAtTime: sinon.SinonSpy;
+						cancelScheduledValues: sinon.SinonSpy;
+					}
+				>();
+				const origCreateConstantSource =
+					ctx.createConstantSource.bind(ctx);
+				sinon.stub(ctx, "createConstantSource").callsFake(() => {
+					const cs = origCreateConstantSource();
+					offsetSpies.set(cs.offset, {
+						cancelScheduledValues: sinon.spy(
+							cs.offset,
+							"cancelScheduledValues"
+						),
+						setValueAtTime: sinon.spy(cs.offset, "setValueAtTime"),
+					});
+					return cs;
+				});
+
+				mod = new Signal({ context: ctx, value: 2 });
+				target = new Signal({ context: ctx, value: 0 });
+				const targetParam = target.input as Param;
+				const placeholderOffset = targetParam._getNativeParam();
+
+				mod.connect(target);
+				expect(target.overridden).to.be.true;
+				target.overridden = false;
+				target.setValueAtTime(-10, 0);
+
+				await ctx.resume();
+				const rawOffset = targetParam._getNativeParam();
+				expect(rawOffset).to.not.equal(placeholderOffset);
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(-10);
+
+				const rawSpies = offsetSpies.get(rawOffset);
+				expect(rawSpies).to.not.be.undefined;
+				expect(rawSpies!.setValueAtTime.callCount).to.be.greaterThan(0);
+				expect(rawSpies!.setValueAtTime.lastCall.args[0]).to.equal(-10);
+				expect(
+					rawSpies!.setValueAtTime.lastCall.args[1]
+				).to.be.at.least(0);
+				expect(rawSpies!.setValueAtTime.calledWith(0)).to.be.false;
+
+				const callsBeforeDisconnect =
+					rawSpies!.setValueAtTime.callCount;
+				mod.disconnect(target);
+				expect(target.overridden).to.be.false;
+				expect(target.value).to.equal(-10);
+				expect(rawSpies!.setValueAtTime.callCount).to.equal(
+					callsBeforeDisconnect
+				);
+			} finally {
+				sinon.restore();
+				mod?.dispose();
+				target?.dispose();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
 	});
 });

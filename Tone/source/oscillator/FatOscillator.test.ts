@@ -8,6 +8,7 @@ import { OscillatorTests } from "../../../test/helper/OscillatorTests.js";
 import { SourceTests } from "../../../test/helper/SourceTests.js";
 import { Merge } from "../../component/channel/Merge.js";
 import { Context } from "../../core/context/Context.js";
+import { Param } from "../../core/context/Param.js";
 import { Signal } from "../../signal/Signal.js";
 import { FatOscillator } from "./FatOscillator.js";
 import { Oscillator } from "./Oscillator.js";
@@ -298,6 +299,100 @@ describe("FatOscillator", () => {
 					);
 				}
 				expect(maxDiff).to.be.lessThan(1e-4);
+			}
+		});
+
+		it("preserves voice detune spread after context.resume() when constructed on a suspended context", async () => {
+			const ctx = new Context({ clockSource: "offline" });
+			let fat: FatOscillator | undefined;
+			try {
+				expect(ctx.state).to.equal("suspended");
+				const offsetSpies = new Map<
+					AudioParam,
+					{
+						setValueAtTime: sinon.SinonSpy;
+						cancelScheduledValues: sinon.SinonSpy;
+					}
+				>();
+				const origCreateConstantSource =
+					ctx.createConstantSource.bind(ctx);
+				sinon.stub(ctx, "createConstantSource").callsFake(() => {
+					const cs = origCreateConstantSource();
+					offsetSpies.set(cs.offset, {
+						cancelScheduledValues: sinon.spy(
+							cs.offset,
+							"cancelScheduledValues"
+						),
+						setValueAtTime: sinon.spy(cs.offset, "setValueAtTime"),
+					});
+					return cs;
+				});
+
+				fat = new FatOscillator({
+					context: ctx,
+					count: 3,
+					frequency: 220,
+					spread: 200,
+					type: "sine",
+				});
+				const oscillators = (
+					fat as unknown as { _oscillators: Oscillator[] }
+				)._oscillators;
+				expect(oscillators.length).to.equal(3);
+				const placeholderDetunes = oscillators.map((osc) =>
+					(osc.detune.input as Param)._getNativeParam()
+				);
+				const placeholderFreqs = oscillators.map((osc) =>
+					(osc.frequency.input as Param)._getNativeParam()
+				);
+
+				await ctx.resume();
+
+				const expectedSpread = [-100, 0, 100];
+				oscillators.forEach((osc, i) => {
+					const detuneParam = osc.detune.input as Param;
+					const realDetuneOffset = detuneParam._getNativeParam();
+					expect(realDetuneOffset).to.not.equal(
+						placeholderDetunes[i]
+					);
+					expect(osc.detune.overridden).to.be.false;
+					expect(osc.detune.value).to.equal(expectedSpread[i]);
+					const detuneSpy = offsetSpies.get(realDetuneOffset);
+					expect(detuneSpy).to.not.be.undefined;
+					expect(
+						detuneSpy!.setValueAtTime.callCount
+					).to.be.greaterThan(0);
+					expect(detuneSpy!.setValueAtTime.lastCall.args[0]).to.equal(
+						expectedSpread[i]
+					);
+					expect(
+						detuneSpy!.setValueAtTime.lastCall.args[1]
+					).to.be.at.least(0);
+					if (expectedSpread[i] !== 0) {
+						expect(detuneSpy!.setValueAtTime.calledWith(0)).to.be
+							.false;
+					}
+
+					const freqParam = osc.frequency.input as Param;
+					const realFreqOffset = freqParam._getNativeParam();
+					expect(realFreqOffset).to.not.equal(placeholderFreqs[i]);
+					expect(osc.frequency.overridden).to.be.true;
+					const freqSpy = offsetSpies.get(realFreqOffset);
+					expect(freqSpy).to.not.be.undefined;
+					expect(freqSpy!.cancelScheduledValues.calledWithExactly(0))
+						.to.be.true;
+					expect(
+						freqSpy!.setValueAtTime.lastCall?.calledWithExactly(
+							0,
+							0
+						)
+					).to.be.true;
+				});
+			} finally {
+				sinon.restore();
+				fat?.dispose();
+				await ctx.close();
+				ctx.dispose();
 			}
 		});
 	});
