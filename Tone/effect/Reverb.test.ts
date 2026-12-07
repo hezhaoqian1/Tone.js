@@ -3,6 +3,8 @@ import sinon from "sinon";
 
 import { BasicTests } from "../../test/helper/Basic.js";
 import { Offline } from "../../test/helper/Offline.js";
+import { createAudioContext } from "../core/context/AudioContext.js";
+import { Context } from "../core/context/Context.js";
 import { OfflineContext } from "../core/context/OfflineContext.js";
 import { Oscillator } from "../source/oscillator/Oscillator.js";
 import { Reverb } from "./Reverb.js";
@@ -123,6 +125,201 @@ describe("Reverb", () => {
 			const convolver = (rev as unknown as { _convolver: ConvolverNode })
 				._convolver;
 			expect(convolver.buffer).to.be.null;
+		});
+
+		it("rejects non-finite decay and preDelay at 0 BPM without corrupting state or unhandled rejections", async () => {
+			const ctx = new OfflineContext(2, 0.1, 44100);
+			ctx.transport.bpm.value = 0;
+			let reverb: Reverb | undefined;
+			const unhandled: unknown[] = [];
+			const onUnhandledRejection = (event: PromiseRejectionEvent) => {
+				unhandled.push(event.reason);
+			};
+			window.addEventListener("unhandledrejection", onUnhandledRejection);
+			try {
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: "4n" as unknown as number,
+						})
+				).to.throw(RangeError);
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: Infinity,
+						})
+				).to.throw(RangeError);
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: 0.2,
+							preDelay: "4n" as unknown as number,
+						})
+				).to.throw(RangeError);
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: 0.2,
+							preDelay: Infinity,
+						})
+				).to.throw(RangeError);
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: 1e305,
+						})
+				).to.throw(RangeError);
+				expect(
+					() =>
+						new Reverb({
+							context: ctx,
+							decay: 3e303,
+							preDelay: 3e303,
+						})
+				).to.throw(RangeError);
+
+				const validReverb = new Reverb({
+					context: ctx,
+					decay: 0.2,
+					preDelay: 0.02,
+				});
+				reverb = validReverb;
+				await validReverb.ready;
+
+				expect(() => {
+					validReverb.decay = "4n";
+				}).to.throw(RangeError);
+				expect(() => {
+					validReverb.decay = Infinity;
+				}).to.throw(RangeError);
+				expect(() => {
+					validReverb.decay = 1e305;
+				}).to.throw(RangeError);
+				expect(validReverb.decay).to.equal(0.2);
+
+				expect(() => {
+					validReverb.preDelay = "4n";
+				}).to.throw(RangeError);
+				expect(() => {
+					validReverb.preDelay = Infinity;
+				}).to.throw(RangeError);
+				expect(() => {
+					validReverb.preDelay = 1e305;
+				}).to.throw(RangeError);
+				expect(validReverb.preDelay).to.equal(0.02);
+
+				const generated = await validReverb.generate();
+				expect(generated === validReverb).to.be.true;
+				await validReverb.ready;
+				const convolver = (
+					validReverb as unknown as { _convolver: ConvolverNode }
+				)._convolver;
+				expect(convolver.buffer !== null).to.be.true;
+				expect(
+					(convolver.buffer as AudioBuffer).duration
+				).to.be.closeTo(0.22, 0.005);
+
+				await new Promise((resolve) => setTimeout(resolve, 0));
+				expect(unhandled.length).to.equal(0);
+			} finally {
+				window.removeEventListener(
+					"unhandledrejection",
+					onUnhandledRejection
+				);
+				reverb?.dispose();
+				ctx.dispose();
+			}
+		});
+
+		it("disposes inherited Effect resources without leaking statechange listeners when constructor throws", async () => {
+			const rawContext = createAudioContext();
+			await rawContext.suspend();
+			const suspendedCtx = new Context(rawContext);
+			const createConstantSourceSpy = sinon.spy(
+				suspendedCtx,
+				"createConstantSource"
+			);
+			try {
+				expect(suspendedCtx.state).to.equal("suspended");
+				const listenerCount = () =>
+					(
+						suspendedCtx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				expect(listenerCount()).to.equal(0);
+				expect(
+					() =>
+						new Reverb({
+							context: suspendedCtx,
+							decay: 0,
+						})
+				).to.throw(RangeError);
+				expect(listenerCount()).to.equal(0);
+
+				expect(
+					() =>
+						new Reverb({
+							context: suspendedCtx,
+							decay: Infinity,
+						})
+				).to.throw(RangeError);
+				expect(listenerCount()).to.equal(0);
+
+				expect(
+					() =>
+						new Reverb({
+							context: suspendedCtx,
+							preDelay: -1,
+						})
+				).to.throw(RangeError);
+				expect(listenerCount()).to.equal(0);
+
+				await suspendedCtx.resume();
+				expect(createConstantSourceSpy.callCount).to.equal(0);
+			} finally {
+				createConstantSourceSpy.restore();
+				await suspendedCtx.close();
+				suspendedCtx.dispose();
+			}
+		});
+
+		it("treats decay, preDelay, and generate as no-ops after dispose without creating an OfflineContext", async () => {
+			const reverb = new Reverb({
+				decay: 0.05,
+				preDelay: 0.01,
+			});
+			let renderSpy: sinon.SinonSpy | undefined;
+			let disposeSpy: sinon.SinonSpy | undefined;
+			try {
+				await reverb.ready;
+				reverb.dispose();
+
+				renderSpy = sinon.spy(OfflineContext.prototype, "render");
+				disposeSpy = sinon.spy(OfflineContext.prototype, "dispose");
+
+				reverb.decay = 20;
+				reverb.preDelay = 1;
+				expect(reverb.decay).to.equal(0.05);
+				expect(reverb.preDelay).to.equal(0.01);
+
+				const result = await reverb.generate();
+				expect(result === reverb).to.be.true;
+				await reverb.ready;
+
+				expect(renderSpy.callCount).to.equal(0);
+				expect(disposeSpy.callCount).to.equal(0);
+			} finally {
+				renderSpy?.restore();
+				disposeSpy?.restore();
+				reverb.dispose();
+			}
 		});
 	});
 });

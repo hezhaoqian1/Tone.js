@@ -31,7 +31,7 @@ export class Reverb extends Effect<ReverbOptions> {
 	/**
 	 * Convolver node
 	 */
-	private _convolver: ConvolverNode = this.context.createConvolver();
+	private _convolver: ConvolverNode;
 
 	/**
 	 * The duration of the reverb.
@@ -67,17 +67,22 @@ export class Reverb extends Effect<ReverbOptions> {
 		]);
 		super(options);
 
-		const decayTime = this.toSeconds(options.decay);
-		assertRange(decayTime, 0.001);
-		this._decay = decayTime;
+		try {
+			this._decay = this._toValidSeconds(options.decay, 0.001);
+			this._preDelay = this._toValidSeconds(
+				options.preDelay,
+				0,
+				this._decay
+			);
+			this._convolver = this.context.createConvolver();
 
-		const preDelayTime = this.toSeconds(options.preDelay);
-		assertRange(preDelayTime, 0);
-		this._preDelay = preDelayTime;
+			this.generate();
 
-		this.generate();
-
-		this.connectEffect(this._convolver);
+			this.connectEffect(this._convolver);
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): ReverbOptions {
@@ -88,15 +93,38 @@ export class Reverb extends Effect<ReverbOptions> {
 	}
 
 	/**
+	 * Convert a time value to seconds and assert it is finite, within bounds,
+	 * and does not overflow the offline render sample count when added to `other`.
+	 */
+	private _toValidSeconds(
+		time: Time,
+		min: Seconds,
+		other: Seconds = 0
+	): Seconds {
+		const seconds = this.toSeconds(time);
+		assertRange(seconds, min);
+		if (
+			!Number.isFinite(seconds) ||
+			!Number.isFinite((seconds + other) * this.context.sampleRate)
+		) {
+			throw new RangeError(
+				`Value must be a finite number, got: ${seconds}`
+			);
+		}
+		return seconds === 0 ? 0 : seconds;
+	}
+
+	/**
 	 * The duration of the reverb.
 	 */
 	get decay(): Time {
 		return this._decay;
 	}
 	set decay(time) {
-		time = this.toSeconds(time);
-		assertRange(time, 0.001);
-		this._decay = time;
+		if (this.disposed) {
+			return;
+		}
+		this._decay = this._toValidSeconds(time, 0.001, this._preDelay);
 		this.generate();
 	}
 
@@ -107,9 +135,10 @@ export class Reverb extends Effect<ReverbOptions> {
 		return this._preDelay;
 	}
 	set preDelay(time) {
-		time = this.toSeconds(time);
-		assertRange(time, 0);
-		this._preDelay = time;
+		if (this.disposed) {
+			return;
+		}
+		this._preDelay = this._toValidSeconds(time, 0, this._decay);
 		this.generate();
 	}
 
@@ -118,6 +147,10 @@ export class Reverb extends Effect<ReverbOptions> {
 	 * @return Promise which returns this object.
 	 */
 	generate(): Promise<this> {
+		if (this.disposed) {
+			this.ready = Promise.resolve();
+			return Promise.resolve(this);
+		}
 		const generation = ++this._generation;
 		const promise = this._generate(generation);
 		this.ready = promise.then(noOp);
@@ -182,7 +215,7 @@ export class Reverb extends Effect<ReverbOptions> {
 	dispose(): this {
 		this._generation++;
 		super.dispose();
-		this._convolver.disconnect();
+		this._convolver?.disconnect();
 		return this;
 	}
 }
