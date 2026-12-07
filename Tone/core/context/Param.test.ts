@@ -8,7 +8,7 @@ import { getContext } from "../Global.js";
 import { dbToGain } from "../type/Conversions.js";
 import { UnitName } from "../type/Units.js";
 import { Gain } from "./Gain.js";
-import { Param } from "./Param.js";
+import { AutomationEvent, Param } from "./Param.js";
 import { connect } from "./ToneAudioNode.js";
 
 const audioContext = getContext();
@@ -496,6 +496,512 @@ describe("Param", () => {
 				sampleRate
 			);
 			expect(testBuffer.getValueAtTime(0.06)).to.be.closeTo(0.5, 0.01);
+		});
+
+		it("interpolates and smoothly interrupts an unanchored linearRampToValueAtTime on a default Param", async () => {
+			let rampGain!: Gain;
+			const rampBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					rampGain = new Gain({ context, gain: 1 });
+					source.connect(rampGain.input);
+					rampGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					rampGain.gain.linearRampToValueAtTime(0, 0.2);
+					expect(rampGain.gain.getValueAtTime(0)).to.equal(1);
+					expect(rampGain.gain.getValueAtTime(0.1)).to.be.closeTo(
+						0.5,
+						1e-6
+					);
+					expect(rampGain.gain.getValueAtTime(0.2)).to.equal(0);
+					rampGain.gain.rampTo(0.8, 0.1, 0.1);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(rampGain.gain.getValueAtTime(0.05)).to.be.closeTo(
+				0.75,
+				1e-6
+			);
+			expect(rampGain.gain.getValueAtTime(0.1)).to.be.closeTo(0.5, 1e-6);
+			expect(rampGain.gain.getValueAtTime(0.15)).to.be.closeTo(
+				0.65,
+				1e-6
+			);
+			expect(rampGain.gain.getValueAtTime(0.2)).to.be.closeTo(0.8, 1e-6);
+			expect(rampBuffer.getValueAtTime(0.05)).to.be.closeTo(0.75, 0.015);
+			expect(rampBuffer.getValueAtTime(0.1)).to.be.closeTo(0.5, 0.015);
+			expect(rampBuffer.getValueAtTime(0.15)).to.be.closeTo(0.65, 0.015);
+			expect(rampBuffer.getValueAtTime(0.21)).to.be.closeTo(0.8, 0.01);
+			const samples = rampBuffer.toArray()[0];
+			const startIdx = Math.floor(0.08 * sampleRate);
+			const endIdx = Math.ceil(0.12 * sampleRate);
+			let maxStep = 0;
+			for (let i = startIdx + 1; i <= endIdx; i++) {
+				maxStep = Math.max(
+					maxStep,
+					Math.abs(samples[i] - samples[i - 1])
+				);
+			}
+			expect(maxStep).to.be.below(0.01);
+			matchesOutputCurve(rampGain.gain, rampBuffer);
+
+			let holdGain!: Gain;
+			const holdBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					holdGain = new Gain({ context, gain: 1 });
+					source.connect(holdGain.input);
+					holdGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					holdGain.gain.linearRampToValueAtTime(0, 0.2);
+					holdGain.gain.cancelAndHoldAtTime(0.1);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(holdGain.gain.getValueAtTime(0.05)).to.be.closeTo(
+				0.75,
+				1e-6
+			);
+			expect(holdGain.gain.getValueAtTime(0.1)).to.be.closeTo(0.5, 1e-6);
+			expect(holdGain.gain.getValueAtTime(0.18)).to.be.closeTo(0.5, 1e-6);
+			expect(holdBuffer.getValueAtTime(0.05)).to.be.closeTo(0.75, 0.015);
+			expect(holdBuffer.getValueAtTime(0.1)).to.be.closeTo(0.5, 0.015);
+			expect(holdBuffer.getValueAtTime(0.18)).to.be.closeTo(0.5, 0.01);
+			matchesOutputCurve(holdGain.gain, holdBuffer);
+		});
+
+		it("interpolates and smoothly interrupts an unanchored exponentialRampToValueAtTime on a default Param", async () => {
+			let expHoldGain!: Gain;
+			const expHoldBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					expHoldGain = new Gain({ context, gain: 1 });
+					source.connect(expHoldGain.input);
+					expHoldGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					expHoldGain.gain.exponentialRampToValueAtTime(0.25, 0.2);
+					expect(expHoldGain.gain.getValueAtTime(0.1)).to.be.closeTo(
+						0.5,
+						1e-6
+					);
+					expHoldGain.gain.cancelAndHoldAtTime(0.1);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(expHoldGain.gain.getValueAtTime(0.05)).to.be.closeTo(
+				Math.SQRT1_2,
+				1e-6
+			);
+			expect(expHoldGain.gain.getValueAtTime(0.1)).to.be.closeTo(
+				0.5,
+				1e-6
+			);
+			expect(expHoldGain.gain.getValueAtTime(0.18)).to.be.closeTo(
+				0.5,
+				1e-6
+			);
+			expect(expHoldBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				Math.SQRT1_2,
+				0.015
+			);
+			expect(expHoldBuffer.getValueAtTime(0.1)).to.be.closeTo(0.5, 0.015);
+			expect(expHoldBuffer.getValueAtTime(0.18)).to.be.closeTo(0.5, 0.01);
+			matchesOutputCurve(expHoldGain.gain, expHoldBuffer);
+
+			let expRampGain!: Gain;
+			const expRampBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					expRampGain = new Gain({ context, gain: 1 });
+					source.connect(expRampGain.input);
+					expRampGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					expRampGain.gain.exponentialRampToValueAtTime(0.25, 0.2);
+					expRampGain.gain.rampTo(0.8, 0.1, 0.1);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(expRampGain.gain.getValueAtTime(0.05)).to.be.closeTo(
+				Math.SQRT1_2,
+				1e-6
+			);
+			expect(expRampGain.gain.getValueAtTime(0.1)).to.be.closeTo(
+				0.5,
+				1e-6
+			);
+			expect(expRampGain.gain.getValueAtTime(0.15)).to.be.closeTo(
+				0.65,
+				1e-6
+			);
+			expect(expRampBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				Math.SQRT1_2,
+				0.015
+			);
+			expect(expRampBuffer.getValueAtTime(0.1)).to.be.closeTo(0.5, 0.015);
+			expect(expRampBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0.65,
+				0.015
+			);
+			expect(expRampBuffer.getValueAtTime(0.21)).to.be.closeTo(0.8, 0.01);
+			matchesOutputCurve(expRampGain.gain, expRampBuffer);
+
+			// Zero-start and sign-crossing unanchored exponential ramps stay flat without NaN
+			let zeroExpParam!: Param<"number">;
+			let crossGain!: Gain;
+			const crossBuffer = await Offline(
+				(context) => {
+					zeroExpParam = new Param({
+						context,
+						param: context.createDelay().delayTime,
+					});
+					zeroExpParam.exponentialRampToValueAtTime(0.5, 0.2);
+					expect(zeroExpParam.getValueAtTime(0.1)).to.equal(0);
+					zeroExpParam.cancelAndHoldAtTime(0.1);
+
+					const source = context.createConstantSource();
+					crossGain = new Gain({ context, gain: 1 });
+					source.connect(crossGain.input);
+					crossGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					crossGain.gain.exponentialRampToValueAtTime(-1, 0.2);
+					expect(crossGain.gain.getValueAtTime(0.1)).to.equal(1);
+					crossGain.gain.cancelAndHoldAtTime(0.1);
+				},
+				0.25,
+				1,
+				sampleRate
+			);
+			expect(zeroExpParam.getValueAtTime(0.15)).to.equal(0);
+			expect(crossGain.gain.getValueAtTime(0.15)).to.equal(1);
+			expect(crossBuffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(crossBuffer.getValueAtTime(0.15)).to.be.closeTo(1, 0.01);
+		});
+
+		it("anchors unanchored ramps at currentTime when scheduled after t = 0", async () => {
+			let linearGain!: Gain;
+			let linearStart = 0;
+			const linearBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					linearGain = new Gain({ context, gain: 1 });
+					source.connect(linearGain.input);
+					linearGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					return [
+						atTime(0.1, (time) => {
+							linearStart = time;
+							linearGain.gain.linearRampToValueAtTime(0, 0.3);
+							expect(
+								linearGain.gain.getValueAtTime(0.05)
+							).to.equal(1);
+							expect(
+								linearGain.gain.getValueAtTime(linearStart)
+							).to.equal(1);
+							expect(
+								linearGain.gain.getValueAtTime(0.2)
+							).to.be.closeTo(
+								(0.3 - 0.2) / (0.3 - linearStart),
+								1e-6
+							);
+							expect(
+								linearGain.gain.getValueAtTime(0.2)
+							).to.be.closeTo(0.5, 0.02);
+						}),
+						atTime(0.2, () => {
+							linearGain.gain.rampTo(0.8, 0.1, 0.2);
+						}),
+					];
+				},
+				0.4,
+				1
+			);
+			const expectedAt015 = (0.3 - 0.15) / (0.3 - linearStart);
+			const expectedAt02 = (0.3 - 0.2) / (0.3 - linearStart);
+			const expectedAt025 = (expectedAt02 + 0.8) / 2;
+			expect(linearGain.gain.getValueAtTime(0.05)).to.equal(1);
+			expect(linearGain.gain.getValueAtTime(0.15)).to.be.closeTo(
+				expectedAt015,
+				1e-6
+			);
+			expect(linearGain.gain.getValueAtTime(0.2)).to.be.closeTo(
+				expectedAt02,
+				1e-6
+			);
+			expect(linearGain.gain.getValueAtTime(0.25)).to.be.closeTo(
+				expectedAt025,
+				1e-6
+			);
+			expect(linearBuffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(linearBuffer.getValueAtTime(0.1)).to.be.closeTo(1, 0.01);
+			expect(linearBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				expectedAt015,
+				0.015
+			);
+			expect(linearBuffer.getValueAtTime(0.2)).to.be.closeTo(
+				expectedAt02,
+				0.015
+			);
+			expect(linearBuffer.getValueAtTime(0.25)).to.be.closeTo(
+				expectedAt025,
+				0.015
+			);
+			expect(linearBuffer.getValueAtTime(0.32)).to.be.closeTo(0.8, 0.01);
+
+			let expGain!: Gain;
+			let expStart = 0;
+			const expBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					expGain = new Gain({ context, gain: 1 });
+					source.connect(expGain.input);
+					expGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					return [
+						atTime(0.1, (time) => {
+							expStart = time;
+							expGain.gain.exponentialRampToValueAtTime(
+								0.25,
+								0.3
+							);
+						}),
+						atTime(0.2, () => {
+							expGain.gain.cancelAndHoldAtTime(0.2);
+						}),
+					];
+				},
+				0.35,
+				1
+			);
+			const expectedExpAt02 = Math.pow(
+				0.25,
+				(0.2 - expStart) / (0.3 - expStart)
+			);
+			expect(expGain.gain.getValueAtTime(0.2)).to.be.closeTo(
+				expectedExpAt02,
+				1e-6
+			);
+			expect(expGain.gain.getValueAtTime(0.2)).to.be.closeTo(0.5, 0.02);
+			expect(expBuffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(expBuffer.getValueAtTime(0.2)).to.be.closeTo(
+				expectedExpAt02,
+				0.015
+			);
+			expect(expBuffer.getValueAtTime(0.3)).to.be.closeTo(
+				expectedExpAt02,
+				0.01
+			);
+		});
+
+		it("handles zero-length, pre-start, earlier-inserted, apply, and anchored ramp edge cases", async () => {
+			class DirectEvalParam extends Param<"number"> {
+				evalEvents(
+					before: AutomationEvent | null,
+					after: AutomationEvent | null,
+					time: number
+				): number {
+					return this._getValueAtEvents(before, after, time);
+				}
+
+				getFirstEvent(): AutomationEvent | null {
+					return this._events.getAt(0);
+				}
+			}
+
+			// 1. Zero-length unanchored ramps (rampStartTime === after.time) avoid NaN
+			let zeroLinGain!: Gain;
+			let zeroExpGain!: Gain;
+			let directLinParam!: DirectEvalParam;
+			let directExpParam!: DirectEvalParam;
+			let zeroTime = 0;
+			const zeroBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					zeroLinGain = new Gain({ context, gain: 1 });
+					source.connect(zeroLinGain.input);
+					zeroLinGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					zeroExpGain = new Gain({ context, gain: 1 });
+					directLinParam = new DirectEvalParam({
+						context,
+						param: context.createGain().gain,
+					});
+					directExpParam = new DirectEvalParam({
+						context,
+						param: context.createGain().gain,
+					});
+					return atTime(0.1, (time) => {
+						zeroTime = time;
+						zeroLinGain.gain.linearRampToValueAtTime(0.25, time);
+						zeroExpGain.gain.exponentialRampToValueAtTime(
+							0.25,
+							time
+						);
+						directLinParam.linearRampToValueAtTime(0.25, time);
+						directExpParam.exponentialRampToValueAtTime(0.25, time);
+					});
+				},
+				0.2,
+				1
+			);
+			expect(zeroLinGain.gain.getValueAtTime(0.05)).to.equal(1);
+			expect(zeroLinGain.gain.getValueAtTime(zeroTime - 1e-6)).to.equal(
+				1
+			);
+			expect(zeroLinGain.gain.getValueAtTime(zeroTime)).to.equal(0.25);
+			expect(zeroExpGain.gain.getValueAtTime(0.05)).to.equal(1);
+			expect(zeroExpGain.gain.getValueAtTime(zeroTime - 1e-6)).to.equal(
+				1
+			);
+			expect(zeroExpGain.gain.getValueAtTime(zeroTime)).to.equal(0.25);
+			expect(zeroBuffer.getValueAtTime(0.05)).to.be.closeTo(1, 0.01);
+			expect(zeroBuffer.getValueAtTime(0.15)).to.be.closeTo(0.25, 0.01);
+
+			const linEvent = directLinParam.getFirstEvent();
+			const expEvent = directExpParam.getFirstEvent();
+			expect(linEvent !== null).to.be.true;
+			expect(expEvent !== null).to.be.true;
+			expect(directLinParam.evalEvents(null, linEvent, zeroTime)).to.equal(
+				0.25
+			);
+			expect(directLinParam.evalEvents(null, linEvent, 0.05)).to.equal(1);
+			expect(directExpParam.evalEvents(null, expEvent, zeroTime)).to.equal(
+				0.25
+			);
+			expect(directExpParam.evalEvents(null, expEvent, 0.05)).to.equal(1);
+			expect(
+				directLinParam.evalEvents(
+					null,
+					{
+						time: 0.2,
+						type: "linearRampToValueAtTime",
+						value: 0,
+					},
+					0.1
+				)
+			).to.equal(0.5);
+			directLinParam.dispose();
+			directExpParam.dispose();
+
+			// 2. Cancelling before rampStartTime clears the implicit anchor
+			let preStartGain!: Gain;
+			const preStartBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					preStartGain = new Gain({ context, gain: 1 });
+					source.connect(preStartGain.input);
+					preStartGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					return atTime(0.1, () => {
+						preStartGain.gain.linearRampToValueAtTime(0, 0.3);
+						preStartGain.gain.rampTo(0.4, 0.2, 0.05);
+					});
+				},
+				0.3,
+				1
+			);
+			expect(preStartGain.gain.getValueAtTime(0.15)).to.be.closeTo(
+				0.7,
+				1e-6
+			);
+			expect(preStartBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0.7,
+				0.015
+			);
+
+			// 3. Earlier ramp scheduled before an existing unanchored ramp reuses its anchor
+			let earlierGain!: Gain;
+			let firstStart = 0;
+			const earlierBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					earlierGain = new Gain({ context, gain: 1 });
+					source.connect(earlierGain.input);
+					earlierGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					return [
+						atTime(0.05, (time) => {
+							firstStart = time;
+							earlierGain.gain.linearRampToValueAtTime(0, 0.4);
+						}),
+						atTime(0.1, () => {
+							earlierGain.gain.linearRampToValueAtTime(0.5, 0.2);
+						}),
+					];
+				},
+				0.45,
+				1
+			);
+			const expectedAt0125 =
+				1 + (0.5 - 1) * ((0.125 - firstStart) / (0.2 - firstStart));
+			expect(earlierGain.gain.getValueAtTime(0.125)).to.be.closeTo(
+				expectedAt0125,
+				1e-6
+			);
+			expect(earlierBuffer.getValueAtTime(0.125)).to.be.closeTo(
+				expectedAt0125,
+				0.015
+			);
+			expect(earlierGain.gain.getValueAtTime(0.3)).to.be.closeTo(
+				0.25,
+				1e-6
+			);
+			expect(earlierBuffer.getValueAtTime(0.3)).to.be.closeTo(
+				0.25,
+				0.015
+			);
+
+			// 4. Explicit setValueAtTime before ramp remains unchanged
+			let anchoredGain!: Gain;
+			const anchoredBuffer = await Offline(
+				(context) => {
+					const source = context.createConstantSource();
+					anchoredGain = new Gain({ context, gain: 1 });
+					source.connect(anchoredGain.input);
+					anchoredGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					anchoredGain.gain.setValueAtTime(0.4, 0.05);
+					return atTime(0.1, () => {
+						anchoredGain.gain.linearRampToValueAtTime(0.8, 0.25);
+					});
+				},
+				0.3,
+				1
+			);
+			expect(anchoredGain.gain.getValueAtTime(0.15)).to.be.closeTo(
+				0.6,
+				1e-6
+			);
+			expect(anchoredBuffer.getValueAtTime(0.15)).to.be.closeTo(
+				0.6,
+				0.015
+			);
+
+			// 5. apply() mid-way through an unanchored ramp preserves the active curve
+			const applyBuffer = await Offline(
+				(context) => {
+					const srcGain = new Gain({ context, gain: 1 });
+					srcGain.gain.linearRampToValueAtTime(0, 0.2);
+					const source = context.createConstantSource();
+					const dstGain = new Gain({ context, gain: 1 });
+					source.connect(dstGain.input);
+					dstGain.output.connect(context.rawContext.destination);
+					source.start(0);
+					return atTime(0.1, () => {
+						srcGain.gain.apply(dstGain.gain);
+					});
+				},
+				0.25,
+				1
+			);
+			expect(applyBuffer.getValueAtTime(0.15)).to.be.closeTo(0.25, 0.015);
 		});
 	});
 

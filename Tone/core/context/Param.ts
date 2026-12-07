@@ -45,15 +45,25 @@ interface TargetAutomationEvent {
 	constant: number;
 }
 
+interface RampAutomationEvent {
+	type: "linearRampToValueAtTime" | "exponentialRampToValueAtTime";
+	time: number;
+	value: number;
+	rampStartTime?: number;
+}
+
 interface NormalAutomationEvent {
-	type: Exclude<AutomationType, "setTargetAtTime">;
+	type: "setValueAtTime" | "cancelScheduledValues";
 	time: number;
 	value: number;
 }
 /**
  * The events on the automation
  */
-export type AutomationEvent = NormalAutomationEvent | TargetAutomationEvent;
+export type AutomationEvent =
+	| NormalAutomationEvent
+	| RampAutomationEvent
+	| TargetAutomationEvent;
 
 /**
  * Structural view of a Param instance independent of its unit type parameter.
@@ -503,6 +513,28 @@ export class Param<TypeName extends UnitName = "number">
 		beforeIndex: number
 	): number {
 		if (before === null) {
+			if (
+				after !== null &&
+				(after.type === "linearRampToValueAtTime" ||
+					after.type === "exponentialRampToValueAtTime")
+			) {
+				const startTime = after.rampStartTime ?? 0;
+				return after.type === "linearRampToValueAtTime"
+					? this._linearInterpolate(
+							startTime,
+							this._initialValue,
+							after.time,
+							after.value,
+							computedTime
+						)
+					: this._exponentialInterpolate(
+							startTime,
+							this._initialValue,
+							after.time,
+							after.value,
+							computedTime
+						);
+			}
 			return this._initialValue;
 		} else if (
 			after !== null &&
@@ -559,7 +591,62 @@ export class Param<TypeName extends UnitName = "number">
 		return this;
 	}
 
+	/**
+	 * Resolve `rampStartTime` for a ramp event when no prior event exists at or
+	 * before `computedTime` (per W3C Web Audio spec), reusing an earlier implicit
+	 * anchor if a later ramp already established one. In `OfflineContext`, where
+	 * `rawContext.currentTime` stays at 0 until rendering starts, also emit the
+	 * implicit native anchor when scheduling after `t = 0`.
+	 */
+	private _prepareRampStart(
+		computedTime: number,
+		preservedRampStart?: number
+	): number | undefined {
+		if (preservedRampStart !== undefined) {
+			return preservedRampStart;
+		}
+		if (this._events.length > 0) {
+			let prevIndex = this._events.searchIndex(computedTime);
+			while (prevIndex >= 0) {
+				const prev = this._events.getAt(prevIndex);
+				if (prev && prev.time <= computedTime) {
+					return undefined;
+				}
+				prevIndex--;
+			}
+			const first = this._events.getAt(0);
+			if (
+				first &&
+				(first.type === "linearRampToValueAtTime" ||
+					first.type === "exponentialRampToValueAtTime") &&
+				first.rampStartTime !== undefined &&
+				first.rampStartTime <= computedTime
+			) {
+				return first.rampStartTime;
+			}
+		}
+		const startTime = Math.max(this.context.currentTime, 0);
+		if (
+			!this.overridden &&
+			this.context.isOffline &&
+			startTime > 0 &&
+			startTime <= computedTime &&
+			this.context.rawContext.currentTime < startTime
+		) {
+			this._param.setValueAtTime(this._initialValue, startTime);
+		}
+		return startTime;
+	}
+
 	linearRampToValueAtTime(value: UnitMap[TypeName], endTime: Time): this {
+		return this._scheduleLinearRamp(value, endTime);
+	}
+
+	private _scheduleLinearRamp(
+		value: UnitMap[TypeName],
+		endTime: Time,
+		preservedRampStart?: number
+	): this {
 		let numericValue = this._fromType(value);
 		const computedTime = this.toSeconds(endTime);
 		if (!(isFinite(numericValue) && isFinite(computedTime))) {
@@ -568,11 +655,24 @@ export class Param<TypeName extends UnitName = "number">
 			);
 		}
 		numericValue = this._assertRange(numericValue);
-		this._events.add({
-			time: computedTime,
-			type: "linearRampToValueAtTime",
-			value: numericValue,
-		});
+		const rampStartTime = this._prepareRampStart(
+			computedTime,
+			preservedRampStart
+		);
+		this._events.add(
+			rampStartTime !== undefined
+				? {
+						rampStartTime,
+						time: computedTime,
+						type: "linearRampToValueAtTime",
+						value: numericValue,
+					}
+				: {
+						time: computedTime,
+						type: "linearRampToValueAtTime",
+						value: numericValue,
+					}
+		);
 		this.log(this.units, "linearRampToValueAtTime", value, computedTime);
 		this._param.linearRampToValueAtTime(numericValue, computedTime);
 		return this;
@@ -582,6 +682,14 @@ export class Param<TypeName extends UnitName = "number">
 		value: UnitMap[TypeName],
 		endTime: Time
 	): this {
+		return this._scheduleExponentialRamp(value, endTime);
+	}
+
+	private _scheduleExponentialRamp(
+		value: UnitMap[TypeName],
+		endTime: Time,
+		preservedRampStart?: number
+	): this {
 		const computedTime = this.toSeconds(endTime);
 		if (this.overridden) {
 			if (!isFinite(computedTime)) {
@@ -589,11 +697,24 @@ export class Param<TypeName extends UnitName = "number">
 					`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
 				);
 			}
-			this._events.add({
-				time: computedTime,
-				type: "linearRampToValueAtTime",
-				value: 0,
-			});
+			const rampStartTime = this._prepareRampStart(
+				computedTime,
+				preservedRampStart
+			);
+			this._events.add(
+				rampStartTime !== undefined
+					? {
+							rampStartTime,
+							time: computedTime,
+							type: "linearRampToValueAtTime",
+							value: 0,
+						}
+					: {
+							time: computedTime,
+							type: "linearRampToValueAtTime",
+							value: 0,
+						}
+			);
 			this.log(
 				this.units,
 				"exponentialRampToValueAtTime",
@@ -636,12 +757,25 @@ export class Param<TypeName extends UnitName = "number">
 				`Invalid argument(s) to exponentialRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(endTime)}`
 			);
 		}
+		const rampStartTime = this._prepareRampStart(
+			computedTime,
+			preservedRampStart
+		);
 		// store the event
-		this._events.add({
-			time: computedTime,
-			type: "exponentialRampToValueAtTime",
-			value: numericValue,
-		});
+		this._events.add(
+			rampStartTime !== undefined
+				? {
+						rampStartTime,
+						time: computedTime,
+						type: "exponentialRampToValueAtTime",
+						value: numericValue,
+					}
+				: {
+						time: computedTime,
+						type: "exponentialRampToValueAtTime",
+						value: numericValue,
+					}
+		);
 		this.log(
 			this.units,
 			"exponentialRampToValueAtTime",
@@ -882,6 +1016,19 @@ export class Param<TypeName extends UnitName = "number">
 				this._events.cancel(computedTime + this.sampleTime);
 			}
 		} else if (after) {
+			const unanchoredRamp =
+				before === null &&
+				(after.type === "linearRampToValueAtTime" ||
+					after.type === "exponentialRampToValueAtTime")
+					? after
+					: null;
+			const explicitRampStart = unanchoredRamp?.rampStartTime;
+			const preservedRampStart = unanchoredRamp
+				? (explicitRampStart ?? 0)
+				: undefined;
+			const cancelBeforeRampStart =
+				preservedRampStart !== undefined &&
+				computedTime <= preservedRampStart;
 			const useLinearHoldForExpRamp =
 				after.type === "exponentialRampToValueAtTime" &&
 				(valueAtTime === 0 ||
@@ -896,22 +1043,44 @@ export class Param<TypeName extends UnitName = "number">
 								: before.value,
 						after.value
 					));
-			this._param.cancelScheduledValues(after.time);
+			this._param.cancelScheduledValues(
+				cancelBeforeRampStart && explicitRampStart !== undefined
+					? Math.min(explicitRampStart, after.time)
+					: after.time
+			);
 			// cancel the next event(s)
 			this._events.cancel(after.time);
-			if (
-				after.type === "linearRampToValueAtTime" ||
-				useLinearHoldForExpRamp
-			) {
-				this.linearRampToValueAtTime(
-					this._toType(valueAtTime),
-					computedTime
-				);
-			} else if (after.type === "exponentialRampToValueAtTime") {
-				this.exponentialRampToValueAtTime(
-					this._toType(valueAtTime),
-					computedTime
-				);
+			if (!cancelBeforeRampStart) {
+				if (
+					after.type === "linearRampToValueAtTime" ||
+					useLinearHoldForExpRamp
+				) {
+					if (preservedRampStart !== undefined) {
+						this._scheduleLinearRamp(
+							this._toType(valueAtTime),
+							computedTime,
+							preservedRampStart
+						);
+					} else {
+						this.linearRampToValueAtTime(
+							this._toType(valueAtTime),
+							computedTime
+						);
+					}
+				} else if (after.type === "exponentialRampToValueAtTime") {
+					if (preservedRampStart !== undefined) {
+						this._scheduleExponentialRamp(
+							this._toType(valueAtTime),
+							computedTime,
+							preservedRampStart
+						);
+					} else {
+						this.exponentialRampToValueAtTime(
+							this._toType(valueAtTime),
+							computedTime
+						);
+					}
+				}
 			}
 		}
 
