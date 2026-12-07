@@ -55,28 +55,33 @@ export class FeedbackCombFilter extends ToneAudioWorklet<FeedbackCombFilterOptio
 		);
 		super(options);
 
-		this.input = new Gain({ context: this.context });
-		this.output = new Gain({ context: this.context });
+		try {
+			this.input = new Gain({ context: this.context });
+			this.output = new Gain({ context: this.context });
 
-		this.delayTime = new Param<"time">({
-			context: this.context,
-			value: options.delayTime,
-			units: "time",
-			minValue: 0,
-			maxValue: 1,
-			param: this._dummyParam,
-			swappable: true,
-		});
+			this.delayTime = new Param<"time">({
+				context: this.context,
+				value: options.delayTime,
+				units: "time",
+				minValue: 0,
+				maxValue: 1,
+				param: this._dummyParam,
+				swappable: true,
+			});
 
-		this.resonance = new Param<"normalRange">({
-			context: this.context,
-			value: options.resonance,
-			units: "normalRange",
-			param: this._dummyParam,
-			swappable: true,
-		});
+			this.resonance = new Param<"normalRange">({
+				context: this.context,
+				value: options.resonance,
+				units: "normalRange",
+				param: this._dummyParam,
+				swappable: true,
+			});
 
-		readOnly(this, ["resonance", "delayTime"]);
+			readOnly(this, ["resonance", "delayTime"]);
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	protected _audioWorkletName(): string {
@@ -102,11 +107,18 @@ export class FeedbackCombFilter extends ToneAudioWorklet<FeedbackCombFilterOptio
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
-		this.input.dispose();
-		this.output.dispose();
-		this.delayTime.dispose();
-		this.resonance.dispose();
+		if (this.input && !this.input.disposed) {
+			this.input.dispose();
+		}
+		if (this.output && !this.output.disposed) {
+			this.output.dispose();
+		}
+		this.delayTime?.dispose();
+		this.resonance?.dispose();
 		return this;
 	}
 }

@@ -1,9 +1,17 @@
 import { expect } from "chai";
+import sinon from "sinon";
 
 import { BasicTests } from "../../../test/helper/Basic.js";
 import { Offline } from "../../../test/helper/Offline.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
-import { ToneAudioWorkletOptions } from "../../core/worklet/ToneAudioWorklet.js";
+import { createAudioContext } from "../../core/context/AudioContext.js";
+import { Context } from "../../core/context/Context.js";
+import { Gain } from "../../core/context/Gain.js";
+import { Param } from "../../core/context/Param.js";
+import {
+	ToneAudioWorklet,
+	ToneAudioWorkletOptions,
+} from "../../core/worklet/ToneAudioWorklet.js";
 import { BitCrusher } from "../../effect/BitCrusher.js";
 import { Signal } from "../../signal/index.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
@@ -242,6 +250,145 @@ describe("FeedbackCombFilter", () => {
 			expect(buffer.getValueAtTime(1.07)).to.be.closeTo(1, 0.01);
 			expect(buffer.getValueAtTime(1.12)).to.equal(0);
 			expect(buffer.getValueAtTime(2.07)).to.be.closeTo(0.9, 0.01);
+		});
+
+		it("disposes cleanly on constructor validation failure without creating orphan worklets or leaking listeners", async () => {
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			const unhandled: unknown[] = [];
+			const onUnhandled = (event: PromiseRejectionEvent) => {
+				unhandled.push(event.reason);
+			};
+			window.addEventListener("unhandledrejection", onUnhandled);
+			let valid: FeedbackCombFilter | undefined;
+			try {
+				await ac.suspend();
+				const getStateChangeCount = () =>
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+
+				const addWorkletSpy = sinon.spy(ctx, "addAudioWorkletModule");
+				const createWorkletSpy = sinon.spy(
+					ctx,
+					"createAudioWorkletNode"
+				);
+				const workletDisposeSpy = sinon.spy(
+					ToneAudioWorklet.prototype,
+					"dispose"
+				);
+				const gainDisposeSpy = sinon.spy(Gain.prototype, "dispose");
+				const paramDisposeSpy = sinon.spy(Param.prototype, "dispose");
+
+				expect(getStateChangeCount()).to.equal(0);
+
+				const rangeErrorCases: Array<
+					Partial<FeedbackCombFilterOptions>
+				> = [
+					{ delayTime: 1.5 },
+					{ delayTime: -0.1 },
+					{ resonance: 1.5 },
+					{ resonance: -0.1 },
+				];
+
+				for (const badOptions of rangeErrorCases) {
+					const disposeBefore = workletDisposeSpy.callCount;
+					const gainDisposeBefore = gainDisposeSpy.callCount;
+					const paramDisposeBefore = paramDisposeSpy.callCount;
+					expect(
+						() =>
+							new FeedbackCombFilter({
+								context: ctx,
+								...badOptions,
+							})
+					).to.throw(RangeError);
+					expect(workletDisposeSpy.callCount).to.equal(
+						disposeBefore + 1
+					);
+					const disposedInstance = workletDisposeSpy.lastCall
+						.thisValue as FeedbackCombFilter;
+					expect(disposedInstance.disposed).to.equal(true);
+					expect(gainDisposeSpy.callCount).to.equal(
+						gainDisposeBefore + 2
+					);
+					const expectedParamDisposes =
+						"resonance" in badOptions ? 3 : 2;
+					expect(paramDisposeSpy.callCount).to.equal(
+						paramDisposeBefore + expectedParamDisposes
+					);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+
+				for (const badOptions of [
+					{ delayTime: NaN },
+					{ resonance: NaN },
+				]) {
+					const disposeBefore = workletDisposeSpy.callCount;
+					expect(
+						() =>
+							new FeedbackCombFilter({
+								context: ctx,
+								...badOptions,
+							})
+					).to.throw(Error);
+					expect(workletDisposeSpy.callCount).to.equal(
+						disposeBefore + 1
+					);
+					const disposedInstance = workletDisposeSpy.lastCall
+						.thisValue as FeedbackCombFilter;
+					expect(disposedInstance.disposed).to.equal(true);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+
+				expect(addWorkletSpy.callCount).to.equal(1);
+				await addWorkletSpy.firstCall.returnValue;
+				await new Promise((resolve) => setTimeout(resolve, 20));
+
+				expect(createWorkletSpy.callCount).to.equal(0);
+				expect(getStateChangeCount()).to.equal(0);
+
+				// Also verify invalid construction after workletPromise has resolved
+				expect(
+					() =>
+						new FeedbackCombFilter({
+							context: ctx,
+							delayTime: 1.5,
+						})
+				).to.throw(RangeError);
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(createWorkletSpy.callCount).to.equal(0);
+				expect(getStateChangeCount()).to.equal(0);
+
+				// Subsequent valid construction still creates and disposes its worklet cleanly
+				valid = new FeedbackCombFilter({
+					context: ctx,
+					delayTime: 0.1,
+					resonance: 0.5,
+				});
+				await new Promise((resolve) => setTimeout(resolve, 20));
+				expect(createWorkletSpy.callCount).to.equal(1);
+				const workletNode = createWorkletSpy.firstCall.returnValue;
+				const postMessageSpy = sinon.spy(
+					workletNode.port,
+					"postMessage"
+				);
+				valid.dispose();
+				expect(valid.disposed).to.equal(true);
+				expect(postMessageSpy.callCount).to.equal(1);
+				expect(postMessageSpy.firstCall.args[0]).to.equal("dispose");
+				expect(getStateChangeCount()).to.equal(0);
+				expect(unhandled.length).to.equal(0);
+			} finally {
+				window.removeEventListener("unhandledrejection", onUnhandled);
+				sinon.restore();
+				if (valid && !valid.disposed) {
+					valid.dispose();
+				}
+				await ctx.close();
+				ctx.dispose();
+			}
 		});
 	});
 

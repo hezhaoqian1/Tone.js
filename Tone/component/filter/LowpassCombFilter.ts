@@ -67,22 +67,27 @@ export class LowpassCombFilter extends ToneAudioNode<LowpassCombFilterOptions> {
 		);
 		super(options);
 
-		this._combFilter = this.output = new FeedbackCombFilter({
-			context: this.context,
-			delayTime: options.delayTime,
-			resonance: options.resonance,
-		});
-		this.delayTime = this._combFilter.delayTime;
-		this.resonance = this._combFilter.resonance;
+		try {
+			this._lowpass = this.input = new OnePoleFilter({
+				context: this.context,
+				frequency: options.dampening,
+				type: "lowpass",
+			});
 
-		this._lowpass = this.input = new OnePoleFilter({
-			context: this.context,
-			frequency: options.dampening,
-			type: "lowpass",
-		});
+			this._combFilter = this.output = new FeedbackCombFilter({
+				context: this.context,
+				delayTime: options.delayTime,
+				resonance: options.resonance,
+			});
+			this.delayTime = this._combFilter.delayTime;
+			this.resonance = this._combFilter.resonance;
 
-		// connections
-		this._lowpass.connect(this._combFilter);
+			// connections
+			this._lowpass.connect(this._combFilter);
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): LowpassCombFilterOptions {
@@ -104,9 +109,16 @@ export class LowpassCombFilter extends ToneAudioNode<LowpassCombFilterOptions> {
 	}
 
 	dispose(): this {
+		if (this.disposed) {
+			return this;
+		}
 		super.dispose();
-		this._combFilter.dispose();
-		this._lowpass.dispose();
+		if (this._combFilter && !this._combFilter.disposed) {
+			this._combFilter.dispose();
+		}
+		if (this._lowpass && !this._lowpass.disposed) {
+			this._lowpass.dispose();
+		}
 		return this;
 	}
 }
