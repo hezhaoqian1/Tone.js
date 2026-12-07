@@ -60,21 +60,46 @@ export class Gate extends ToneAudioNode<GateOptions> {
 		]);
 		super(options);
 
-		this._follower = new Follower({
-			context: this.context,
-			smoothing: options.smoothing,
-		});
-		this._gt = new GreaterThan({
-			context: this.context,
-			value: dbToGain(options.threshold),
-		});
-		this.input = new Gain({ context: this.context });
-		this._gate = this.output = new Gain({ context: this.context });
+		let follower: Follower | undefined;
+		let gt: GreaterThan | undefined;
+		let input: Gain | undefined;
+		let gate: Gain | undefined;
+		try {
+			follower = new Follower({
+				context: this.context,
+				smoothing: options.smoothing,
+			});
+			gt = new GreaterThan({
+				context: this.context,
+				value: dbToGain(options.threshold),
+			});
+			input = new Gain({ context: this.context });
+			gate = new Gain({ context: this.context, gain: 0 });
 
-		// connections
-		this.input.connect(this._gate);
-		// the control signal
-		this.input.chain(this._follower, this._gt, this._gate.gain);
+			this._follower = follower;
+			this._gt = gt;
+			this.input = input;
+			this._gate = this.output = gate;
+
+			// connections
+			this.input.connect(this._gate);
+			// the control signal
+			this.input.chain(this._follower, this._gt);
+			// defer wiring the comparator into gain until the context is running so
+			// WaveShaper clamping curves are applied before audio resumes
+			this._onContextRunning(() => {
+				if (!this.disposed) {
+					this._gt.connect(this._gate.gain);
+				}
+			});
+		} catch (error) {
+			super.dispose();
+			input?.dispose();
+			follower?.dispose();
+			gt?.dispose();
+			gate?.dispose();
+			throw error;
+		}
 	}
 
 	static getDefaults(): GateOptions {
