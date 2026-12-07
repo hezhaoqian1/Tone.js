@@ -37,6 +37,16 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 	 */
 	private _buffer: ToneAudioBuffer;
 
+	/**
+	 * Monotonic counter used to invalidate superseded or disposed loads.
+	 */
+	private _loadGeneration = 0;
+
+	/**
+	 * One-shot callback invoked when the initial constructor impulse response finishes loading.
+	 */
+	private _onload: () => void;
+
 	readonly input: Gain;
 	readonly output: Gain;
 
@@ -57,13 +67,7 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 		);
 		super(options);
 
-		this._buffer = new ToneAudioBuffer(options.url, (buffer) => {
-			if (this.disposed) {
-				return;
-			}
-			this.buffer = buffer;
-			options.onload();
-		});
+		this._onload = options.url !== undefined ? options.onload : noOp;
 
 		this.input = new Gain({ context: this.context });
 		this.output = new Gain({ context: this.context });
@@ -71,13 +75,16 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 		// initially set normalization before assigning any loaded buffer
 		this.normalize = options.normalize;
 
-		// set if it's already loaded, set it immediately
-		if (this._buffer.loaded) {
-			this.buffer = this._buffer;
-		}
-
 		// connect it up
 		this.input.chain(this._convolver, this.output);
+
+		this._buffer = this._createBuffer(options.url);
+
+		// if it's already loaded, set it immediately
+		if (this._buffer.loaded) {
+			this._onload = noOp;
+			this._applyConvolverBuffer(this._buffer.get() ?? null);
+		}
 	}
 
 	static getDefaults(): ConvolverOptions {
@@ -88,16 +95,94 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 	}
 
 	/**
+	 * Create an internal ToneAudioBuffer wired to the generation-guarded onload handler.
+	 */
+	private _createBuffer(
+		url?: string | AudioBuffer | ToneAudioBuffer,
+		loadGeneration: number = this._loadGeneration
+	): ToneAudioBuffer {
+		return new ToneAudioBuffer(
+			url,
+			this._createOnloadHandler(loadGeneration)
+		);
+	}
+
+	/**
+	 * Create a generation-guarded onload callback for the internal buffer.
+	 */
+	private _createOnloadHandler(
+		loadGeneration: number
+	): (loadedBuffer: ToneAudioBuffer) => void {
+		return (loadedBuffer: ToneAudioBuffer) => {
+			this._handleBufferLoad(loadedBuffer, loadGeneration);
+		};
+	}
+
+	/**
+	 * Apply a decoded AudioBuffer when an async load or unloaded ToneAudioBuffer completes.
+	 */
+	private _handleBufferLoad(
+		loadedBuffer: ToneAudioBuffer,
+		loadGeneration: number
+	): void {
+		if (
+			this.disposed ||
+			loadGeneration !== this._loadGeneration ||
+			loadedBuffer !== this._buffer
+		) {
+			return;
+		}
+		try {
+			this._applyConvolverBuffer(loadedBuffer.get() ?? null);
+		} catch (error) {
+			this._onload = noOp;
+			this._loadGeneration++;
+			const previousBuffer = this._convolver.buffer;
+			this._buffer.dispose();
+			this._buffer = this._createBuffer(previousBuffer ?? undefined);
+			throw error;
+		}
+		if (loadGeneration === 0) {
+			const onload = this._onload;
+			this._onload = noOp;
+			onload();
+		}
+	}
+
+	/**
+	 * Apply a native AudioBuffer (or null) to the underlying ConvolverNode atomically.
+	 * Preserves the previous ConvolverNode and audio graph connections if assignment throws.
+	 */
+	private _applyConvolverBuffer(buff: AudioBuffer | null): void {
+		if (this._convolver.buffer) {
+			const candidate = this.context.createConvolver();
+			candidate.normalize = this._convolver.normalize;
+			candidate.buffer = buff;
+			// swap connections only after candidate accepts the buffer
+			this.input.disconnect();
+			this._convolver.disconnect();
+			this._convolver = candidate;
+			this.input.chain(this._convolver, this.output);
+		} else {
+			this._convolver.buffer = buff;
+		}
+	}
+
+	/**
 	 * Load an impulse response url as an audio buffer.
 	 * Decodes the audio asynchronously and invokes
 	 * the callback once the audio buffer loads.
 	 * @param url The url of the buffer to load. filetype support depends on the browser.
 	 */
 	async load(url: string): Promise<void> {
-		const loaded = await this._buffer.load(url);
-		if (!this.disposed) {
-			this.buffer = loaded;
+		if (this.disposed) {
+			return;
 		}
+		this._onload = noOp;
+		const loadGeneration = ++this._loadGeneration;
+		const targetBuffer = this._buffer;
+		targetBuffer.onload = this._createOnloadHandler(loadGeneration);
+		await targetBuffer.load(url);
 	}
 
 	/**
@@ -115,24 +200,32 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 			return;
 		}
 		if (buffer) {
-			this._buffer.set(buffer);
+			const incoming: ToneAudioBuffer | AudioBuffer = buffer;
+			if (incoming instanceof ToneAudioBuffer && !incoming.loaded) {
+				this._onload = noOp;
+				const loadGeneration = ++this._loadGeneration;
+				this._buffer.onload = this._createOnloadHandler(loadGeneration);
+				this._buffer.set(incoming);
+				return;
+			}
+			const nextBuffer =
+				incoming instanceof ToneAudioBuffer
+					? (incoming.get() ?? null)
+					: incoming;
+			this._applyConvolverBuffer(nextBuffer);
+			this._onload = noOp;
+			this._loadGeneration++;
+			this._buffer.onload = this._createOnloadHandler(
+				this._loadGeneration
+			);
+			this._buffer.set(incoming);
 		} else {
+			this._applyConvolverBuffer(null);
+			this._onload = noOp;
+			this._loadGeneration++;
 			this._buffer.dispose();
-			this._buffer = new ToneAudioBuffer();
+			this._buffer = this._createBuffer();
 		}
-		// if it's already got a buffer, create a new one
-		if (this._convolver.buffer) {
-			const normalize = this._convolver.normalize;
-			// disconnect the old one
-			this.input.disconnect();
-			this._convolver.disconnect();
-			// create and connect a new one
-			this._convolver = this.context.createConvolver();
-			this._convolver.normalize = normalize;
-			this.input.chain(this._convolver, this.output);
-		}
-		const buff = this._buffer.get();
-		this._convolver.buffer = buff ? buff : null;
 	}
 
 	/**
@@ -148,6 +241,8 @@ export class Convolver extends ToneAudioNode<ConvolverOptions> {
 	}
 
 	dispose(): this {
+		this._loadGeneration++;
+		this._onload = noOp;
 		super.dispose();
 		this._buffer.dispose();
 		this._convolver.disconnect();
