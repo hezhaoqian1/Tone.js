@@ -87,6 +87,7 @@ export class MembraneSynth extends Synth<MembraneSynthOptions> {
 			note instanceof FrequencyClass ? note.toFrequency() : note
 		);
 		const maxNote = hertz * Math.pow(2, this.octaves);
+		this.oscillator.frequency.cancelAndHoldAtTime(seconds);
 		this.oscillator.frequency.setValueAtTime(maxNote, seconds);
 		this.oscillator.frequency.exponentialRampToValueAtTime(
 			hertz,
