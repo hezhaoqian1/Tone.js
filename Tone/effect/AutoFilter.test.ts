@@ -5,7 +5,7 @@ import { Note } from "tonal";
 import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
-import { Offline } from "../../test/helper/Offline.js";
+import { atTime, Offline } from "../../test/helper/Offline.js";
 import { Noise, Oscillator } from "../source/index.js";
 import { LFO } from "../source/oscillator/LFO.js";
 import { AutoFilter } from "./AutoFilter.js";
@@ -177,6 +177,165 @@ describe("AutoFilter", () => {
 				sinon.restore();
 				autoFilter?.dispose();
 			}
+		});
+
+		it("does not stop a running LFO when unsync() is called while not synced", async () => {
+			const referenceBuffer = await Offline(() => {
+				const autoFilter = new AutoFilter({
+					frequency: 10,
+					baseFrequency: 200,
+					octaves: 4,
+					type: "sine",
+					wet: 1,
+				})
+					.toDestination()
+					.start(0);
+				new Oscillator(1000, "sine").connect(autoFilter).start(0);
+			}, 0.2);
+
+			const stoppedBuffer = await Offline(() => {
+				const autoFilter = new AutoFilter({
+					frequency: 10,
+					baseFrequency: 200,
+					octaves: 4,
+					type: "sine",
+					wet: 1,
+				}).toDestination();
+				new Oscillator(1000, "sine").connect(autoFilter).start(0);
+			}, 0.2);
+
+			let stateAfterImmediateUnsync = "";
+			let stateAfterMidUnsync = "";
+			const unsyncedBuffer = await Offline(() => {
+				const autoFilter = new AutoFilter({
+					frequency: 10,
+					baseFrequency: 200,
+					octaves: 4,
+					type: "sine",
+					wet: 1,
+				})
+					.toDestination()
+					.start(0);
+				const { _lfo: lfo } = autoFilter as unknown as {
+					_lfo: LFO;
+				};
+				autoFilter.unsync();
+				stateAfterImmediateUnsync = lfo.state;
+				new Oscillator(1000, "sine").connect(autoFilter).start(0);
+				return atTime(0.05, () => {
+					autoFilter.unsync();
+					stateAfterMidUnsync = lfo.state;
+				});
+			}, 0.2);
+
+			expect(stateAfterImmediateUnsync).to.equal("started");
+			expect(stateAfterMidUnsync).to.equal("started");
+
+			const refSamples = referenceBuffer.toArray()[0];
+			const stoppedSamples = stoppedBuffer.toArray()[0];
+			const unsyncedSamples = unsyncedBuffer.toArray()[0];
+			const checkStart = Math.floor(0.06 * unsyncedBuffer.sampleRate);
+			const checkEnd = Math.floor(0.19 * unsyncedBuffer.sampleRate);
+			let maxDiffFromRef = 0;
+			let maxDiffFromStopped = 0;
+			for (let i = 0; i < unsyncedSamples.length; i++) {
+				maxDiffFromRef = Math.max(
+					maxDiffFromRef,
+					Math.abs(unsyncedSamples[i] - refSamples[i])
+				);
+			}
+			for (let i = checkStart; i < checkEnd; i++) {
+				maxDiffFromStopped = Math.max(
+					maxDiffFromStopped,
+					Math.abs(unsyncedSamples[i] - stoppedSamples[i])
+				);
+			}
+			expect(maxDiffFromRef).to.be.lessThan(1e-4);
+			expect(maxDiffFromStopped).to.be.greaterThan(0.3);
+		});
+
+		it("treats repeated sync() and unsync() calls as idempotent, stops synced LFO on unsync(), and guards disposed instances", async () => {
+			await Offline(({ transport }) => {
+				const syncedSignals = (
+					transport as unknown as {
+						_syncedSignals: unknown[];
+					}
+				)._syncedSignals;
+				const autoFilter = new AutoFilter(2);
+				const { _lfo: lfo } = autoFilter as unknown as {
+					_lfo: LFO;
+				};
+				try {
+					const syncSpy = sinon.spy(lfo, "sync");
+					const unsyncSpy = sinon.spy(lfo, "unsync");
+
+					autoFilter.unsync();
+					expect(unsyncSpy.callCount).to.equal(0);
+					expect(syncedSignals.length).to.equal(0);
+
+					autoFilter.sync();
+					autoFilter.sync();
+					expect(syncSpy.callCount).to.equal(1);
+					expect(syncedSignals.length).to.equal(1);
+
+					autoFilter.unsync();
+					autoFilter.unsync();
+					expect(unsyncSpy.callCount).to.equal(1);
+					expect(syncedSignals.length).to.equal(0);
+					expect(autoFilter.frequency.value).to.be.closeTo(2, 0.01);
+
+					autoFilter.sync();
+					autoFilter.sync();
+					expect(syncSpy.callCount).to.equal(2);
+					expect(syncedSignals.length).to.equal(1);
+
+					autoFilter.dispose();
+					expect(syncedSignals.length).to.equal(0);
+					autoFilter.sync();
+					autoFilter.unsync();
+					expect(syncSpy.callCount).to.equal(2);
+					expect(unsyncSpy.callCount).to.equal(1);
+					expect(syncedSignals.length).to.equal(0);
+				} finally {
+					sinon.restore();
+				}
+			}, 0.05);
+
+			let syncedStateBeforeUnsync = "";
+			let stateAfterSyncedUnsync = "";
+			let stateAfterUnsyncedRestartAndUnsync = "";
+			await Offline(({ transport }) => {
+				const autoFilter = new AutoFilter(2);
+				const { _lfo: lfo } = autoFilter as unknown as {
+					_lfo: LFO;
+				};
+				autoFilter.sync().start(0);
+				transport.start(0);
+				return atTime(0.05, () => {
+					syncedStateBeforeUnsync = lfo.state;
+					autoFilter.unsync();
+					stateAfterSyncedUnsync = lfo.state;
+					autoFilter.start();
+					autoFilter.unsync();
+					stateAfterUnsyncedRestartAndUnsync = lfo.state;
+				});
+			}, 0.1);
+			expect(syncedStateBeforeUnsync).to.equal("started");
+			expect(stateAfterSyncedUnsync).to.equal("stopped");
+			expect(stateAfterUnsyncedRestartAndUnsync).to.equal("started");
+
+			const repeatedSyncBuffer = await Offline(({ transport }) => {
+				const autoFilter = new AutoFilter(2);
+				autoFilter.sync();
+				autoFilter.sync();
+				autoFilter.frequency.toDestination();
+				transport.bpm.setValueAtTime(transport.bpm.value * 2, 0.05);
+			}, 0.1);
+			expect(repeatedSyncBuffer.getValueAtTime(0)).to.be.closeTo(2, 0.1);
+			expect(repeatedSyncBuffer.getValueAtTime(0.05)).to.be.closeTo(
+				4,
+				0.1
+			);
 		});
 	});
 });

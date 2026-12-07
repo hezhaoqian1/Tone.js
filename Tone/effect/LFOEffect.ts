@@ -36,6 +36,11 @@ export abstract class LFOEffect<
 	 */
 	readonly frequency: Signal<"frequency">;
 
+	/**
+	 * Whether the effect is synced to the Transport.
+	 */
+	private _synced = false;
+
 	constructor(options: Options) {
 		super(options);
 
@@ -88,7 +93,11 @@ export abstract class LFOEffect<
 	 * @see {@link LFO.sync}
 	 */
 	sync(): this {
+		if (this.disposed || this._synced) {
+			return this;
+		}
 		this._lfo.sync();
+		this._synced = true;
 		return this;
 	}
 
@@ -96,7 +105,11 @@ export abstract class LFOEffect<
 	 * Unsync the filter from the transport.
 	 */
 	unsync(): this {
+		if (this.disposed || !this._synced) {
+			return this;
+		}
 		this._lfo.unsync();
+		this._synced = false;
 		return this;
 	}
 
@@ -117,6 +130,7 @@ export abstract class LFOEffect<
 
 	dispose(): this {
 		super.dispose();
+		this._synced = false;
 		this._lfo.dispose();
 		this.frequency.dispose();
 		this.depth.dispose();

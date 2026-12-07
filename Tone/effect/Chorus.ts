@@ -77,6 +77,11 @@ export class Chorus extends StereoFeedbackEffect<ChorusOptions> {
 	readonly frequency: Signal<"frequency">;
 
 	/**
+	 * Whether the effect is synced to the Transport.
+	 */
+	private _synced = false;
+
+	/**
 	 * @param frequency The frequency of the LFO.
 	 * @param delayTime The delay of the chorus effect in ms.
 	 * @param depth The depth of the chorus.
@@ -220,8 +225,12 @@ export class Chorus extends StereoFeedbackEffect<ChorusOptions> {
 	 * @see {@link LFO.sync}
 	 */
 	sync(): this {
+		if (this.disposed || this._synced) {
+			return this;
+		}
 		this._lfoL.sync();
 		this._lfoR.sync();
+		this._synced = true;
 		return this;
 	}
 
@@ -229,13 +238,18 @@ export class Chorus extends StereoFeedbackEffect<ChorusOptions> {
 	 * Unsync the filter from the transport.
 	 */
 	unsync(): this {
+		if (this.disposed || !this._synced) {
+			return this;
+		}
 		this._lfoL.unsync();
 		this._lfoR.unsync();
+		this._synced = false;
 		return this;
 	}
 
 	dispose(): this {
 		super.dispose();
+		this._synced = false;
 		this._lfoL.dispose();
 		this._lfoR.dispose();
 		this._delayNodeL.dispose();
