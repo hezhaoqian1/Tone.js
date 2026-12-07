@@ -5,7 +5,10 @@ import { BasicTests } from "../../test/helper/Basic.js";
 import { CompareToFile } from "../../test/helper/CompareToFile.js";
 import { EffectTests } from "../../test/helper/EffectTests.js";
 import { Offline } from "../../test/helper/Offline.js";
-import { Time } from "../core/type/Units.js";
+import { createAudioContext } from "../core/context/AudioContext.js";
+import { Context } from "../core/context/Context.js";
+import { Delay } from "../core/context/Delay.js";
+import { Seconds, Time } from "../core/type/Units.js";
 import { Signal } from "../signal/Signal.js";
 import { Player } from "../source/buffer/Player.js";
 import { LFO } from "../source/oscillator/LFO.js";
@@ -398,6 +401,341 @@ describe("PitchShift", () => {
 			pitchShift.delayTime.value = 0.2;
 			expect(pitchShift.delayTime.value).to.be.closeTo(0.2, 0.01);
 			pitchShift.dispose();
+		});
+
+		it("rejects invalid windowSize and pitch in constructor without leaking statechange listeners", async () => {
+			for (const badWindowSize of [
+				0,
+				-0.1,
+				NaN,
+				Infinity,
+				-Infinity,
+				180,
+			]) {
+				expect(
+					() => new PitchShift({ windowSize: badWindowSize })
+				).to.throw(RangeError);
+			}
+			for (const badPitch of [NaN, Infinity, -Infinity, 12300, 1600]) {
+				expect(() => new PitchShift(badPitch)).to.throw(RangeError);
+				expect(() => new PitchShift({ pitch: badPitch })).to.throw(
+					RangeError
+				);
+			}
+
+			await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				expect(
+					() =>
+						new PitchShift({
+							windowSize: "8n" as unknown as Seconds,
+						})
+				).to.throw(RangeError);
+			}, 0.01);
+
+			const ac = createAudioContext();
+			const ctx = new Context({ context: ac, clockSource: "offline" });
+			try {
+				await ac.suspend();
+				const getStateChangeCount = () =>
+					(
+						ctx as unknown as {
+							_events?: { statechange?: unknown[] };
+						}
+					)._events?.statechange?.length ?? 0;
+				const createDelaySpy = sinon.spy(ctx, "createDelay");
+				const createOscillatorSpy = sinon.spy(ctx, "createOscillator");
+
+				expect(getStateChangeCount()).to.equal(0);
+				for (const badWindowSize of [
+					0,
+					-0.1,
+					NaN,
+					Infinity,
+					-Infinity,
+					180,
+				]) {
+					expect(
+						() =>
+							new PitchShift({
+								context: ctx,
+								windowSize: badWindowSize,
+							})
+					).to.throw(RangeError);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+				for (const badPitch of [
+					NaN,
+					Infinity,
+					-Infinity,
+					12300,
+					1600,
+				]) {
+					expect(
+						() =>
+							new PitchShift({
+								context: ctx,
+								pitch: badPitch,
+							})
+					).to.throw(RangeError);
+					expect(getStateChangeCount()).to.equal(0);
+				}
+
+				ctx.transport.bpm.value = 0;
+				const baseline = getStateChangeCount();
+				expect(
+					() =>
+						new PitchShift({
+							context: ctx,
+							windowSize: "8n" as unknown as Seconds,
+						})
+				).to.throw(RangeError);
+				expect(getStateChangeCount()).to.equal(baseline);
+				expect(createDelaySpy.callCount).to.equal(0);
+				expect(createOscillatorSpy.callCount).to.equal(0);
+			} finally {
+				sinon.restore();
+				await ctx.close();
+				ctx.dispose();
+			}
+		});
+
+		it("rejects invalid windowSize and pitch setters atomically without corrupting internal state", async () => {
+			const pitchShift = new PitchShift({
+				pitch: 7,
+				windowSize: 0.2,
+			});
+			try {
+				const internal = pitchShift as unknown as {
+					_lfoA: LFO;
+					_lfoB: LFO;
+					_frequency: Signal<"frequency">;
+				};
+				const expectedFrequency =
+					(Math.pow(2, 7 / 12) - 1) * (1.2 / 0.2);
+
+				const expectUnchangedPositive = () => {
+					expect(pitchShift.pitch).to.equal(7);
+					expect(pitchShift.windowSize).to.be.closeTo(0.2, 1e-6);
+					expect(internal._lfoA.min).to.be.closeTo(0.2, 1e-6);
+					expect(internal._lfoA.max).to.be.closeTo(0, 1e-6);
+					expect(internal._lfoB.min).to.be.closeTo(0.2, 1e-6);
+					expect(internal._lfoB.max).to.be.closeTo(0, 1e-6);
+					expect(internal._frequency.value).to.be.closeTo(
+						expectedFrequency,
+						1e-6
+					);
+				};
+
+				expectUnchangedPositive();
+
+				for (const badWindowSize of [
+					0,
+					-0.1,
+					NaN,
+					Infinity,
+					-Infinity,
+					1.1,
+					180,
+				]) {
+					expect(() => {
+						pitchShift.windowSize = badWindowSize;
+					}).to.throw(RangeError);
+					expectUnchangedPositive();
+				}
+
+				for (const badPitch of [
+					NaN,
+					Infinity,
+					-Infinity,
+					12300,
+					1600,
+				]) {
+					expect(() => {
+						pitchShift.pitch = badPitch;
+					}).to.throw(RangeError);
+					expectUnchangedPositive();
+				}
+
+				// Also verify atomicity when starting from a negative pitch
+				pitchShift.pitch = -5;
+				const expectedNegFrequency =
+					(1 - Math.pow(2, -5 / 12)) * (1.2 / 0.2);
+				const expectUnchangedNegative = () => {
+					expect(pitchShift.pitch).to.equal(-5);
+					expect(pitchShift.windowSize).to.be.closeTo(0.2, 1e-6);
+					expect(internal._lfoA.min).to.be.closeTo(0, 1e-6);
+					expect(internal._lfoA.max).to.be.closeTo(0.2, 1e-6);
+					expect(internal._lfoB.min).to.be.closeTo(0, 1e-6);
+					expect(internal._lfoB.max).to.be.closeTo(0.2, 1e-6);
+					expect(internal._frequency.value).to.be.closeTo(
+						expectedNegFrequency,
+						1e-6
+					);
+				};
+
+				expectUnchangedNegative();
+
+				for (const badWindowSize of [0, -0.1, NaN, Infinity, 1.5]) {
+					expect(() => {
+						pitchShift.windowSize = badWindowSize;
+					}).to.throw(RangeError);
+					expectUnchangedNegative();
+				}
+				for (const badPitch of [
+					NaN,
+					Infinity,
+					-Infinity,
+					12300,
+					1600,
+				]) {
+					expect(() => {
+						pitchShift.pitch = badPitch;
+					}).to.throw(RangeError);
+					expectUnchangedNegative();
+				}
+			} finally {
+				pitchShift.dispose();
+			}
+
+			// Reject cross-parameter frequency overflow on windowSize setter atomically
+			const highPitchShift = new PitchShift({
+				pitch: 1500,
+				windowSize: 1,
+			});
+			try {
+				const internal = highPitchShift as unknown as {
+					_lfoA: LFO;
+					_lfoB: LFO;
+					_frequency: Signal<"frequency">;
+				};
+				const expectedFreq = (Math.pow(2, 1500 / 12) - 1) * 1.2;
+				expect(() => {
+					highPitchShift.windowSize = 0.01;
+				}).to.throw(RangeError);
+				expect(highPitchShift.pitch).to.equal(1500);
+				expect(highPitchShift.windowSize).to.be.closeTo(1, 1e-6);
+				expect(internal._lfoA.min).to.be.closeTo(1, 1e-6);
+				expect(internal._lfoA.max).to.be.closeTo(0, 1e-6);
+				expect(internal._lfoB.min).to.be.closeTo(1, 1e-6);
+				expect(internal._lfoB.max).to.be.closeTo(0, 1e-6);
+				expect(internal._frequency.value).to.be.closeTo(
+					expectedFreq,
+					expectedFreq * 1e-6
+				);
+			} finally {
+				highPitchShift.dispose();
+			}
+
+			// Reject musical duration windowSize at 0 BPM atomically
+			await Offline(({ transport }) => {
+				const instance = new PitchShift({
+					pitch: -12,
+					windowSize: 0.25,
+				});
+				const internal = instance as unknown as {
+					_lfoA: LFO;
+					_lfoB: LFO;
+					_frequency: Signal<"frequency">;
+				};
+				const expectedFreq = 0.5 * (1.2 / 0.25);
+				transport.bpm.value = 0;
+
+				expect(() => {
+					instance.windowSize = "8n" as unknown as Seconds;
+				}).to.throw(RangeError);
+				expect(instance.pitch).to.equal(-12);
+				expect(instance.windowSize).to.be.closeTo(0.25, 1e-6);
+				expect(internal._lfoA.min).to.be.closeTo(0, 1e-6);
+				expect(internal._lfoA.max).to.be.closeTo(0.25, 1e-6);
+				expect(internal._lfoB.min).to.be.closeTo(0, 1e-6);
+				expect(internal._lfoB.max).to.be.closeTo(0.25, 1e-6);
+				expect(internal._frequency.value).to.be.closeTo(
+					expectedFreq,
+					1e-6
+				);
+			}, 0.01);
+		});
+
+		it("sizes delay lines for windowSize > 1 and rejects windowSize exceeding maxDelay atomically", () => {
+			const pitchShift = new PitchShift({
+				windowSize: 1.5,
+				pitch: 7,
+			});
+			try {
+				const internal = pitchShift as unknown as {
+					_delayA: Delay;
+					_delayB: Delay;
+					_lfoA: LFO;
+					_lfoB: LFO;
+					_frequency: Signal<"frequency">;
+				};
+				const expectedFrequency =
+					(Math.pow(2, 7 / 12) - 1) * (1.2 / 1.5);
+
+				expect(pitchShift.windowSize).to.be.closeTo(1.5, 1e-6);
+				expect(pitchShift.pitch).to.equal(7);
+				expect(internal._delayA.maxDelay).to.be.at.least(1.5);
+				expect(internal._delayB.maxDelay).to.be.at.least(1.5);
+				expect(internal._delayA.delayTime.maxValue).to.be.at.least(1.5);
+				expect(internal._delayB.delayTime.maxValue).to.be.at.least(1.5);
+				expect(
+					internal._delayA.input.delayTime.maxValue
+				).to.be.at.least(1.5);
+				expect(
+					internal._delayB.input.delayTime.maxValue
+				).to.be.at.least(1.5);
+				expect(internal._lfoA.min).to.be.closeTo(1.5, 1e-6);
+				expect(internal._lfoA.max).to.be.closeTo(0, 1e-6);
+				expect(internal._lfoB.min).to.be.closeTo(1.5, 1e-6);
+				expect(internal._lfoB.max).to.be.closeTo(0, 1e-6);
+				expect(internal._frequency.value).to.be.closeTo(
+					expectedFrequency,
+					1e-6
+				);
+
+				// Updating windowSize within (0, maxDelay] succeeds
+				pitchShift.windowSize = 1.2;
+				expect(pitchShift.windowSize).to.be.closeTo(1.2, 1e-6);
+				pitchShift.windowSize = 1.5;
+				expect(pitchShift.windowSize).to.be.closeTo(1.5, 1e-6);
+
+				// Exceeding maxDelay throws RangeError atomically
+				expect(() => {
+					pitchShift.windowSize = 1.6;
+				}).to.throw(RangeError);
+				expect(pitchShift.windowSize).to.be.closeTo(1.5, 1e-6);
+				expect(pitchShift.pitch).to.equal(7);
+				expect(internal._lfoA.min).to.be.closeTo(1.5, 1e-6);
+				expect(internal._lfoA.max).to.be.closeTo(0, 1e-6);
+				expect(internal._lfoB.min).to.be.closeTo(1.5, 1e-6);
+				expect(internal._lfoB.max).to.be.closeTo(0, 1e-6);
+				expect(internal._frequency.value).to.be.closeTo(
+					expectedFrequency,
+					1e-6
+				);
+			} finally {
+				pitchShift.dispose();
+			}
+
+			// Default windowSize <= 1 keeps maxDelay === 1 and allows up to 1s
+			const defaultShift = new PitchShift({ pitch: 7 });
+			try {
+				const internal = defaultShift as unknown as {
+					_delayA: Delay;
+					_delayB: Delay;
+				};
+				expect(internal._delayA.maxDelay).to.equal(1);
+				expect(internal._delayB.maxDelay).to.equal(1);
+				defaultShift.windowSize = 1;
+				expect(defaultShift.windowSize).to.be.closeTo(1, 1e-6);
+				expect(() => {
+					defaultShift.windowSize = 1.01;
+				}).to.throw(RangeError);
+				expect(defaultShift.windowSize).to.be.closeTo(1, 1e-6);
+			} finally {
+				defaultShift.dispose();
+			}
 		});
 	});
 

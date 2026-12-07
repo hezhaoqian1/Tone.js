@@ -9,6 +9,9 @@ import { Signal } from "../signal/Signal.js";
 import { LFO } from "../source/oscillator/LFO.js";
 import { FeedbackEffect, FeedbackEffectOptions } from "./FeedbackEffect.js";
 
+const MAX_DELAY_TIME = 180;
+const MAX_FLOAT32 = 3.4028234663852886e38;
+
 export interface PitchShiftOptions extends FeedbackEffectOptions {
 	pitch: Interval;
 	windowSize: Seconds;
@@ -95,76 +98,83 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		);
 		super(options);
 
-		this._pitch = options.pitch;
-		this._windowSize = this.toSeconds(options.windowSize);
-		const { min, max, frequency } = this._getPitchParameters(
-			this._pitch,
-			this._windowSize
-		);
+		try {
+			const windowSize = this._toValidWindowSize(options.windowSize);
+			const { min, max, frequency } = this._getPitchParameters(
+				options.pitch,
+				windowSize
+			);
+			const maxDelay = Math.max(1, windowSize);
+			this._pitch = options.pitch;
+			this._windowSize = windowSize;
 
-		this._frequency = new Signal({
-			context: this.context,
-			value: frequency,
-		});
-		this._delayA = new Delay({
-			maxDelay: 1,
-			context: this.context,
-		});
-		this._lfoA = new LFO({
-			context: this.context,
-			min,
-			max,
-			type: "sawtooth",
-			units: "time",
-		}).connect(this._delayA.delayTime);
-		this._delayB = new Delay({
-			maxDelay: 1,
-			context: this.context,
-		});
-		this._lfoB = new LFO({
-			context: this.context,
-			min,
-			max,
-			type: "sawtooth",
-			phase: 180,
-			units: "time",
-		}).connect(this._delayB.delayTime);
-		this._crossFade = new CrossFade({ context: this.context });
-		this._crossFadeLFO = new LFO({
-			context: this.context,
-			min: 0,
-			max: 1,
-			type: "triangle",
-			phase: 90,
-			units: "normalRange",
-		}).connect(this._crossFade.fade);
-		this._feedbackDelay = new Delay({
-			delayTime: options.delayTime,
-			context: this.context,
-		});
-		this.delayTime = this._feedbackDelay.delayTime;
-		readOnly(this, "delayTime");
+			this._frequency = new Signal({
+				context: this.context,
+				value: frequency,
+			});
+			this._delayA = new Delay({
+				maxDelay,
+				context: this.context,
+			});
+			this._lfoA = new LFO({
+				context: this.context,
+				min,
+				max,
+				type: "sawtooth",
+				units: "time",
+			}).connect(this._delayA.delayTime);
+			this._delayB = new Delay({
+				maxDelay,
+				context: this.context,
+			});
+			this._lfoB = new LFO({
+				context: this.context,
+				min,
+				max,
+				type: "sawtooth",
+				phase: 180,
+				units: "time",
+			}).connect(this._delayB.delayTime);
+			this._crossFade = new CrossFade({ context: this.context });
+			this._crossFadeLFO = new LFO({
+				context: this.context,
+				min: 0,
+				max: 1,
+				type: "triangle",
+				phase: 90,
+				units: "normalRange",
+			}).connect(this._crossFade.fade);
+			this._feedbackDelay = new Delay({
+				delayTime: options.delayTime,
+				context: this.context,
+			});
+			this.delayTime = this._feedbackDelay.delayTime;
+			readOnly(this, "delayTime");
 
-		// connect the two delay lines up
-		this._delayA.connect(this._crossFade.a);
-		this._delayB.connect(this._crossFade.b);
-		// connect the frequency
-		this._frequency.fan(
-			this._lfoA.frequency,
-			this._lfoB.frequency,
-			this._crossFadeLFO.frequency
-		);
-		// route the input
-		this.effectSend.fan(this._delayA, this._delayB);
-		this._crossFade.chain(this._feedbackDelay, this.effectReturn);
+			// connect the two delay lines up
+			this._delayA.connect(this._crossFade.a);
+			this._delayB.connect(this._crossFade.b);
+			// connect the frequency
+			this._frequency.fan(
+				this._lfoA.frequency,
+				this._lfoB.frequency,
+				this._crossFadeLFO.frequency
+			);
+			// route the input
+			this.effectSend.fan(this._delayA, this._delayB);
+			this._crossFade.chain(this._feedbackDelay, this.effectReturn);
 
-		// start the LFOs at the same time
-		this._onContextRunning(() => {
-			const now = this.immediate();
-			this._lfoA.start(now);
-			this._lfoB.start(now);
-			this._crossFadeLFO.start(now);
-		});
+			// start the LFOs at the same time
+			this._onContextRunning(() => {
+				const now = this.immediate();
+				this._lfoA.start(now);
+				this._lfoB.start(now);
+				this._crossFadeLFO.start(now);
+			});
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): PitchShiftOptions {
@@ -177,27 +187,78 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 	}
 
 	/**
+	 * Convert and validate a windowSize in seconds against the delay line limit.
+	 */
+	private _toValidWindowSize(
+		size: Seconds,
+		maxWindowSize?: Seconds
+	): Seconds {
+		const sizeSec = this.toSeconds(size);
+		if (
+			!Number.isFinite(sizeSec) ||
+			sizeSec <= 0 ||
+			(maxWindowSize !== undefined
+				? sizeSec > maxWindowSize
+				: sizeSec >= MAX_DELAY_TIME)
+		) {
+			throw new RangeError(
+				maxWindowSize !== undefined
+					? `windowSize must be within (0, ${maxWindowSize}], got: ${sizeSec}`
+					: `windowSize must be within (0, ${MAX_DELAY_TIME}), got: ${sizeSec}`
+			);
+		}
+		return sizeSec;
+	}
+
+	/**
 	 * Compute the delay LFO range and modulation frequency for the given pitch and window size.
 	 */
 	private _getPitchParameters(
 		interval: Interval,
 		windowSize: Seconds
 	): { min: Seconds; max: Seconds; frequency: number } {
-		if (interval < 0) {
-			const factor = 1 - intervalToFrequencyRatio(interval);
-			return {
-				min: 0,
-				max: windowSize,
-				frequency: factor * (1.2 / windowSize),
-			};
-		} else {
-			const factor = intervalToFrequencyRatio(interval) - 1;
-			return {
-				min: windowSize,
-				max: 0,
-				frequency: factor * (1.2 / windowSize),
-			};
+		if (!Number.isFinite(interval)) {
+			throw new RangeError(
+				`pitch must be a finite number, got: ${interval}`
+			);
 		}
+		const isNegative = interval < 0;
+		const factor = isNegative
+			? 1 - intervalToFrequencyRatio(interval)
+			: intervalToFrequencyRatio(interval) - 1;
+		const frequency = factor * (1.2 / windowSize);
+		if (
+			!Number.isFinite(frequency) ||
+			frequency < 0 ||
+			frequency > MAX_FLOAT32
+		) {
+			throw new RangeError(
+				`Computed pitch modulation frequency must be within [0, ${MAX_FLOAT32}], got: ${frequency}`
+			);
+		}
+		return isNegative
+			? { min: 0, max: windowSize, frequency }
+			: { min: windowSize, max: 0, frequency };
+	}
+
+	/**
+	 * Apply validated pitch and window size parameters atomically.
+	 */
+	private _applyPitchParameters(
+		interval: Interval,
+		windowSize: Seconds
+	): void {
+		const { min, max, frequency } = this._getPitchParameters(
+			interval,
+			windowSize
+		);
+		this._lfoA.min = min;
+		this._lfoA.max = max;
+		this._lfoB.min = min;
+		this._lfoB.max = max;
+		this._frequency.value = frequency;
+		this._pitch = interval;
+		this._windowSize = windowSize;
 	}
 
 	/**
@@ -212,16 +273,7 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		return this._pitch;
 	}
 	set pitch(interval) {
-		this._pitch = interval;
-		const { min, max, frequency } = this._getPitchParameters(
-			interval,
-			this._windowSize
-		);
-		this._lfoA.min = min;
-		this._lfoA.max = max;
-		this._lfoB.min = min;
-		this._lfoB.max = max;
-		this._frequency.value = frequency;
+		this._applyPitchParameters(interval, this._windowSize);
 	}
 
 	/**
@@ -234,20 +286,20 @@ export class PitchShift extends FeedbackEffect<PitchShiftOptions> {
 		return this._windowSize;
 	}
 	set windowSize(size) {
-		this._windowSize = this.toSeconds(size);
-		this.pitch = this._pitch;
+		const windowSize = this._toValidWindowSize(size, this._delayA.maxDelay);
+		this._applyPitchParameters(this._pitch, windowSize);
 	}
 
 	dispose(): this {
 		super.dispose();
-		this._frequency.dispose();
-		this._delayA.dispose();
-		this._delayB.dispose();
-		this._lfoA.dispose();
-		this._lfoB.dispose();
-		this._crossFade.dispose();
-		this._crossFadeLFO.dispose();
-		this._feedbackDelay.dispose();
+		this._frequency?.dispose();
+		this._delayA?.dispose();
+		this._delayB?.dispose();
+		this._lfoA?.dispose();
+		this._lfoB?.dispose();
+		this._crossFade?.dispose();
+		this._crossFadeLFO?.dispose();
+		this._feedbackDelay?.dispose();
 		return this;
 	}
 }
