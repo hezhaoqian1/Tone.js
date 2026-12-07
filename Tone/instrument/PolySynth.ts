@@ -93,6 +93,7 @@ export class PolySynth<
 		midi: MidiNote;
 		voice: Voice;
 		released: boolean;
+		releaseTime?: Seconds;
 	}> = [];
 
 	/**
@@ -312,13 +313,38 @@ export class PolySynth<
 					({ midi, released }) => !released && midi === midiNote
 				);
 			if (event) {
+				// mark it as released before triggering in case onsilence fires synchronously
+				event.released = true;
+				event.releaseTime = time;
 				// trigger release on that note
 				event.voice.triggerRelease(time);
-				// mark it as released
-				event.released = true;
 				this.log("triggerRelease", note, time);
 			}
 		});
+	}
+
+	/**
+	 * Internal method which triggers the release of all currently active voices
+	 */
+	private _releaseAll(time: Seconds): void {
+		if (this._activeVoices.length === 0) {
+			return;
+		}
+		const activeVoices = this._activeVoices.slice();
+		for (let i = 0; i < activeVoices.length; i++) {
+			if (this.disposed) {
+				break;
+			}
+			const entry = activeVoices[i];
+			if (
+				!entry.released ||
+				(entry.releaseTime !== undefined && time < entry.releaseTime)
+			) {
+				entry.released = true;
+				entry.releaseTime = time;
+				entry.voice.triggerRelease(time);
+			}
+		}
 	}
 
 	/**
@@ -326,7 +352,7 @@ export class PolySynth<
 	 * to wait for just-in-time scheduling
 	 */
 	private _scheduleEvent(
-		type: "attack" | "release",
+		type: "attack" | "release" | "releaseAll",
 		notes: Frequency[],
 		time: Seconds,
 		velocity?: NormalRange
@@ -337,8 +363,10 @@ export class PolySynth<
 			// do it immediately
 			if (type === "attack") {
 				this._triggerAttack(notes, time, velocity);
-			} else {
+			} else if (type === "release") {
 				this._triggerRelease(notes, time);
+			} else {
+				this._releaseAll(time);
 			}
 		} else {
 			// schedule it to start in the future
@@ -506,7 +534,12 @@ export class PolySynth<
 	/**
 	 * The release which is scheduled to the timeline.
 	 */
-	protected _syncedRelease = (time: number) => this.releaseAll(time);
+	protected _syncedRelease = (time: number): this => {
+		if (!this.disposed) {
+			this._releaseAll(this.toSeconds(time));
+		}
+		return this;
+	};
 
 	/**
 	 * Set a member/attribute of the voices
@@ -538,15 +571,15 @@ export class PolySynth<
 	}
 
 	/**
-	 * Trigger the release portion of all the currently active voices immediately.
+	 * Trigger the release portion of all the currently active voices at the given time.
 	 * Useful for silencing the synth.
 	 */
 	releaseAll(time?: Time): this {
+		if (this.disposed) {
+			return this;
+		}
 		const computedTime = this.toSeconds(time);
-		this._activeVoices.forEach((entry) => {
-			entry.voice.triggerRelease(computedTime);
-			entry.released = true;
-		});
+		this._scheduleEvent("releaseAll", [], computedTime);
 		return this;
 	}
 
