@@ -146,6 +146,17 @@ export class PWMOscillator
 	}
 
 	/**
+	 * Whether the modulator oscillator has an active voice at or before `time`.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		return (
+			!this._modulator.disposed &&
+			this._modulator.hasActiveVoiceAtTime(time)
+		);
+	}
+
+	/**
 	 * The type of the oscillator. Always returns "pwm".
 	 */
 	get type(): "pwm" {

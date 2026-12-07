@@ -143,6 +143,36 @@ export class FatOscillator
 	}
 
 	/**
+	 * Whether the primary oscillator (or a pending replacement) has an active voice at or before `time`.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		const primary = this._oscillators[0];
+		if (!primary || primary.disposed) {
+			return false;
+		}
+		if (primary.hasActiveVoiceAtTime(time)) {
+			return true;
+		}
+		if (
+			this._pendingDisposals.size > 0 &&
+			primary.hasActiveVoiceAtTime(Infinity)
+		) {
+			for (const oldOscillators of this._pendingDisposals.values()) {
+				const oldPrimary = oldOscillators[0];
+				if (
+					oldPrimary &&
+					!oldPrimary.disposed &&
+					oldPrimary.hasActiveVoiceAtTime(time)
+				) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * Iterate over all of the oscillators
 	 */
 	private _forEach(iterator: (osc: Oscillator, index: number) => void): void {

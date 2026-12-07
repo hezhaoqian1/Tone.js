@@ -176,6 +176,17 @@ export class PulseOscillator
 	}
 
 	/**
+	 * Whether the internal triangle oscillator has an active voice at or before `time`.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		return (
+			!this._triangle.disposed &&
+			this._triangle.hasActiveVoiceAtTime(time)
+		);
+	}
+
+	/**
 	 * The phase of the oscillator in degrees.
 	 */
 	get phase(): Degrees {

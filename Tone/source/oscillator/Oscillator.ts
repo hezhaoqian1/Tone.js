@@ -9,7 +9,7 @@ import {
 import { assertRange } from "../../core/util/Debug.js";
 import { deepEquals, optionsFromArguments } from "../../core/util/Defaults.js";
 import { readOnly } from "../../core/util/Interface.js";
-import { clamp } from "../../core/util/Math.js";
+import { clamp, GTE } from "../../core/util/Math.js";
 import { isDefined } from "../../core/util/TypeCheck.js";
 import { Signal } from "../../signal/Signal.js";
 import { Source } from "../Source.js";
@@ -282,6 +282,19 @@ export class Oscillator
 		}
 		this._state.cancel(computedTime);
 		return this;
+	}
+
+	/**
+	 * Whether any tracked oscillator node started at or before `time` has not yet ended.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		for (const [oscillator, times] of this._activeOscillators) {
+			if (!oscillator.disposed && GTE(time, times.startTime)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

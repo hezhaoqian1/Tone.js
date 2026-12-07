@@ -82,6 +82,16 @@ export class DuoSynth extends Monophonic<DuoSynthOptions> {
 	 */
 	private _vibratoGain: Gain<"normalRange">;
 
+	/**
+	 * Guard against synchronous voice silence firing before both voices update.
+	 */
+	private _deferringSilence = false;
+
+	/**
+	 * Whether a voice fired onsilence synchronously while triggering an envelope.
+	 */
+	private _pendingSilence = false;
+
 	constructor(options?: RecursivePartial<DuoSynthOptions>);
 	constructor() {
 		const options = optionsFromArguments(DuoSynth.getDefaults(), arguments);
@@ -90,12 +100,13 @@ export class DuoSynth extends Monophonic<DuoSynthOptions> {
 		this.voice0 = new MonoSynth(
 			Object.assign(options.voice0, {
 				context: this.context,
-				onsilence: () => this.onsilence(this),
+				onsilence: () => this._onVoiceSilence(),
 			})
 		);
 		this.voice1 = new MonoSynth(
 			Object.assign(options.voice1, {
 				context: this.context,
+				onsilence: () => this._onVoiceSilence(),
 			})
 		);
 
@@ -209,23 +220,78 @@ export class DuoSynth extends Monophonic<DuoSynthOptions> {
 		}) as unknown as DuoSynthOptions;
 	}
 	/**
+	 * Whether a voice currently has an active oscillator at `time`.
+	 */
+	private _isVoiceActive(voice: MonoSynth, time: Seconds): boolean {
+		return (
+			!voice.disposed &&
+			!voice.oscillator.disposed &&
+			voice.oscillator.hasActiveVoiceAtTime(time)
+		);
+	}
+
+	/**
+	 * Forward onsilence once neither voice has an active oscillator at the given time.
+	 */
+	private _onVoiceSilence(time: Seconds = this.context.currentTime): void {
+		if (this.disposed) {
+			return;
+		}
+		if (this._deferringSilence) {
+			this._pendingSilence = true;
+			return;
+		}
+		if (
+			this._isVoiceActive(this.voice0, time) ||
+			this._isVoiceActive(this.voice1, time)
+		) {
+			return;
+		}
+		this.onsilence(this);
+	}
+
+	/**
+	 * Run an envelope trigger across both voices while deferring any synchronous
+	 * voice silence callback until both voices have updated at `time`.
+	 */
+	private _runWithDeferredSilence(time: Seconds, action: () => void): void {
+		this._deferringSilence = true;
+		this._pendingSilence = false;
+		let pending = false;
+		try {
+			action();
+			pending = this._pendingSilence;
+		} finally {
+			this._deferringSilence = false;
+			this._pendingSilence = false;
+		}
+		if (pending) {
+			this._onVoiceSilence(Math.max(this.context.currentTime, time));
+		}
+	}
+
+	/**
 	 * Trigger the attack portion of the note
 	 */
 	protected _triggerEnvelopeAttack(time: Seconds, velocity: number): void {
-		// @ts-ignore
-		this.voice0._triggerEnvelopeAttack(time, velocity);
-		// @ts-ignore
-		this.voice1._triggerEnvelopeAttack(time, velocity);
+		this._runWithDeferredSilence(time, () => {
+			// @ts-ignore
+			this.voice0._triggerEnvelopeAttack(time, velocity);
+			// @ts-ignore
+			this.voice1._triggerEnvelopeAttack(time, velocity);
+		});
 	}
 
 	/**
 	 * Trigger the release portion of the note
 	 */
 	protected _triggerEnvelopeRelease(time: Seconds) {
-		// @ts-ignore
-		this.voice0._triggerEnvelopeRelease(time);
-		// @ts-ignore
-		this.voice1._triggerEnvelopeRelease(time);
+		this._runWithDeferredSilence(time, () => {
+			// @ts-ignore
+			this.voice0._triggerEnvelopeRelease(time);
+			// @ts-ignore
+			this.voice1._triggerEnvelopeRelease(time);
+		});
 		return this;
 	}
 

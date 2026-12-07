@@ -202,6 +202,30 @@ export class OmniOscillator<OscType extends AnyOscillator>
 	}
 
 	/**
+	 * Whether the active sub-oscillator (or a pending replacement) has an active voice at or before `time`.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		if (!this._oscillator || this._oscillator.disposed) {
+			return false;
+		}
+		if (this._oscillator.hasActiveVoiceAtTime(time)) {
+			return true;
+		}
+		if (
+			this._pendingDisposals.size > 0 &&
+			this._oscillator.hasActiveVoiceAtTime(Infinity)
+		) {
+			for (const oldOsc of this._pendingDisposals.values()) {
+				if (!oldOsc.disposed && oldOsc.hasActiveVoiceAtTime(time)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
 	 * The type of the oscillator. Can be any of the basic types: sine, square, triangle, sawtooth. Or
 	 * prefix the basic types with "fm", "am", or "fat" to use the FMOscillator, AMOscillator or FatOscillator
 	 * types. The oscillator could also be set to "pwm" or "pulse". All of the parameters of the

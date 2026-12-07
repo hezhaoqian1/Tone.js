@@ -164,6 +164,16 @@ export class AMOscillator
 	}
 
 	/**
+	 * Whether the carrier oscillator has an active voice at or before `time`.
+	 * @internal
+	 */
+	hasActiveVoiceAtTime(time: Seconds): boolean {
+		return (
+			!this._carrier.disposed && this._carrier.hasActiveVoiceAtTime(time)
+		);
+	}
+
+	/**
 	 * The type of the carrier oscillator
 	 */
 	get type(): ToneOscillatorType {
