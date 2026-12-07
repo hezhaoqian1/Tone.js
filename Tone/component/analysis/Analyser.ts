@@ -72,28 +72,33 @@ export class Analyser<ChannelCount extends number = 1> extends ToneAudioNode<
 		);
 		super(options);
 
-		this.input =
-			this.output =
-			this._gain =
-				new Gain({ context: this.context });
-		this._split = new Split({
-			context: this.context,
-			channels: options.channels,
-		});
-		this.input.connect(this._split);
-
 		assertRange(options.channels, 1);
 
-		// create the analyzers
-		for (let channel = 0; channel < options.channels; channel++) {
-			this._analyzers[channel] = this.context.createAnalyser();
-			this._split.connect(this._analyzers[channel], channel, 0);
-		}
+		try {
+			this.input =
+				this.output =
+				this._gain =
+					new Gain({ context: this.context });
+			this._split = new Split({
+				context: this.context,
+				channels: options.channels,
+			});
+			this.input.connect(this._split);
 
-		// set the values initially
-		this.size = options.size;
-		this.type = options.type;
-		this.smoothing = options.smoothing;
+			// create the analyzers
+			for (let channel = 0; channel < options.channels; channel++) {
+				this._analyzers[channel] = this.context.createAnalyser();
+				this._split.connect(this._analyzers[channel], channel, 0);
+			}
+
+			// set the values initially
+			this.size = options.size;
+			this.type = options.type;
+			this.smoothing = options.smoothing;
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): AnalyserOptions<1> {
@@ -182,8 +187,8 @@ export class Analyser<ChannelCount extends number = 1> extends ToneAudioNode<
 	dispose(): this {
 		super.dispose();
 		this._analyzers.forEach((a) => a.disconnect());
-		this._split.dispose();
-		this._gain.dispose();
+		this._split?.dispose();
+		this._gain?.dispose();
 		return this;
 	}
 }

@@ -29,8 +29,13 @@ export class Waveform extends MeterBase<WaveformOptions, 1> {
 		);
 		super(options);
 
-		this._analyser.type = "waveform";
-		this.size = options.size;
+		try {
+			this._analyser.type = "waveform";
+			this.size = options.size;
+		} catch (err) {
+			this.dispose();
+			throw err;
+		}
 	}
 
 	static getDefaults(): WaveformOptions {

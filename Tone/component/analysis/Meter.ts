@@ -112,11 +112,13 @@ export class Meter<ChannelCount extends number = 1> extends MeterBase<
 			const rms = Math.sqrt(totalSquared / values.length);
 			// the rms can only fall at the rate of the smoothing
 			// but can jump up instantly
-			const smoothed = Math.max(rms, this._rms[channel] * this.smoothing);
-			this._rms[channel] = smoothed < this.minValue ? 0 : smoothed;
-			return this.normalRange
+			const prev = Number.isFinite(this._rms[channel])
 				? this._rms[channel]
-				: gainToDb(this._rms[channel]);
+				: 0;
+			const smoothed = Math.max(rms, prev * this.smoothing);
+			const value = smoothed < this.minValue ? 0 : smoothed;
+			this._rms[channel] = Number.isFinite(smoothed) ? value : prev;
+			return this.normalRange ? value : gainToDb(value);
 		});
 		if (this.channels === 1) {
 			return vals[0] as ChannelCount extends 1 ? number : number[];

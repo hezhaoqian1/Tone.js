@@ -5,6 +5,7 @@ import { BasicTests, warns } from "../../../test/helper/Basic.js";
 import { PassAudio } from "../../../test/helper/PassAudio.js";
 import { OfflineContext } from "../../core/context/OfflineContext.js";
 import { getContext } from "../../core/Global.js";
+import { gainToDb } from "../../core/type/Conversions.js";
 import { Oscillator } from "../../source/oscillator/Oscillator.js";
 import { Merge } from "../channel/Merge.js";
 import { DCMeter } from "./DCMeter.js";
@@ -384,6 +385,132 @@ describe("Meter", () => {
 				sinon.restore();
 				meter.dispose();
 				stereoMeter.dispose();
+			}
+		});
+
+		it("recovers immediately on subsequent valid frames after a transient NaN frame", () => {
+			const meter = new Meter({ smoothing: 0.8, normalRange: true });
+			const dbMeter = new Meter({ smoothing: 0.8, normalRange: false });
+			const stereoMeter = new Meter({
+				smoothing: 0.5,
+				normalRange: true,
+				channelCount: 2,
+			});
+			try {
+				const loud = new Float32Array(256).fill(0.5);
+				const quiet = new Float32Array(256).fill(0.25);
+				const nanFrame = new Float32Array(256).fill(0.5);
+				nanFrame[0] = NaN;
+
+				const monoAnalyser = (
+					meter as unknown as {
+						_analyser: { getValue: () => Float32Array };
+					}
+				)._analyser;
+				const monoStub = sinon.stub(monoAnalyser, "getValue");
+				monoStub.onCall(0).returns(loud);
+				monoStub.onCall(1).returns(nanFrame);
+				monoStub.returns(quiet);
+
+				expect(meter.getValue()).to.be.closeTo(0.5, 1e-6);
+				expect(Number.isNaN(meter.getValue())).to.equal(true);
+				expect(meter.getValue()).to.be.closeTo(0.4, 1e-6);
+				expect(meter.getValue()).to.be.closeTo(0.32, 1e-6);
+
+				const dbAnalyser = (
+					dbMeter as unknown as {
+						_analyser: { getValue: () => Float32Array };
+					}
+				)._analyser;
+				const dbStub = sinon.stub(dbAnalyser, "getValue");
+				dbStub.onCall(0).returns(nanFrame);
+				dbStub.returns(loud);
+
+				expect(Number.isNaN(dbMeter.getValue())).to.equal(true);
+				expect(dbMeter.getValue()).to.be.closeTo(gainToDb(0.5), 1e-6);
+
+				const stereoAnalyser = (
+					stereoMeter as unknown as {
+						_analyser: { getValue: () => Float32Array[] };
+					}
+				)._analyser;
+				const stereoStub = sinon.stub(stereoAnalyser, "getValue");
+				stereoStub.onCall(0).returns([loud, loud]);
+				stereoStub.onCall(1).returns([nanFrame, quiet]);
+				stereoStub.returns([quiet, quiet]);
+
+				const firstStereo = stereoMeter.getValue();
+				expect(firstStereo[0]).to.be.closeTo(0.5, 1e-6);
+				expect(firstStereo[1]).to.be.closeTo(0.5, 1e-6);
+				const transientStereo = stereoMeter.getValue();
+				expect(Number.isNaN(transientStereo[0])).to.equal(true);
+				expect(transientStereo[1]).to.be.closeTo(0.25, 1e-6);
+				const recoveredStereo = stereoMeter.getValue();
+				expect(recoveredStereo[0]).to.be.closeTo(0.25, 1e-6);
+				expect(recoveredStereo[1]).to.be.closeTo(0.25, 1e-6);
+			} finally {
+				sinon.restore();
+				meter.dispose();
+				dbMeter.dispose();
+				stereoMeter.dispose();
+			}
+		});
+
+		it("recovers immediately after transient Infinity frames with smoothing zero or positive", () => {
+			const zeroSmoothingMeter = new Meter({
+				smoothing: 0,
+				normalRange: true,
+			});
+			const smoothedMeter = new Meter({
+				smoothing: 0.8,
+				normalRange: true,
+			});
+			try {
+				const loud = new Float32Array(256).fill(0.5);
+				const quiet = new Float32Array(256).fill(0.25);
+				const positiveInfinityFrame = new Float32Array(256).fill(0);
+				positiveInfinityFrame[0] = Infinity;
+				const negativeInfinityFrame = new Float32Array(256).fill(0);
+				negativeInfinityFrame[0] = -Infinity;
+
+				const zeroAnalyser = (
+					zeroSmoothingMeter as unknown as {
+						_analyser: { getValue: () => Float32Array };
+					}
+				)._analyser;
+				const zeroStub = sinon.stub(zeroAnalyser, "getValue");
+				zeroStub.onCall(0).returns(positiveInfinityFrame);
+				zeroStub.onCall(1).returns(quiet);
+				zeroStub.onCall(2).returns(negativeInfinityFrame);
+				zeroStub.returns(quiet);
+
+				expect(zeroSmoothingMeter.getValue()).to.equal(Infinity);
+				expect(zeroSmoothingMeter.getValue()).to.be.closeTo(0.25, 1e-6);
+				expect(zeroSmoothingMeter.getValue()).to.equal(Infinity);
+				expect(zeroSmoothingMeter.getValue()).to.be.closeTo(0.25, 1e-6);
+
+				const smoothedAnalyser = (
+					smoothedMeter as unknown as {
+						_analyser: { getValue: () => Float32Array };
+					}
+				)._analyser;
+				const smoothedStub = sinon.stub(smoothedAnalyser, "getValue");
+				smoothedStub.onCall(0).returns(loud);
+				smoothedStub.onCall(1).returns(positiveInfinityFrame);
+				smoothedStub.returns(quiet);
+
+				expect(smoothedMeter.getValue()).to.be.closeTo(0.5, 1e-6);
+				expect(smoothedMeter.getValue()).to.equal(Infinity);
+				expect(smoothedMeter.getValue()).to.be.closeTo(0.4, 1e-6);
+
+				(smoothedMeter as unknown as { _rms: number[] })._rms[0] =
+					Infinity;
+				smoothedMeter.smoothing = 0;
+				expect(smoothedMeter.getValue()).to.be.closeTo(0.25, 1e-6);
+			} finally {
+				sinon.restore();
+				zeroSmoothingMeter.dispose();
+				smoothedMeter.dispose();
 			}
 		});
 	});
