@@ -450,6 +450,285 @@ describe("SyncedSignal", () => {
 			expect(approachBuffer.getValueAtTime(0.75)).to.be.closeTo(1, 0.02);
 		});
 
+		it("anchors unanchored ramps in Transport seconds after cancelScheduledValues(0) without spurious native anchors", async () => {
+			try {
+				// 1. Stopped Transport (transport.seconds = 0) while context.currentTime >= 0.5
+				let stoppedSig!: SyncedSignal;
+				let stoppedSetValueCalls = -1;
+				let stoppedQueryAt05 = -1;
+				let expQueryAt05 = -1;
+				let expSetValueCalls = -1;
+				const stoppedBuffer = await Offline(
+					(context) => {
+						stoppedSig = new SyncedSignal(1).toDestination();
+						const expSig = new SyncedSignal(1);
+						const linSpy = sinon.spy(
+							(stoppedSig.input as Param)._getNativeParam(),
+							"setValueAtTime"
+						);
+						const expSpy = sinon.spy(
+							(expSig.input as Param)._getNativeParam(),
+							"setValueAtTime"
+						);
+						return atTime(0.5, () => {
+							stoppedSig.cancelScheduledValues(0);
+							stoppedSig.linearRampToValueAtTime(0, 1);
+							stoppedSetValueCalls = linSpy.callCount;
+							stoppedQueryAt05 = stoppedSig.getValueAtTime(0.5);
+
+							expSig.cancelScheduledValues(0);
+							expSig.exponentialRampToValueAtTime(0.25, 1);
+							expSetValueCalls = expSpy.callCount;
+							expQueryAt05 = expSig.getValueAtTime(0.5);
+
+							context.transport.start(0.6);
+						});
+					},
+					1.7,
+					1
+				);
+				expect(stoppedSetValueCalls).to.equal(0);
+				expect(stoppedQueryAt05).to.be.closeTo(0.5, 1e-6);
+				expect(stoppedSig.getValueAtTime(0.25)).to.be.closeTo(
+					0.75,
+					1e-6
+				);
+				expect(stoppedSig.getValueAtTime(0.75)).to.be.closeTo(
+					0.25,
+					1e-6
+				);
+				expect(stoppedSig.getValueAtTime(1)).to.equal(0);
+				expect(expSetValueCalls).to.equal(0);
+				expect(expQueryAt05).to.be.closeTo(0.5, 1e-6);
+				expect(stoppedBuffer.getValueAtTime(0.55)).to.be.closeTo(
+					1,
+					0.01
+				);
+				expect(stoppedBuffer.getValueAtTime(0.85)).to.be.closeTo(
+					0.75,
+					0.01
+				);
+				expect(stoppedBuffer.getValueAtTime(1.1)).to.be.closeTo(
+					0.5,
+					0.01
+				);
+				expect(stoppedBuffer.getValueAtTime(1.35)).to.be.closeTo(
+					0.25,
+					0.01
+				);
+				expect(stoppedBuffer.getValueAtTime(1.65)).to.be.closeTo(
+					0,
+					0.01
+				);
+				stoppedBuffer.forEach((sample, time) => {
+					if (time >= 0.6) {
+						expect(sample).to.be.closeTo(
+							stoppedSig.getValueAtTime(time - 0.6),
+							0.02
+						);
+					}
+				});
+
+				// 2. cancelAndHoldAtTime(0.5) at context.currentTime >= 0.6 with transport.seconds = 0 preserves the ramp
+				let holdSig!: SyncedSignal;
+				let holdSetValueCallsBeforeHold = -1;
+				const holdBuffer = await Offline(
+					(context) => {
+						holdSig = new SyncedSignal(1).toDestination();
+						const holdSpy = sinon.spy(
+							(holdSig.input as Param)._getNativeParam(),
+							"setValueAtTime"
+						);
+						return atTime(0.6, () => {
+							holdSig.cancelScheduledValues(0);
+							holdSig.linearRampToValueAtTime(0, 1);
+							holdSetValueCallsBeforeHold = holdSpy.callCount;
+							holdSig.cancelAndHoldAtTime(0.5);
+							context.transport.start(0.7);
+						});
+					},
+					1.5,
+					1
+				);
+				expect(holdSetValueCallsBeforeHold).to.equal(0);
+				expect(holdSig.getValueAtTime(0.25)).to.be.closeTo(0.75, 1e-6);
+				expect(holdSig.getValueAtTime(0.5)).to.be.closeTo(0.5, 1e-6);
+				expect(holdSig.getValueAtTime(0.75)).to.be.closeTo(0.5, 1e-6);
+				expect(holdBuffer.getValueAtTime(0.95)).to.be.closeTo(
+					0.75,
+					0.015
+				);
+				expect(holdBuffer.getValueAtTime(1.2)).to.be.closeTo(
+					0.5,
+					0.015
+				);
+				expect(holdBuffer.getValueAtTime(1.45)).to.be.closeTo(
+					0.5,
+					0.015
+				);
+
+				// 3. Running Transport with transport.seconds (~0.2) !== context.currentTime (~0.8), lookAhead = 0
+				let runSig!: SyncedSignal;
+				let runHoldSig!: SyncedSignal;
+				let runDropSig!: SyncedSignal;
+				let runStart = -1;
+				let runCurrentTime = -1;
+				let runSetValueCalls = -1;
+				let runValueAfterSchedule = -1;
+				const runBuffer = await Offline(
+					(context) => {
+						runSig = new SyncedSignal(1).toDestination();
+						runHoldSig = new SyncedSignal(1);
+						runDropSig = new SyncedSignal(1);
+						const runSpy = sinon.spy(
+							(runSig.input as Param)._getNativeParam(),
+							"setValueAtTime"
+						);
+						context.transport.start(0.6);
+						return atTime(0.8, () => {
+							runCurrentTime = context.currentTime;
+							runStart = context.transport.seconds;
+							runSig.cancelScheduledValues(0);
+							runSig.linearRampToValueAtTime(0, 1);
+							runSetValueCalls = runSpy.callCount;
+							runValueAfterSchedule = runSig.value;
+
+							const mid = (runStart + 1) / 2;
+							runHoldSig.cancelScheduledValues(0);
+							runHoldSig.linearRampToValueAtTime(0, 1);
+							runHoldSig.cancelAndHoldAtTime(mid);
+
+							runDropSig.cancelScheduledValues(0);
+							runDropSig.linearRampToValueAtTime(0, 1);
+							runDropSig.cancelAndHoldAtTime(0.1);
+						});
+					},
+					1.7,
+					1
+				);
+				const runMid = (runStart + 1) / 2;
+				expect(runCurrentTime).to.be.closeTo(0.8, 0.01);
+				expect(runStart).to.be.closeTo(0.2, 0.01);
+				expect(runSetValueCalls).to.equal(0);
+				expect(runValueAfterSchedule).to.equal(1);
+				expect(runSig.getValueAtTime(0.1)).to.equal(1);
+				expect(runSig.getValueAtTime(runStart)).to.equal(1);
+				expect(runSig.getValueAtTime(runMid)).to.be.closeTo(0.5, 1e-6);
+				expect(runSig.getValueAtTime(1)).to.equal(0);
+				expect(runBuffer.getValueAtTime(0.7)).to.be.closeTo(1, 0.01);
+				expect(runBuffer.getValueAtTime(0.6 + runStart)).to.be.closeTo(
+					1,
+					0.01
+				);
+				expect(runBuffer.getValueAtTime(0.6 + runMid)).to.be.closeTo(
+					0.5,
+					0.015
+				);
+				expect(runBuffer.getValueAtTime(1.65)).to.be.closeTo(0, 0.01);
+				expect(
+					runHoldSig.getValueAtTime((runStart + runMid) / 2)
+				).to.be.closeTo(0.75, 1e-6);
+				expect(runHoldSig.getValueAtTime(runMid)).to.be.closeTo(
+					0.5,
+					1e-6
+				);
+				expect(runHoldSig.getValueAtTime(0.9)).to.be.closeTo(0.5, 1e-6);
+				expect(runDropSig.getValueAtTime(0.1)).to.equal(1);
+				expect(runDropSig.getValueAtTime(runMid)).to.equal(1);
+				expect(runDropSig.getValueAtTime(1)).to.equal(1);
+
+				// 4. Running Transport under lookAhead = 0.1 anchors at transport.seconds (now()), not immediate() or currentTime
+				let laSig!: SyncedSignal;
+				let laRelSig!: SyncedSignal;
+				let laCurrentTime = -1;
+				let laImmediateSec = -1;
+				let laStartSec = -1;
+				let laSetValueCalls = -1;
+				let laValueAfterSchedule = -1;
+				let laRelValueAfterSchedule = -1;
+				const laSampleRate = 44100;
+				const laBuffer = await Offline(
+					(context) => {
+						context.lookAhead = 0.1;
+						context.now = () =>
+							context.currentTime + context.lookAhead;
+						laSig = new SyncedSignal(1).toDestination();
+						laRelSig = new SyncedSignal(1);
+						const laSpy = sinon.spy(
+							(laSig.input as Param)._getNativeParam(),
+							"setValueAtTime"
+						);
+						context.transport.start(0.5);
+						return atTime(0.7, () => {
+							laCurrentTime = context.currentTime;
+							laImmediateSec = context.transport.getSecondsAtTime(
+								context.currentTime
+							);
+							laStartSec = context.transport.seconds;
+							laSig.cancelScheduledValues(0);
+							laSig.linearRampToValueAtTime(0, 0.9);
+							laSetValueCalls = laSpy.callCount;
+							laValueAfterSchedule = laSig.value;
+
+							laRelSig.cancelScheduledValues(0);
+							laRelSig.linearRampToValueAtTime(0, "+0.4");
+							laRelValueAfterSchedule = laRelSig.value;
+						});
+					},
+					1.5,
+					1,
+					laSampleRate
+				);
+				const laMid = (laStartSec + 0.9) / 2;
+				expect(laCurrentTime).to.be.closeTo(0.6, 0.01);
+				expect(laStartSec - laImmediateSec).to.be.closeTo(0.1, 1e-6);
+				expect(laStartSec).to.be.closeTo(0.2, 0.01);
+				expect(laSetValueCalls).to.equal(0);
+				expect(laValueAfterSchedule).to.equal(1);
+				expect(laSig.getValueAtTime(laImmediateSec)).to.equal(1);
+				expect(laSig.getValueAtTime(laStartSec)).to.equal(1);
+				expect(laSig.getValueAtTime(laMid)).to.be.closeTo(0.5, 1e-6);
+				expect(laSig.getValueAtTime(0.9)).to.equal(0);
+				expect(
+					laBuffer.getValueAtTime(0.5 + laImmediateSec)
+				).to.be.closeTo(1, 0.01);
+				expect(
+					laBuffer.getValueAtTime(
+						0.5 + (laImmediateSec + laStartSec) / 2
+					)
+				).to.be.closeTo(1, 0.01);
+				expect(laBuffer.getValueAtTime(0.5 + laStartSec)).to.be.closeTo(
+					1,
+					0.01
+				);
+				expect(laBuffer.getValueAtTime(0.5 + laMid)).to.be.closeTo(
+					0.5,
+					0.01
+				);
+				expect(laBuffer.getValueAtTime(1.45)).to.be.closeTo(0, 0.01);
+				const laSamples = laBuffer.toArray()[0];
+				const laFrom = Math.floor(0.68 * laSampleRate);
+				const laTo = Math.ceil(0.73 * laSampleRate);
+				let maxStep = 0;
+				for (let i = laFrom + 1; i <= laTo; i++) {
+					maxStep = Math.max(
+						maxStep,
+						Math.abs(laSamples[i] - laSamples[i - 1])
+					);
+				}
+				expect(maxStep).to.be.below(0.015);
+				expect(laRelValueAfterSchedule).to.equal(1);
+				expect(laRelSig.getValueAtTime(laStartSec)).to.equal(1);
+				expect(laRelSig.getValueAtTime(laStartSec + 0.2)).to.be.closeTo(
+					0.5,
+					1e-6
+				);
+				expect(laRelSig.getValueAtTime(laStartSec + 0.4)).to.equal(0);
+			} finally {
+				sinon.restore();
+			}
+		});
+
 		it("updates output when seeking transport.ticks while stopped or paused", async () => {
 			let valueAfterFirstSeek = -1;
 			let valueAfterSecondSeek = -1;

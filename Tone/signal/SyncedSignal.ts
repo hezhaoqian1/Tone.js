@@ -22,6 +22,22 @@ class SyncedScheduleParam<
 	TypeName extends UnitName = "number",
 > extends Param<TypeName> {
 	/**
+	 * Anchor unanchored ramps in Transport seconds, matching `SyncedSignal.value`,
+	 * `TransportTimeClass`, and the `Clock` lookAhead tick frontier.
+	 */
+	protected _getUnanchoredRampStartTime(): number {
+		return Math.max(this.context.transport.seconds, 0);
+	}
+
+	/**
+	 * `_scheduleGain.gain` is an unconnected placeholder parameter whose native
+	 * timeline is never rendered, so skip implicit offline native anchor writes.
+	 */
+	protected _shouldAnchorOfflineRamp(): boolean {
+		return false;
+	}
+
+	/**
 	 * Collect distinct event times strictly inside (startTime, endTime) along with
 	 * whether a discrete setValueAtTime occurs at each breakpoint.
 	 */

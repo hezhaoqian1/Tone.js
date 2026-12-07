@@ -592,6 +592,24 @@ export class Param<TypeName extends UnitName = "number">
 	}
 
 	/**
+	 * Resolve the implicit start time used when a ramp is scheduled with no
+	 * preceding timeline event. Subclasses indexed in another clock domain
+	 * override this to stay in their own timeline units.
+	 */
+	protected _getUnanchoredRampStartTime(): number {
+		return Math.max(this.context.currentTime, 0);
+	}
+
+	/**
+	 * Whether `_prepareRampStart` should emit an implicit offline
+	 * `setValueAtTime` anchor on `this._param` when scheduling an unanchored
+	 * ramp after `t = 0`.
+	 */
+	protected _shouldAnchorOfflineRamp(): boolean {
+		return true;
+	}
+
+	/**
 	 * Resolve `rampStartTime` for a ramp event when no prior event exists at or
 	 * before `computedTime` (per W3C Web Audio spec), reusing an earlier implicit
 	 * anchor if a later ramp already established one. In `OfflineContext`, where
@@ -625,8 +643,9 @@ export class Param<TypeName extends UnitName = "number">
 				return first.rampStartTime;
 			}
 		}
-		const startTime = Math.max(this.context.currentTime, 0);
+		const startTime = this._getUnanchoredRampStartTime();
 		if (
+			this._shouldAnchorOfflineRamp() &&
 			!this.overridden &&
 			this.context.isOffline &&
 			startTime > 0 &&

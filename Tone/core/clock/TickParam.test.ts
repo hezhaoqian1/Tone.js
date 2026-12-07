@@ -820,5 +820,214 @@ describe("TickParam", () => {
 			).to.throw();
 			expect(getAttachedParams(nativeParam)).to.be.undefined;
 		});
+
+		it("keeps post-clear unanchored linear and exponential ramps consistent across queries, integration, resume time, cancelAndHoldAtTime, and audio", async () => {
+			let sig!: TickSignal<"hertz">;
+			let expSig!: TickSignal<"hertz">;
+			const buffer = await Offline(
+				(context) => {
+					const linearZero = new TickParam({
+						context,
+						multiplier: 1,
+						param: context.createDelay().delayTime,
+						units: "hertz",
+						value: 0,
+					});
+					try {
+						linearZero.cancelScheduledValues(0);
+						linearZero.linearRampToValueAtTime(1, 2);
+						expect(linearZero.getValueAtTime(0)).to.equal(0);
+						expect(linearZero.getValueAtTime(0.5)).to.equal(0);
+						expect(linearZero.getValueAtTime(1)).to.equal(0);
+						expect(linearZero.getValueAtTime(2)).to.equal(1);
+						expect(linearZero.getTicksAtTime(1)).to.equal(0);
+						expect(linearZero.getTicksAtTime(2)).to.equal(0);
+						expect(linearZero.getTicksAtTime(3)).to.equal(1);
+						expect(linearZero.getTimeOfTick(0.5)).to.be.closeTo(
+							2.5,
+							1e-6
+						);
+						expect(linearZero.getResumeTimeAt(0.5)).to.equal(2);
+
+						linearZero.cancelAndHoldAtTime(1);
+						expect(linearZero.getValueAtTime(0.5)).to.equal(0);
+						expect(linearZero.getValueAtTime(1)).to.equal(0);
+						expect(linearZero.getValueAtTime(2)).to.equal(0);
+						expect(linearZero.getTicksAtTime(1)).to.equal(0);
+						expect(linearZero.getTicksAtTime(2)).to.equal(0);
+						expect(linearZero.getTicksAtTime(3)).to.equal(0);
+						expect(linearZero.getResumeTimeAt(0.5)).to.equal(
+							Infinity
+						);
+					} finally {
+						linearZero.dispose();
+					}
+
+					const rampPointZero = new TickParam({
+						context,
+						multiplier: 1,
+						param: context.createDelay().delayTime,
+						units: "hertz",
+						value: 0,
+					});
+					try {
+						rampPointZero.cancelScheduledValues(0);
+						rampPointZero.linearRampToValueAtTime(0.5, 2);
+						rampPointZero.setRampPoint(1);
+						rampPointZero.linearRampToValueAtTime(1, 2);
+						expect(rampPointZero.getValueAtTime(0.5)).to.equal(0);
+						expect(rampPointZero.getValueAtTime(1)).to.equal(0);
+						expect(rampPointZero.getValueAtTime(1.5)).to.be.closeTo(
+							0.5,
+							1e-6
+						);
+						expect(rampPointZero.getValueAtTime(2)).to.equal(1);
+						expect(rampPointZero.getTicksAtTime(1)).to.equal(0);
+						expect(rampPointZero.getTicksAtTime(1.5)).to.be.closeTo(
+							0.125,
+							1e-6
+						);
+						expect(rampPointZero.getTicksAtTime(2)).to.be.closeTo(
+							0.5,
+							1e-6
+						);
+						expect(
+							rampPointZero.getTimeOfTick(0.125)
+						).to.be.closeTo(1.5, 1e-6);
+						expect(rampPointZero.getResumeTimeAt(0.5)).to.equal(1);
+					} finally {
+						rampPointZero.dispose();
+					}
+
+					const chainedZero = new TickParam({
+						context,
+						multiplier: 1,
+						param: context.createDelay().delayTime,
+						units: "hertz",
+						value: 0,
+					});
+					try {
+						chainedZero.cancelScheduledValues(0);
+						chainedZero.linearRampToValueAtTime(0.5, 2);
+						chainedZero.linearRampToValueAtTime(1, 4);
+						expect(chainedZero.getValueAtTime(1)).to.equal(0);
+						expect(chainedZero.getValueAtTime(2)).to.equal(0.5);
+						expect(chainedZero.getValueAtTime(3)).to.be.closeTo(
+							0.75,
+							1e-6
+						);
+						expect(chainedZero.getValueAtTime(4)).to.equal(1);
+						expect(chainedZero.getTicksAtTime(2)).to.equal(0);
+						expect(chainedZero.getTicksAtTime(3)).to.be.closeTo(
+							0.625,
+							1e-6
+						);
+						expect(chainedZero.getTicksAtTime(4)).to.be.closeTo(
+							1.5,
+							1e-6
+						);
+						expect(chainedZero.getResumeTimeAt(0.5)).to.equal(2);
+					} finally {
+						chainedZero.dispose();
+					}
+
+					const expZero = new TickParam({
+						context,
+						multiplier: 1,
+						param: context.createDelay().delayTime,
+						units: "hertz",
+						value: 0,
+					});
+					try {
+						expZero.cancelScheduledValues(0);
+						expZero.exponentialRampToValueAtTime(1, 2);
+						expect(expZero.getValueAtTime(0)).to.equal(0);
+						expect(expZero.getValueAtTime(1)).to.equal(0);
+						expect(expZero.getValueAtTime(2)).to.equal(1);
+						expect(expZero.getTicksAtTime(1)).to.equal(0);
+						expect(expZero.getTicksAtTime(2)).to.equal(0);
+						expect(expZero.getTicksAtTime(3)).to.equal(1);
+						expect(expZero.getTimeOfTick(0.5)).to.be.closeTo(
+							2.5,
+							1e-6
+						);
+						expect(expZero.getResumeTimeAt(0.5)).to.equal(2);
+
+						expZero.cancelAndHoldAtTime(1);
+						expect(expZero.getValueAtTime(1)).to.equal(0);
+						expect(expZero.getValueAtTime(2)).to.equal(0);
+						expect(expZero.getTicksAtTime(3)).to.equal(0);
+						expect(expZero.getResumeTimeAt(0.5)).to.equal(Infinity);
+					} finally {
+						expZero.dispose();
+					}
+
+					const validated = new TickParam({
+						context,
+						multiplier: 1,
+						param: context.createDelay().delayTime,
+						units: "hertz",
+						value: 0,
+					});
+					try {
+						validated.cancelScheduledValues(0);
+						expect(() =>
+							validated.linearRampToValueAtTime(NaN, 1)
+						).to.throw(Error, /linearRampToValueAtTime/);
+						expect(() =>
+							validated.linearRampToValueAtTime(0.5, NaN)
+						).to.throw(Error, /linearRampToValueAtTime/);
+						expect(() =>
+							validated.linearRampToValueAtTime(0.5, Infinity)
+						).to.throw(Error, /linearRampToValueAtTime/);
+						expect(() =>
+							validated.linearRampToValueAtTime(-1, 1)
+						).to.throw(RangeError);
+						expect(() =>
+							validated.linearRampToValueAtTime(0.5, -1)
+						).to.throw(RangeError);
+						const events = (
+							validated as unknown as {
+								_events: { length: number };
+							}
+						)._events;
+						expect(events.length).to.equal(0);
+					} finally {
+						validated.dispose();
+					}
+
+					sig = new TickSignal({
+						context,
+						units: "hertz",
+						value: 1,
+					}).toDestination();
+					sig.cancelScheduledValues(0);
+					sig.linearRampToValueAtTime(4, 0.4);
+
+					expSig = new TickSignal({
+						context,
+						units: "hertz",
+						value: 1,
+					});
+					expSig.cancelScheduledValues(0);
+					expSig.exponentialRampToValueAtTime(4, 0.4);
+				},
+				0.7,
+				1
+			);
+			expect(sig.getValueAtTime(0.2)).to.equal(1);
+			expect(sig.getValueAtTime(0.4)).to.equal(4);
+			expect(sig.getTicksAtTime(0.2)).to.be.closeTo(0.2, 1e-6);
+			expect(sig.getTicksAtTime(0.4)).to.be.closeTo(0.4, 1e-6);
+			expect(sig.getTicksAtTime(0.6)).to.be.closeTo(1.2, 1e-6);
+			expect(sig.getTimeOfTick(0.2)).to.be.closeTo(0.2, 1e-6);
+			expect(sig.getTimeOfTick(0.8)).to.be.closeTo(0.5, 1e-6);
+			expect(buffer.getValueAtTime(0.2)).to.be.closeTo(1, 0.01);
+			expect(buffer.getValueAtTime(0.5)).to.be.closeTo(4, 0.01);
+
+			expect(expSig.getValueAtTime(0.2)).to.equal(1);
+			expect(expSig.getValueAtTime(0.4)).to.equal(4);
+			expect(expSig.getTicksAtTime(0.4)).to.be.closeTo(0.4, 1e-6);
+		});
 	});
 });

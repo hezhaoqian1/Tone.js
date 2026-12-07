@@ -147,6 +147,22 @@ export class TickParam<
 
 	linearRampToValueAtTime(value: UnitMap[TypeName], time: Time): this {
 		const computedTime = this.toSeconds(time);
+		const computedVal = this._fromType(value);
+		assert(
+			isFinite(computedVal) && isFinite(computedTime),
+			`Invalid argument(s) to linearRampToValueAtTime: ${JSON.stringify(value)}, ${JSON.stringify(time)}`
+		);
+		this._assertRange(computedVal);
+		assertRange(computedTime, 0);
+		let prevEvent = this._events.get(
+			computedTime
+		) as TickAutomationEvent | null;
+		while (prevEvent && prevEvent.time > computedTime) {
+			prevEvent = this._events.previousEvent(prevEvent);
+		}
+		if (!prevEvent) {
+			return this.setValueAtTime(value, computedTime);
+		}
 		super.linearRampToValueAtTime(value, computedTime);
 		this._recomputeTicksFrom(computedTime);
 		return this;
