@@ -860,5 +860,325 @@ describe("TransportTimeClass", () => {
 			expect(resumedTimeSec).to.be.closeTo(1.0, 1e-6);
 			expect(resumedTicks).to.equal(192);
 		});
+
+		it("converts Transport-relative expressions to BarsBeatsSixteenths across BPM step changes and ramps", async () => {
+			let stepTransportPosition = "";
+			let stepNoArg = "";
+			let stepPlusZero = "";
+			let stepPlusQuarter = "";
+			let stepPlusHalfSecond = "";
+			let stepQuantQuarter = "";
+			let stepQuantMeasure = "";
+			let stepObjPlus = "";
+			let stepObjQuant = "";
+			let stepWrappedPlus = "";
+			let stepLiteral = "";
+			let stepTicksUnit = "";
+
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.setValueAtTime(120, 0);
+					transport.bpm.setValueAtTime(60, 2);
+					transport.start(0);
+					return atTime(4.0, () => {
+						stepTransportPosition = String(transport.position);
+						stepNoArg = new TransportTimeClass(
+							context
+						).toBarsBeatsSixteenths();
+						stepPlusZero = new TransportTimeClass(
+							context,
+							"+0"
+						).toBarsBeatsSixteenths();
+						stepPlusQuarter = new TransportTimeClass(
+							context,
+							"+4n"
+						).toBarsBeatsSixteenths();
+						stepPlusHalfSecond = new TransportTimeClass(
+							context,
+							"+0.5"
+						).toBarsBeatsSixteenths();
+						stepQuantQuarter = new TransportTimeClass(
+							context,
+							"@4n"
+						).toBarsBeatsSixteenths();
+						stepQuantMeasure = new TransportTimeClass(
+							context,
+							"@1m"
+						).toBarsBeatsSixteenths();
+						stepObjPlus = new TransportTimeClass(context, {
+							"+4n": 1,
+							"8n": 1,
+						} as Record<string, number>).toBarsBeatsSixteenths();
+						stepObjQuant = new TransportTimeClass(context, {
+							"@4n": 1,
+							"8n": 1,
+						} as Record<string, number>).toBarsBeatsSixteenths();
+						stepWrappedPlus = new TransportTimeClass(
+							context,
+							new TransportTimeClass(context, "+4n")
+						).toBarsBeatsSixteenths();
+						stepLiteral = new TransportTimeClass(
+							context,
+							"1:2:0"
+						).toBarsBeatsSixteenths();
+						stepTicksUnit = new TransportTimeClass(
+							context,
+							1152,
+							"i"
+						).toBarsBeatsSixteenths();
+					});
+				},
+				4.1,
+				1,
+				16384
+			);
+
+			expect(stepTransportPosition).to.equal("1:2:0");
+			expect(stepNoArg).to.equal(stepTransportPosition);
+			expect(stepPlusZero).to.equal("1:2:0");
+			expect(stepPlusQuarter).to.equal("1:3:0");
+			expect(stepPlusHalfSecond).to.equal("1:2:2");
+			expect(stepQuantQuarter).to.equal("1:3:0");
+			expect(stepQuantMeasure).to.equal("2:0:0");
+			expect(stepObjPlus).to.equal("1:3:2");
+			expect(stepObjQuant).to.equal("1:3:2");
+			expect(stepWrappedPlus).to.equal("1:3:0");
+			expect(stepLiteral).to.equal("1:2:0");
+			expect(stepTicksUnit).to.equal("1:2:0");
+
+			let rampStartQuantQuarter = "";
+			let rampMidQuantQuarter = "";
+			let rampEndTransportPosition = "";
+			let rampEndNoArg = "";
+			let rampEndPlusQuarter = "";
+			let rampEndQuantMeasure = "";
+
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.setValueAtTime(120, 0);
+					transport.bpm.linearRampToValueAtTime(60, 2);
+					transport.start(0);
+					rampStartQuantQuarter = new TransportTimeClass(
+						context,
+						"@4n"
+					).toBarsBeatsSixteenths();
+					return [
+						atTime(0.25, () => {
+							rampMidQuantQuarter = new TransportTimeClass(
+								context,
+								"@4n"
+							).toBarsBeatsSixteenths();
+						}),
+						atTime(2.0, () => {
+							rampEndTransportPosition = String(
+								transport.position
+							);
+							rampEndNoArg = new TransportTimeClass(
+								context
+							).toBarsBeatsSixteenths();
+							rampEndPlusQuarter = new TransportTimeClass(
+								context,
+								"+4n"
+							).toBarsBeatsSixteenths();
+							rampEndQuantMeasure = new TransportTimeClass(
+								context,
+								"@1m"
+							).toBarsBeatsSixteenths();
+						}),
+					];
+				},
+				2.1,
+				1,
+				16384
+			);
+
+			expect(rampStartQuantQuarter).to.equal("0:1:0");
+			expect(rampMidQuantQuarter).to.equal("0:1:0");
+			expect(rampEndTransportPosition).to.equal("0:3:0");
+			expect(rampEndNoArg).to.equal(rampEndTransportPosition);
+			expect(rampEndPlusQuarter).to.equal("1:0:0");
+			expect(rampEndQuantMeasure).to.equal("1:0:0");
+
+			let pausedResumedTransportPosition = "";
+			let pausedResumedNoArg = "";
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.bpm.setValueAtTime(120, 0);
+					transport.bpm.setValueAtTime(60, 2);
+					transport.start(0).pause(1).start(2);
+					return atTime(3.0, () => {
+						pausedResumedTransportPosition = String(
+							transport.position
+						);
+						pausedResumedNoArg = new TransportTimeClass(
+							context
+						).toBarsBeatsSixteenths();
+					});
+				},
+				3.1,
+				1,
+				16384
+			);
+
+			expect(pausedResumedTransportPosition).to.equal("0:3:0");
+			expect(pausedResumedNoArg).to.equal(pausedResumedTransportPosition);
+		});
+
+		it("converts BarsBeatsSixteenths accurately at 0 BPM, non-4/4 time signatures, custom PPQ, and negative or cross-context values", async () => {
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 0;
+				transport.ticks = 384;
+				expect(
+					new TransportTimeClass(
+						context,
+						"1:2:0"
+					).toBarsBeatsSixteenths()
+				).to.equal("1:2:0");
+				expect(
+					new TransportTimeClass(
+						context,
+						"4n"
+					).toBarsBeatsSixteenths()
+				).to.equal("0:1:0");
+				expect(
+					new TransportTimeClass(
+						context,
+						192,
+						"i"
+					).toBarsBeatsSixteenths()
+				).to.equal("0:1:0");
+				expect(
+					new TransportTimeClass(context, 0).toBarsBeatsSixteenths()
+				).to.equal("0:0:0");
+				expect(
+					new TransportTimeClass(context).toBarsBeatsSixteenths()
+				).to.equal("0:2:0");
+				expect(
+					new TransportTimeClass(
+						context,
+						"+4n"
+					).toBarsBeatsSixteenths()
+				).to.equal("0:3:0");
+				expect(
+					new TransportTimeClass(context, {
+						"+4n": 1,
+						"8n": 1,
+					} as Record<string, number>).toBarsBeatsSixteenths()
+				).to.equal("0:3:2");
+				transport.start(0);
+				expect(
+					new TransportTimeClass(
+						context,
+						"@4n"
+					).toBarsBeatsSixteenths()
+				).to.equal("0:3:0");
+			}, 0.05);
+
+			let waltzPosition = "";
+			let waltzNoArg = "";
+			let waltzQuantMeasure = "";
+			await Offline(
+				(context) => {
+					const transport = context.transport;
+					transport.timeSignature = 3;
+					transport.PPQ = 96;
+					transport.bpm.setValueAtTime(120, 0);
+					transport.bpm.setValueAtTime(60, 2);
+					transport.start(0);
+					return atTime(4.0, () => {
+						waltzPosition = String(transport.position);
+						waltzNoArg = new TransportTimeClass(
+							context
+						).toBarsBeatsSixteenths();
+						waltzQuantMeasure = new TransportTimeClass(
+							context,
+							"@1m"
+						).toBarsBeatsSixteenths();
+					});
+				},
+				4.1,
+				1,
+				16384
+			);
+			expect(waltzPosition).to.equal("2:0:0");
+			expect(waltzNoArg).to.equal(waltzPosition);
+			expect(waltzQuantMeasure).to.equal("3:0:0");
+
+			await Offline((context) => {
+				const transport = context.transport;
+				transport.bpm.value = 120;
+				transport.timeSignature = [6, 8];
+				expect(
+					new TransportTimeClass(
+						context,
+						"2:1:2"
+					).toBarsBeatsSixteenths()
+				).to.equal("2:1:2");
+				expect(
+					new TransportTimeClass(
+						context,
+						6 * transport.PPQ,
+						"i"
+					).toBarsBeatsSixteenths()
+				).to.equal("2:0:0");
+
+				transport.timeSignature = [7, 8];
+				expect(
+					new TransportTimeClass(
+						context,
+						"0:3:2"
+					).toBarsBeatsSixteenths()
+				).to.equal("1:0:0");
+				expect(
+					new TransportTimeClass(
+						context,
+						"1:1:2"
+					).toBarsBeatsSixteenths()
+				).to.equal("1:1:2");
+			}, 0.05);
+
+			const ctx1 = new OfflineContext(1, 0.1, 44100);
+			const ctx2 = new OfflineContext(1, 0.1, 44100);
+			try {
+				ctx1.transport.bpm.value = 120;
+				ctx2.transport.bpm.value = 60;
+				ctx2.transport.timeSignature = 3;
+				ctx2.transport.PPQ = 480;
+				expect(
+					new TransportTimeClass(ctx1, -0.5).toBarsBeatsSixteenths()
+				).to.equal("-1:3:0");
+				expect(
+					new TransportTimeClass(ctx1, {
+						"4n": -1,
+					}).toBarsBeatsSixteenths()
+				).to.equal("-1:3:0");
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						"1:2:0"
+					).toBarsBeatsSixteenths()
+				).to.equal("1:2:0");
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						480 * 3,
+						"i"
+					).toBarsBeatsSixteenths()
+				).to.equal("1:0:0");
+				expect(
+					new TransportTimeClass(
+						ctx2,
+						new TransportTimeClass(ctx1, "4n")
+					).toBarsBeatsSixteenths()
+				).to.equal("0:0:2");
+			} finally {
+				ctx1.dispose();
+				ctx2.dispose();
+			}
+		});
 	});
 });

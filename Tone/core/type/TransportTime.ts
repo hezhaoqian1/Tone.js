@@ -164,6 +164,14 @@ export class TransportTimeClass<
 		return super.toTicks();
 	}
 
+	/**
+	 * Convert this transport time to quarter-note beats using ticks so
+	 * Transport-relative expressions preserve tempo history and PPQ resolution.
+	 */
+	protected _toQuarters(): number {
+		return this.toTicks() / this._getPPQ();
+	}
+
 	protected _getExpressions(): TimeExpression<Type> {
 		if (!cachedExpressions) {
 			cachedExpressions = Object.assign({}, super._getExpressions(), {
