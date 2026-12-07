@@ -147,26 +147,22 @@ export class MetalSynth extends Monophonic<MetalSynthOptions> {
 			this.detune.connect(osc.detune);
 		}
 
+		const resonance = this.toFrequency(options.resonance);
+		this._octaves = options.octaves;
 		this._filterFreqScaler = new Scale({
 			context: this.context,
-			max: 7000,
-			min: this.toFrequency(options.resonance),
+			max: resonance * Math.pow(2, options.octaves),
+			min: resonance,
 		});
 
-		this.envelope = new Envelope({
-			attack: options.envelope.attack,
-			attackCurve: "linear",
-			context: this.context,
-			decay: options.envelope.decay,
-			release: options.envelope.release,
-			sustain: 0,
-		});
+		this.envelope = new Envelope(
+			Object.assign({}, options.envelope, {
+				context: this.context,
+			})
+		);
 
 		this.envelope.chain(this._filterFreqScaler, this._highpass.frequency);
 		this.envelope.connect(this._amplitude.gain);
-		// set the octaves
-		this._octaves = options.octaves;
-		this.octaves = options.octaves;
 	}
 
 	static getDefaults(): MetalSynthOptions {
@@ -180,6 +176,7 @@ export class MetalSynth extends Monophonic<MetalSynthOptions> {
 					attack: 0.001,
 					decay: 1.4,
 					release: 0.2,
+					sustain: 0,
 				}
 			),
 			harmonicity: 5.1,
