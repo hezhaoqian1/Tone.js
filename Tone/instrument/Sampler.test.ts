@@ -309,6 +309,469 @@ describe("Sampler", () => {
 			expect(buffer.getTimeOfFirstSound()).to.be.closeTo(0.1, 0.01);
 			expect(buffer.getTimeOfLastSound()).to.be.closeTo(0.4, 0.01);
 		});
+
+		it("releaseAll stops triggerAttackRelease and future sources earlier without extending earlier stops or breaking fadeOut", async () => {
+			const createDcBuffer = (
+				duration: number,
+				value = 0.5
+			): ToneAudioBuffer => {
+				const sr = getContext().sampleRate;
+				return ToneAudioBuffer.fromArray(
+					new Float32Array(Math.round(duration * sr)).fill(value)
+				);
+			};
+
+			// Stops triggerAttackRelease earlier (non-looping, release: 0)
+			const earlierBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.8) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.6, 0);
+				sampler.releaseAll(0.15);
+			}, 0.7);
+			expect(earlierBuf.getValueAtTime(0.05)).to.be.closeTo(0.5, 1e-4);
+			expect(earlierBuf.getValueAtTime(0.25)).to.equal(0);
+			expect(earlierBuf.getTimeOfLastSound()).to.be.closeTo(0.15, 0.01);
+
+			// Stops looping triggerAttackRelease earlier
+			const loopBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.2) },
+					loop: true,
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.8, 0);
+				sampler.releaseAll(0.35);
+			}, 0.6);
+			expect(loopBuf.getValueAtTime(0.25)).to.be.closeTo(0.5, 1e-4);
+			expect(loopBuf.getValueAtTime(0.45)).to.equal(0);
+
+			// Preserves fadeOut release envelope when pulling triggerAttackRelease earlier
+			const fadeBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.8) },
+					release: 0.15,
+					curve: "linear",
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.6, 0);
+				sampler.releaseAll(0.1);
+			}, 0.5);
+			expect(fadeBuf.getValueAtTime(0.05)).to.be.closeTo(0.5, 1e-4);
+			expect(fadeBuf.getValueAtTime(0.175)).to.be.closeTo(0.25, 0.01);
+			expect(fadeBuf.getValueAtTime(0.32)).to.equal(0);
+
+			// Does not extend an already-earlier scheduled stop or restart an ongoing fade-out
+			const baselineTailBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.8) },
+					release: 0.2,
+					curve: "linear",
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.2, 0.1);
+			}, 0.65);
+
+			try {
+				let stopSpy!: sinon.SinonSpy;
+				const nonExtendingBuf = await Offline(() => {
+					const sampler = new Sampler({
+						urls: { A4: createDcBuffer(0.8) },
+						release: 0.2,
+						curve: "linear",
+					}).toDestination();
+					sampler.triggerAttackRelease("A4", 0.2, 0.1);
+					stopSpy = sinon.spy(ToneBufferSource.prototype, "stop");
+					// Equal within IEEE-754 (0.1 + 0.2 vs 0.3) and strictly later must not re-stop
+					sampler.releaseAll(0.3);
+					sampler.releaseAll(0.55);
+					return atTime(0.38, () => {
+						sampler.releaseAll();
+					});
+				}, 0.65);
+				expect(stopSpy.callCount).to.equal(0);
+				expect(nonExtendingBuf.getValueAtTime(0.4)).to.equal(
+					baselineTailBuf.getValueAtTime(0.4)
+				);
+				expect(nonExtendingBuf.getValueAtTime(0.4)).to.be.closeTo(
+					0.25,
+					0.01
+				);
+				expect(nonExtendingBuf.getValueAtTime(0.55)).to.equal(0);
+			} finally {
+				sinon.restore();
+			}
+
+			// Cancels future-scheduled triggerAttackRelease cleanly and keeps later-then-earlier releaseAll
+			const futureBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0.1,
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.3, 0.25);
+				sampler.releaseAll(0.1);
+			}, 0.7);
+			expect(futureBuf.isSilent()).to.be.true;
+
+			const repeatedBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.8) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack("A4", 0);
+				sampler.releaseAll(0.4);
+				sampler.releaseAll(0.55);
+				sampler.releaseAll(0.12);
+			}, 0.65);
+			expect(repeatedBuf.getTimeOfLastSound()).to.be.closeTo(0.12, 0.01);
+
+			// Safe no-op after dispose
+			const disposedSampler = new Sampler({ urls: { A4: A4_buffer } });
+			disposedSampler.dispose();
+			expect(disposedSampler.releaseAll(0.1) === disposedSampler).to.be
+				.true;
+		});
+
+		it("releaseAll handles re-entrant onended, re-entrant releaseAll, and re-entrant dispose safely", async () => {
+			const createDcBuffer = (
+				duration: number,
+				value = 0.25
+			): ToneAudioBuffer => {
+				const sr = getContext().sampleRate;
+				return ToneAudioBuffer.fromArray(
+					new Float32Array(Math.round(duration * sr)).fill(value)
+				);
+			};
+
+			try {
+				let releaseStopCalls = 0;
+				const reentrantBuf = await Offline(() => {
+					const sampler = new Sampler({
+						urls: { A4: createDcBuffer(0.8) },
+						release: 0,
+					}).toDestination();
+					sampler.triggerAttackRelease(["A4", "C4"], 0.6, 0);
+					const origStop = ToneBufferSource.prototype.stop;
+					let reentered = false;
+					sinon
+						.stub(ToneBufferSource.prototype, "stop")
+						.callsFake(function (this: ToneBufferSource, stopTime) {
+							if (stopTime === 0.15) {
+								releaseStopCalls++;
+							}
+							const result = origStop.call(this, stopTime);
+							if (stopTime === 0.15 && !reentered) {
+								reentered = true;
+								this.onended(this);
+								sampler.releaseAll(0.15);
+								sampler.triggerAttack("E4", 0.3);
+							}
+							return result;
+						});
+					sampler.releaseAll(0.15);
+					sinon.restore();
+					sampler.triggerRelease("E4", 0.45);
+				}, 0.6);
+				expect(releaseStopCalls).to.equal(2);
+				expect(reentrantBuf.getValueAtTime(0.05)).to.be.closeTo(
+					0.5,
+					1e-3
+				);
+				expect(reentrantBuf.getValueAtTime(0.22)).to.equal(0);
+				expect(reentrantBuf.getValueAtTime(0.35)).to.be.closeTo(
+					0.25,
+					1e-3
+				);
+				expect(reentrantBuf.getValueAtTime(0.52)).to.equal(0);
+
+				let disposeStopCalls = 0;
+				let disposedSampler!: Sampler;
+				await Offline(() => {
+					disposedSampler = new Sampler({
+						urls: { A4: createDcBuffer(0.8) },
+						release: 0,
+					}).toDestination();
+					disposedSampler.triggerAttackRelease(["A4", "C4"], 0.6, 0);
+					const origStop = ToneBufferSource.prototype.stop;
+					sinon
+						.stub(ToneBufferSource.prototype, "stop")
+						.callsFake(function (this: ToneBufferSource, stopTime) {
+							if (stopTime === 0.15) {
+								disposeStopCalls++;
+							}
+							const result = origStop.call(this, stopTime);
+							if (stopTime === 0.15) {
+								disposedSampler.dispose();
+							}
+							return result;
+						});
+					disposedSampler.releaseAll(0.15);
+					sinon.restore();
+				}, 0.3);
+				expect(disposedSampler.disposed).to.be.true;
+				expect(disposeStopCalls).to.equal(1);
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("does not construct ToneBufferSource, chain buffer.onload, or leak active sources when triggerAttack throws", async () => {
+			try {
+				const unloaded = new ToneAudioBuffer();
+				const sampler = new Sampler({
+					urls: { A4: unloaded },
+				});
+				const internalBuffer = (
+					sampler as unknown as {
+						_buffers: { get(note: number): ToneAudioBuffer };
+					}
+				)._buffers.get(69);
+				const prevExternalOnload = unloaded.onload;
+				const prevInternalOnload = internalBuffer.onload;
+				const createSourceSpy = sinon.spy(
+					sampler.context,
+					"createBufferSource"
+				);
+				const connectSpy = sinon.spy(
+					ToneBufferSource.prototype,
+					"connect"
+				);
+
+				expect(() => sampler.triggerAttack("A4")).to.throw(
+					Error,
+					/not loaded/
+				);
+				expect(() =>
+					sampler.triggerAttackRelease("A4", 0.2, 0)
+				).to.throw(Error, /not loaded/);
+				expect(createSourceSpy.callCount).to.equal(0);
+				expect(connectSpy.callCount).to.equal(0);
+				expect(unloaded.onload === prevExternalOnload).to.be.true;
+				expect(internalBuffer.onload === prevInternalOnload).to.be.true;
+				expect(
+					(
+						sampler as unknown as {
+							_activeSources: Map<number, unknown[]>;
+						}
+					)._activeSources.size
+				).to.equal(0);
+				expect(
+					(
+						sampler as unknown as {
+							_liveSources: Set<unknown>;
+						}
+					)._liveSources.size
+				).to.equal(0);
+				sampler.dispose();
+				sinon.restore();
+
+				// Atomic pre-validation on mixed loaded + unloaded chord
+				let chordCreateCalls = 0;
+				const chordBuf = await Offline((offline) => {
+					const sr = offline.sampleRate;
+					const loadedBuf = ToneAudioBuffer.fromArray(
+						new Float32Array(Math.round(0.4 * sr)).fill(0.5)
+					);
+					const chordSampler = new Sampler({
+						urls: { A4: loadedBuf, C2: new ToneAudioBuffer() },
+						release: 0,
+					}).toDestination();
+					const offlineCreateSpy = sinon.spy(
+						offline,
+						"createBufferSource"
+					);
+					expect(() =>
+						chordSampler.triggerAttack(["A4", "C2"], 0)
+					).to.throw(Error, /not loaded/);
+					expect(() =>
+						chordSampler.triggerAttackRelease(["A4", "C2"], 0.2, 0)
+					).to.throw(Error, /not loaded/);
+					chordCreateCalls = offlineCreateSpy.callCount;
+					expect(
+						(
+							chordSampler as unknown as {
+								_activeSources: Map<number, unknown[]>;
+							}
+						)._activeSources.size
+					).to.equal(0);
+					expect(
+						(
+							chordSampler as unknown as {
+								_liveSources: Set<unknown>;
+							}
+						)._liveSources.size
+					).to.equal(0);
+				}, 0.3);
+				expect(chordCreateCalls).to.equal(0);
+				expect(chordBuf.isSilent()).to.be.true;
+				sinon.restore();
+
+				// Disposes newly created ToneBufferSource if start() throws after construction
+				const disposeSpy = sinon.spy(
+					ToneBufferSource.prototype,
+					"dispose"
+				);
+				const loadedSampler = new Sampler({
+					urls: { A4: A4_buffer },
+				});
+				expect(() =>
+					loadedSampler.triggerAttack("A4", 0, Number.NaN)
+				).to.throw(Error);
+				expect(disposeSpy.callCount).to.equal(1);
+				expect(
+					(
+						loadedSampler as unknown as {
+							_activeSources: Map<number, unknown[]>;
+						}
+					)._activeSources.size
+				).to.equal(0);
+				expect(
+					(
+						loadedSampler as unknown as {
+							_liveSources: Set<unknown>;
+						}
+					)._liveSources.size
+				).to.equal(0);
+				loadedSampler.dispose();
+			} finally {
+				sinon.restore();
+			}
+		});
+
+		it("triggerRelease skips future-started notes, matches exact frequency first with MIDI fallback, and keeps same-pitch multi-voice release", async () => {
+			const createDcBuffer = (
+				duration: number,
+				value = 0.25
+			): ToneAudioBuffer => {
+				const sr = getContext().sampleRate;
+				return ToneAudioBuffer.fromArray(
+					new Float32Array(Math.round(duration * sr)).fill(value)
+				);
+			};
+
+			// Skips future-started source (startTime > computedTime) and allows releasing it later
+			const futureReleaseBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack("A4", 0);
+				sampler.triggerAttack("A4", 0.3);
+				sampler.triggerRelease("A4", 0.15);
+				sampler.triggerRelease("A4", 0.45);
+			}, 0.6);
+			expect(futureReleaseBuf.getValueAtTime(0.05)).to.be.closeTo(
+				0.25,
+				1e-4
+			);
+			expect(futureReleaseBuf.getValueAtTime(0.22)).to.equal(0);
+			expect(futureReleaseBuf.getValueAtTime(0.35)).to.be.closeTo(
+				0.25,
+				1e-4
+			);
+			expect(futureReleaseBuf.getValueAtTime(0.52)).to.equal(0);
+
+			// Out-of-order triggerAttackRelease does not kill a future same-pitch triggerAttack
+			const outOfOrderBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack("A4", 0.3);
+				sampler.triggerAttackRelease("A4", 0.15, 0);
+			}, 0.5);
+			expect(outOfOrderBuf.getValueAtTime(0.05)).to.be.closeTo(
+				0.25,
+				1e-4
+			);
+			expect(outOfOrderBuf.getValueAtTime(0.22)).to.equal(0);
+			expect(outOfOrderBuf.getValueAtTime(0.35)).to.be.closeTo(
+				0.25,
+				1e-4
+			);
+
+			// Exact frequency matching isolates detuned voices in the same rounded MIDI bucket
+			const microBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttackRelease([440, 445], [0.1, 0.3], 0);
+			}, 0.45);
+			expect(microBuf.getValueAtTime(0.05)).to.be.closeTo(0.5, 1e-3);
+			expect(microBuf.getValueAtTime(0.2)).to.be.closeTo(0.25, 1e-3);
+			expect(microBuf.getValueAtTime(0.38)).to.equal(0);
+
+			// Future exact match does not fall back to stopping an active detuned neighbor
+			const futureExactBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack(445, 0);
+				sampler.triggerAttack(440, 0.3);
+				sampler.triggerRelease(440, 0.15);
+			}, 0.45);
+			expect(futureExactBuf.getValueAtTime(0.22)).to.be.closeTo(
+				0.25,
+				1e-3
+			);
+			expect(futureExactBuf.getValueAtTime(0.35)).to.be.closeTo(
+				0.5,
+				1e-3
+			);
+
+			// MIDI fallback preserves releasing rounded Hz via note name
+			const fallbackBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack(261.63, 0);
+				sampler.triggerRelease("C4", 0.15);
+			}, 0.3);
+			expect(fallbackBuf.getValueAtTime(0.05)).to.be.closeTo(0.25, 1e-3);
+			expect(fallbackBuf.getValueAtTime(0.22)).to.equal(0);
+
+			// Exact startTime === releaseTime still releases
+			const zeroDurBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack("A4", 0.1);
+				sampler.triggerRelease("A4", 0.1);
+			}, 0.3);
+			expect(zeroDurBuf.isSilent()).to.be.true;
+
+			// Multi-voice same-pitch non-FIFO release remains unchanged (B-Sampler deferred)
+			const multiVoiceBuf = await Offline(() => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttack("A4", 0);
+				sampler.triggerAttack("A4", 0.05);
+				sampler.triggerRelease("A4", 0.15);
+			}, 0.3);
+			expect(multiVoiceBuf.getValueAtTime(0.1)).to.be.closeTo(0.5, 1e-3);
+			expect(multiVoiceBuf.getValueAtTime(0.22)).to.equal(0);
+
+			// Synced Transport stop releases an active triggerAttackRelease voice via releaseAll
+			const syncedStopBuf = await Offline(({ transport }) => {
+				const sampler = new Sampler({
+					urls: { A4: createDcBuffer(0.6) },
+					release: 0,
+				}).toDestination();
+				sampler.triggerAttackRelease("A4", 0.5, 0);
+				sampler.sync();
+				transport.start(0).stop(0.15);
+			}, 0.45);
+			expect(syncedStopBuf.getValueAtTime(0.05)).to.be.closeTo(
+				0.25,
+				1e-4
+			);
+			expect(syncedStopBuf.getValueAtTime(0.3)).to.equal(0);
+		});
 	});
 
     context("Looping", () => {
