@@ -15,7 +15,7 @@ import { Signal } from "../signal/Signal.js";
 type onSilenceCallback = (instrument: Monophonic<any>) => void;
 
 export interface MonophonicOptions extends InstrumentOptions {
-	portamento: Seconds;
+	portamento: Time;
 	onsilence: onSilenceCallback;
 	detune: Cents;
 }
@@ -30,7 +30,7 @@ export abstract class Monophonic<
 	 * The glide time between notes.
 	 */
 	@timeRange(0)
-	portamento: Seconds;
+	portamento: Time;
 
 	/**
 	 * Invoked when the release has finished and the output is silent.
@@ -142,8 +142,12 @@ export abstract class Monophonic<
 		const computedTime = this.toSeconds(time);
 		const computedFrequency =
 			note instanceof FrequencyClass ? note.toFrequency() : note;
-		if (this.portamento > 0 && this.getLevelAtTime(computedTime) > 0.05) {
-			const portTime = this.toSeconds(this.portamento);
+		const portTime = this.toSeconds(this.portamento);
+		if (
+			portTime > 0 &&
+			isFinite(portTime) &&
+			this.getLevelAtTime(computedTime) > 0.05
+		) {
 			this.frequency.exponentialRampTo(
 				computedFrequency,
 				portTime,

@@ -6,6 +6,7 @@ import { InstrumentTest } from "../../test/helper/InstrumentTests.js";
 import { MonophonicTest } from "../../test/helper/MonophonicTests.js";
 import { atTime, Offline } from "../../test/helper/Offline.js";
 import { Frequency } from "../core/type/Frequency.js";
+import { Seconds, Time } from "../core/type/Units.js";
 import { Synth } from "./Synth.js";
 
 describe("Synth", () => {
@@ -596,6 +597,314 @@ describe("Synth", () => {
 				},
 				0.505,
 				0.6
+			);
+		});
+
+		it("supports musical notation portamento values on legato notes and snaps from silence", async () => {
+			const asPortamento = (value: Time): Seconds =>
+				value as unknown as Seconds;
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const g5 = Frequency("G5").toFrequency();
+			const midFreq = Math.sqrt(c4 * c5);
+
+			// At default 120 BPM, "8n" = 0.25s
+			const eighthBuffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento("8n"),
+				});
+				expect(synth.portamento).to.equal("8n");
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttackRelease("C5", 0.3, 0.1);
+				synth.triggerAttack("G5", 0.55);
+			}, 0.85);
+			eighthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			eighthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.within(c4 - 1, c5 + 1);
+				},
+				0.1,
+				0.35
+			);
+			expect(Number(eighthBuffer.getValueAtTime(0.225))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			eighthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.355,
+				0.545
+			);
+			eighthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(g5, 1);
+				},
+				0.555,
+				0.85
+			);
+
+			// At default 120 BPM, "16n" = 0.125s
+			const sixteenthBuffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+				});
+				synth.portamento = asPortamento("16n");
+				expect(synth.portamento).to.equal("16n");
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.3);
+			sixteenthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			sixteenthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.within(c4 - 1, c5 + 1);
+				},
+				0.1,
+				0.225
+			);
+			expect(
+				Number(sixteenthBuffer.getValueAtTime(0.1625))
+			).to.be.closeTo(midFreq, 5);
+			sixteenthBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.23,
+				0.3
+			);
+		});
+
+		it("supports TimeObject and string seconds portamento values on legato notes", async () => {
+			const asPortamento = (value: Time): Seconds =>
+				value as unknown as Seconds;
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const midFreq = Math.sqrt(c4 * c5);
+
+			// TimeObject { "16n": 1 } = 0.125s at 120 BPM
+			const objectBuffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento({ "16n": 1 }),
+				});
+				expect(JSON.stringify(synth.portamento)).to.equal('{"16n":1}');
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.3);
+			objectBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			objectBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.within(c4 - 1, c5 + 1);
+				},
+				0.1,
+				0.225
+			);
+			expect(Number(objectBuffer.getValueAtTime(0.1625))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			objectBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.23,
+				0.3
+			);
+
+			// String seconds "0.2s" = 0.2s
+			const stringSecondsBuffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento("0.2s"),
+				});
+				expect(synth.portamento).to.equal("0.2s");
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.35);
+			stringSecondsBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			stringSecondsBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.within(c4 - 1, c5 + 1);
+				},
+				0.1,
+				0.3
+			);
+			expect(
+				Number(stringSecondsBuffer.getValueAtTime(0.2))
+			).to.be.closeTo(midFreq, 5);
+			stringSecondsBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.305,
+				0.35
+			);
+		});
+
+		it("updates musical portamento duration when tempo changes", async () => {
+			const asPortamento = (value: Time): Seconds =>
+				value as unknown as Seconds;
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+			const midFreq = Math.sqrt(c4 * c5);
+			const buffer = await Offline(({ transport }) => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento("8n"),
+				});
+				synth.frequency.toDestination();
+				// At 120 BPM, "8n" = 0.25s -> glide 0.1..0.35 (midpoint 0.225)
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+				// At 240 BPM, "8n" = 0.125s -> glide 0.45..0.575 (midpoint 0.5125)
+				return atTime(0.4, () => {
+					transport.bpm.value = 240;
+					synth.triggerAttack("C4", 0.45);
+				});
+			}, 0.7);
+			expect(Number(buffer.getValueAtTime(0.225))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.355,
+				0.445
+			);
+			expect(Number(buffer.getValueAtTime(0.5125))).to.be.closeTo(
+				midFreq,
+				5
+			);
+			buffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0.58,
+				0.7
+			);
+		});
+
+		it("snaps immediately when portamento is zero-duration string or non-finite at 0 BPM", async () => {
+			const asPortamento = (value: Time): Seconds =>
+				value as unknown as Seconds;
+			const c4 = Frequency("C4").toFrequency();
+			const c5 = Frequency("C5").toFrequency();
+
+			const zeroStringBuffer = await Offline(() => {
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento("0s"),
+				});
+				expect(synth.portamento).to.equal("0s");
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.3);
+			zeroStringBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			zeroStringBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.105,
+				0.3
+			);
+
+			const zeroBpmBuffer = await Offline(({ transport }) => {
+				transport.bpm.value = 0;
+				const synth = new Synth({
+					envelope: {
+						attack: 0.01,
+						decay: 0,
+						release: 0.05,
+						sustain: 1,
+					},
+					portamento: asPortamento("16n"),
+				});
+				synth.frequency.toDestination();
+				synth.triggerAttack("C4", 0);
+				synth.triggerAttack("C5", 0.1);
+			}, 0.3);
+			zeroBpmBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c4, 1);
+				},
+				0,
+				0.095
+			);
+			zeroBpmBuffer.forEachBetween(
+				(val) => {
+					expect(val).to.be.closeTo(c5, 1);
+				},
+				0.105,
+				0.3
 			);
 		});
 	});
